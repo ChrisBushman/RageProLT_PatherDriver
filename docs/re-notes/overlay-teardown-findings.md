@@ -17,3 +17,7 @@ Most plausible mechanism (hypothesis, NOT proven): scaler registers written righ
 
 Change (this commit): `ovlDisableLocked` = KEY 0x110; engine idle; SCALE_CNTL = 0; IOSleep(10); nothing else.  `releaseOwner` waits for engine idle before freeing the client's VRAM.  Not adopted: the Win98 LCD_INDEX bracket (meaning of index 0x1d on LT Pro is inferred only; touching LCD registers is itself a risk).
 Open (not established): who/what actually hangs; the LT Pro meaning of LCD index 0x1d; RRG chapter 7.  Validation plan: stress cycles of overlay on/off (with and without engine MC activity) on the new kext, counting freezes; the previous kext froze in ~3 of ~15 lifecycles.
+
+## Validation (Nov 28 10:20-10:35, MDD, kext 3bd3835 teardown: KEY 0x110, idle, SCALE_CNTL=0, IOSleep(10), no zeroing)
+Fresh boot, kext loaded manually.  Freezes: 0 in 46 overlay lifecycles - 30 bare ovl_yuv on/off cycles; 6 framework stops mid-play (12 s); 4 end-of-title closes (40 s); 6 kill -9 of the player with the overlay up (2 + 4 runs, each confirmed to have a live process).  Before the change: ~3 freezes in ~15 lifecycles of the DVD kinds.
+Not proof of cause (the old failure was intermittent, ~1 in 5); 0/46 is strong but not conclusive evidence.  Keep counting during later DVD runs; if a freeze recurs, add kernel-side evidence capture before changing anything else.
