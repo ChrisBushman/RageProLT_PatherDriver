@@ -64,6 +64,7 @@ bool RageLTGLClient::start(IOService *provider)
 #if RAGE_FEAT_DVD
     M(RAGE_GL_MC_BATCH,    selMcBatch,    kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_COPY_PLANE,  selCopyPlane,  kIOUCScalarIScalarO, 4, 0);
+    M(RAGE_GL_SP_BLEND,    selSpBlend,    kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_MC_FIX,      selMcFix,      kIOUCScalarIScalarO, 2, 0);
 #endif
 #undef M
@@ -336,6 +337,20 @@ IOReturn RageLTGLClient::selCopyPlane(uint32_t src, uint32_t dst, uint32_t pitch
 {
     if (!fDev) return kIOReturnNotAttached;
     return fDev->copyPlane(fOwner, src, dst, pitch, dims & 0xffffu, dims >> 16);
+}
+
+IOReturn RageLTGLClient::selSpBlend(uint32_t addr, uint32_t n, uint32_t base, uint32_t size)
+{
+    RageSpSpan *buf; uint32_t bytes; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    if (!n || n > RAGE_SP_MAX_SPANS) return kIOReturnBadArgument;
+    bytes = n * (uint32_t)sizeof(RageSpSpan);
+    buf = (RageSpSpan *)IOMalloc(bytes);
+    if (!buf) return kIOReturnNoMemory;
+    rc = userIn(addr, (uint8_t *)buf, bytes);
+    if (rc == kIOReturnSuccess) rc = fDev->spBlend(fOwner, buf, n, base, size);
+    IOFree(buf, bytes);
+    return rc;
 }
 
 IOReturn RageLTGLClient::selMcFix(uint32_t addr, uint32_t n)

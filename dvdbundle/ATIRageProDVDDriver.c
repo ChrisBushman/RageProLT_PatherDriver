@@ -87,7 +87,7 @@ int DVDDriverOpenDevice(Ctx **out, u32 *maxSize, CGDirectDisplayID disp, u32 a4,
     if (!mask || (mask & ~G.displayMask)) { LOG("OpenDevice: bad display mask %lx (G %lx)\n", mask, G.displayMask); return -5; }
     c = (Ctx *)calloc(1, sizeof *c);                   /* zeroed (Apple's is not) */
     if (!c) return -3;
-    c->sp = sp_new();
+    c->sp = sp_new(); c->rc.sp = c->sp;
     c->cpu_mode = want_cpu_mode();
     c->both = getenv("DVDSTUB_BOTH") != 0;       /* test mode: run the Rage MC path AND the CPU path on every Decode and compare the two pictures */
     LOG("OpenDevice: reconstruction mode %s\n", c->cpu_mode ? "CPU (exact)" : "Rage MC");
@@ -161,7 +161,7 @@ int DVDDriverDecode(Ctx *c, unsigned char *p, short *rect)
     if (!c || !p) return -7;
     if (rect && (!c->rc_ok || c->rc.w != rect[3] - rect[1] || c->rc.h != rect[2] - rect[0])) {
         if (c->rc_ok) { rch_free(&c->rc); rc_free(&c->rc); }
-        c->rc_ok = rc_init(&c->rc, rect[3] - rect[1], rect[2] - rect[0]) == 0;
+        c->rc_ok = rc_init(&c->rc, rect[3] - rect[1], rect[2] - rect[0]) == 0; c->rc.sp = c->sp;
         LOG("Decode: recon %dx%d init %s\n", rect[3] - rect[1], rect[2] - rect[0], c->rc_ok ? "ok" : "FAILED");
         if (c->rc_ok && !c->cpu_mode) {
             int hr = rch_init(&c->rc);
@@ -212,7 +212,7 @@ STUB(SetMVLevel, 0)
 
 /* ---- sub-pictures and buttons (spec C 1.10-1.18) ---- */
 #define CB3_AFTER(c) do { if ((c) && G.cb3 && !getenv("DVDSTUB_NOCB3")) { LOG("  cb3\n"); G.cb3((c)->a4, (c)->a5, (c)->a6); } } while (0)
-int DVDDriverEnableSP(Ctx *c, int en) { LOG("EnableSP %d\n", en); rch_mark("EnableSP %d\n", en); if (c && c->sp) c->sp->enabled = en > 0; CB3_AFTER(c); return 0; }
+int DVDDriverEnableSP(Ctx *c, int en) { LOG("EnableSP %d\n", en); rch_mark("EnableSP %d\n", en); if (c && c->sp) { c->sp->enabled = en > 0; c->sp->dirty = 1; } CB3_AFTER(c); return 0; }
 int DVDDriverClearSP(Ctx *c, unsigned idx) { LOG("ClearSP %u\n", idx & 0xff); rch_mark("ClearSP %u\n", idx & 0xff); if (c && c->sp) sp_clear(c->sp, (int)(idx & 0xff)); CB3_AFTER(c); return 0; }
 int DVDDriverGetSPBuffer(Ctx *c, u32 *outA, u32 *outD)
 {
@@ -241,19 +241,19 @@ int DVDDriverApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size)
     }
     return 0;
 }
-int DVDDriverSetSPPalette(Ctx *c, const u32 *pal) { int i; LOG("SetSPPalette\n"); if (c && c->sp && pal) for (i = 0; i < 16; i++) c->sp->pal[i] = pal[i]; return 0; }
+int DVDDriverSetSPPalette(Ctx *c, const u32 *pal) { int i; LOG("SetSPPalette\n"); if (c && c->sp && pal) for (i = 0; i < 16; i++) c->sp->pal[i] = pal[i]; if (c && c->sp) c->sp->dirty = 1; return 0; }
 int DVDDriverSetSPBuffer(Ctx *c, int idx, const unsigned short *r)
 {
     LOG("SetSPBuffer %d rect %d,%d,%d,%d\n", idx, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0);
-    if (c && c->sp) { c->sp->cur = idx & 7; if (r) { c->sp->top = r[0]; c->sp->left = r[1]; c->sp->bottom = r[2]; c->sp->right = r[3]; } }
+    if (c && c->sp) { c->sp->cur = idx & 7; c->sp->dirty = 1; if (r) { c->sp->top = r[0]; c->sp->left = r[1]; c->sp->bottom = r[2]; c->sp->right = r[3]; } }
     return 0;
 }
 int DVDDriverShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
 {
     LOG("ShowSPBuffer idx %d rect %d,%d,%d,%d display=%d\n", idx, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, c && c->sp ? c->sp->display : -1);
     if (c && c->sp) {
-        Sp *s = c->sp; s->cur = idx & 7; s->n_show++;
-        if (r) { s->top = r[0]; s->right = r[1]; s->bottom = r[2]; s->left = r[3] & ~15u; }
+        Sp *s = c->sp; s->cur = idx & 7; s->n_show++; s->dirty = 1;
+        if (r) { s->top = r[0]; s->left = r[1]; s->bottom = r[2]; s->right = r[3]; }
         if (getenv("DVDSTUB_SPDUMP") && s->n_show <= 6) {                       /* learn the bitmap format: raw A, B and D of the shown buffer */
             char path[600]; FILE *f; const char *h = getenv("HOME");
             snprintf(path, sizeof path, "%s/sp_%lu.bin", h ? h : ".", s->n_show);
@@ -266,10 +266,10 @@ int DVDDriverShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
 int DVDDriverPrepareButton(Ctx *c, const unsigned short *r, u32 x)
 {
     LOG("PrepareButton rect %d,%d,%d,%d param %lx\n", r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, x);
-    if (c && c->sp && r) { int i; for (i = 0; i < 4; i++) c->sp->btn_rect[i] = r[i]; c->sp->btn_param = x; }
+    if (c && c->sp && r) { int i; for (i = 0; i < 4; i++) c->sp->btn_rect[i] = r[i]; c->sp->btn_param = x; c->sp->dirty = 1; }
     return 0;
 }
-int DVDDriverEnableButton(Ctx *c, int en) { LOG("EnableButton %d\n", en); if (c && c->sp) c->sp->btn_on = en != 0; CB3_AFTER(c); return 0; }
+int DVDDriverEnableButton(Ctx *c, int en) { LOG("EnableButton %d\n", en); if (c && c->sp) { c->sp->btn_on = en != 0; c->sp->dirty = 1; } CB3_AFTER(c); return 0; }
 STUB(GetFeatureParam, -7) STUB(SetFeatureParam, -5)
 STUB(FrontEndDecode, -5) STUB(BackEndDecode, -5) STUB(FrontEndAndBackEndDecode, -5)
 STUB(Deinterlace, -5)    STUB(CreateRenderer, -5)

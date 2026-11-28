@@ -116,6 +116,7 @@ void RageLTDevice::releaseOwner(uint32_t owner)
     if (fEngineLive && fDmaPending) (void)dmaWait();            /* the engine may still be drawing into memory that is about to be reused */
     { struct rage_ctx *c = ctxFor(owner, false); if (c) c->owner = 0; }
     if (fOvlOwner && fOvlOwner == owner) { (void)ovlDisableLocked(); fOvlOwner = 0; }          /* the scaler must stop reading this client's VRAM before it is freed */
+    if (fEngineLive) (void)idleWait();                          /* stock drains the engine before the client's memory is released */
     n = rage_vram_free_owner(&fVram, owner);
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_OWNER_FREE, owner, n, 0, 0, 0, 0);

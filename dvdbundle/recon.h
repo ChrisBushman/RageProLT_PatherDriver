@@ -21,7 +21,8 @@ typedef struct {
     /* continuation state for the second field pass (Apple keeps these in statics) */
     const rc_u8 *mb_next, *coef_next;
     unsigned long stat_unknown_type, stat_mb, stat_type[8], stat_fielddct;
-    void *ov;                    /* hardware overlay display state (recon_hw.c) */
+    void *ov;
+    void *sp;                    /* Sp * composited onto every shown frame (driver sets it) */                    /* hardware overlay display state (recon_hw.c) */
     void *hw;                    /* Rage MC path state (recon_hw.c), 0 = CPU path */
     long dbg_dec; int dbg_n;   /* debug: print raw MB records of decode #dbg_dec (DVDSTUB_MBDBG) */
 } Recon;

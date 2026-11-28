@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "recon.h"
+#include "sp.h"
 #include "ragegl.h"
 #include <stdio.h>
 #include <sys/time.h>
@@ -148,6 +149,21 @@ int rch_show(Recon *rc, int idx)
         for (p = 0; p < 3; p++) {
             size_t n = p ? (size_t)rc->pitchC * rc->hC : (size_t)rc->pitchY * rc->hY;
             if (ragegl_vwrite(o->c, off[p], rc->pl[idx][p], (uint32_t)(n & ~3u), 0)) return -4;
+        }
+    }
+    if (rc->sp && !(h && o->nosnap)) {                      /* sub-picture composite onto the private snapshot (never onto a decode buffer) */
+        Sp *sp = (Sp *)rc->sp;
+        if (sp_build(sp, rc->w, rc->h, rc->pitchY, rc->pitchC)) {
+            int pl;
+            for (pl = 0; pl < 3; pl++) {
+                SpList *l = &sp->lst[pl]; int done = 0; uint32_t bytes = pl ? (uint32_t)rc->pitchC * rc->hC : (uint32_t)rc->pitchY * rc->hY;
+                while (done < l->n) {
+                    int m = l->n - done > 2048 ? 2048 : l->n - done;
+                    kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_SP_BLEND, 4, 0, (uint32_t)(uintptr_t)(l->v + done), (uint32_t)m, off[pl], bytes);
+                    if (kr) { hwlog("  SP_BLEND plane %d failed 0x%x\n", pl, (unsigned)kr); break; }
+                    done += m;
+                }
+            }
         }
     }
     if (!o->on) {

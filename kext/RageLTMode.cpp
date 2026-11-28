@@ -366,147 +366,20 @@ IOReturn RageLTDevice::vramCopyOut(uint32_t owner, uint32_t off, uint8_t *dst, u
 static inline void ovlw(volatile uint8_t *regs, uint32_t off, uint32_t v) { OSWriteLittleInt32((volatile void *)regs, off, v); eieio(); }
 IOReturn RageLTDevice::ovlDisableLocked(void)
 {
+    /* Teardown as the two references do it (docs/re-notes/win98-overlay-lifecycle.md, apple-teardown-init-lifecycle.md):
+     *  - Win98 hide = OVERLAY_KEY_CNTL 0x110; Win98 DestroySurface and Apple's stock disable_overlay are the only places the scaler is switched off, and both do exactly ONE
+     *    write for that (OVERLAY_SCALE_CNTL SCALE_EN/OVERLAY_EN cleared); Win98 then waits (Sleep(10)) before the memory can be reused;
+     *  - neither reference writes zeros to the geometry / buffer / pitch / coefficient / colour / planar-offset registers or clears VIDEO_FORMAT.SCALER_IN, and neither touches
+     *    anything else after the scaler is off.  (The 22 extra stores this function used to make had no counterpart in either; they were added speculatively.)
+     *  - Apple's stock stop drains the engine before releasing memory: done here before the scaler is touched. */
     if (!chipLive()) return kIOReturnNotReady;         /* asleep: the overlay was disabled before the chip suspended; never write a suspended chip */
     ovlw(fRegs, 0x018, 0x110u);          /* OVERLAY_KEY_CNTL: video never shown */
+    if (fEngineLive) (void)idleWait();
     ovlw(fRegs, 0x024, 0u);              /* OVERLAY_SCALE_CNTL: scaler and overlay off */
-    ovlw(fRegs, 0x048, OSReadLittleInt32((volatile void *)fRegs, 0x048) & ~0x000f0000u);   /* VIDEO_FORMAT.SCALER_IN back to its idle value 0 (observed idle: all block-1 registers 0): the 3D / YCbCr texture paths must not see our overlay format */
-    {   /* back to the idle chip state observed before any overlay use (every block-1 register 0): geometry, increments, buffers, colour, coefficients, planar offsets */
-        static const uint16_t idle[] = { 0x000, 0x004, 0x008, 0x00c, 0x010, 0x014, 0x020, 0x028, 0x034, 0x038, 0x03c, 0x150, 0x154, 0x158, 0x15c, 0x160, 0x164, 0x1d4, 0x1d8, 0x1dc, 0x1e0 };
-        for (unsigned i = 0; i < sizeof idle / sizeof idle[0]; i++) ovlw(fRegs, idle[i], 0u);
-    }
+    IOSleep(10);                         /* one frame: the scaler has stopped fetching before its source memory can be freed or reused (Win98 DestroySurface Sleep(10)) */
     fOvlYuv = 0;
     return kIOReturnSuccess;
 }
-IOReturn RageLTDevice::ovlOff(uint32_t owner)
-{
-    IOReturn rc = kIOReturnNotPermitted;
-    IOLockLock(fLock);
-    if (fOvlOwner && fOvlOwner == owner) { rc = ovlDisableLocked(); fOvlOwner = 0; }
-    IOLockUnlock(fLock);
-    return rc;
-}
-IOReturn RageLTDevice::ovlOn(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t sw, uint32_t sh, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t bpp, uint32_t flags)
-{
-    IOReturn rc = kIOReturnBadArgument; uint32_t hinc, vinc, fmt, scalerIn, scaleCntl = 0xc0000000u, coefSet, cf0, cf1, cf2, cf3, cf4, bytes;
-    if (flags & ~0x1fu) return kIOReturnBadArgument;
-#if !RAGE_DEBUG_ENGTEST
-    if (flags || bpp == 3u) return kIOReturnUnsupported;                       /* the interpolation-mode bits are an unproven hypothesis: debug builds only */
-#endif
-    coefSet = (flags >> 2) & 7u;                               /* debug: 0 = Win98/X defaults, 1 = identity 0x00002000 x5, 2 = flat 50/50 blend 0x00101000 x5, 3 = identity in COEFF0-3 and flat blend in COEFF4 only */
-    cf0 = 0x00002000u; cf1 = 0x0d06200du; cf2 = 0x0d0a1c0du; cf3 = 0x0c0e1a0cu; cf4 = 0x0c14140cu;
-    if (coefSet == 1u) cf0 = cf1 = cf2 = cf3 = cf4 = 0x00002000u;
-    else if (coefSet == 2u) cf0 = cf1 = cf2 = cf3 = cf4 = 0x00101000u;
-    else if (coefSet == 3u) { cf0 = cf1 = cf2 = cf3 = 0x00002000u; cf4 = 0x00101000u; }       /* debug: only the last register (COEFF4) is the flat blend */
-    else if (coefSet >= 4u && coefSet <= 6u) { cf0 = coefSet == 4u ? 0x00200000u : coefSet == 5u ? 0x20000000u : 0x00000020u; cf1 = cf2 = cf3 = cf4 = 0x00002000u; }   /* debug: COEFF0 = a single weight 0x20 in byte 2 / byte 3 / byte 0, the rest identity */
-    else if (coefSet == 7u) return kIOReturnBadArgument;
-    scaleCntl |= ((flags & 1u) << 2) | ((flags & 2u) << 2);     /* SCALE_HORZ_MODE (bit 2) / SCALE_VERT_MODE (bit 3) */
-    if (!owner || !sw || !sh || !dw || !dh || sw > 720u || (pitch_px & 3u) || pitch_px < sw || (off & 7u) || (bpp < 2u || bpp > 4u) || ((pitch_px * (bpp == 4u ? 4u : 2u)) & 7u)) return kIOReturnBadArgument;   /* quadword-aligned offset and pitch, width limit of this family */
-    bytes = bpp == 4u ? 4u : 2u;                                   /* bpp 3 (debug builds only) = packed VYUY 4:2:2 video, 2 bytes per pixel */
-    IOLockLock(fLock);
-    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
-    if (fOvlOwner) rc = kIOReturnBusy;
-    else if (OSReadLittleInt32((volatile void *)fRegs, 0x024) != 0 ||
-             (OSReadLittleInt32((volatile void *)fRegs, 0x018) != 0 && OSReadLittleInt32((volatile void *)fRegs, 0x018) != 0x110u)) rc = kIOReturnNotPermitted;   /* the overlay must be idle: scaler off, key control power-on (0) or our hidden state (0x110) */
-    else if (!fDispReserved || dx + dw > fDisp.w || dy + dh > fDisp.h) rc = kIOReturnBadArgument;
-    else if (!rage_vram_owns(&fVram, off, (uint64_t)pitch_px * bytes * sh, owner)) rc = kIOReturnNotPermitted;                                    /* the source block belongs to this client */
-    else {
-        scalerIn = bpp == 4u ? 6u : bpp == 3u ? 0xbu : (fDisp.depth == 3 ? 3u : 4u);               /* SCALER_IN: 32 bpp / 15 bpp 1555 target (15 bit scanout) / 16 bpp 565 target */
-        hinc = (sw << 12) / dw; vinc = (sh << 12) / dh;                          /* 12 fractional bits, truncated (PRG 8.8.1) */
-        if (hinc == 0 || vinc == 0 || hinc > 0xffffu || vinc > 0xffffu) rc = kIOReturnBadArgument;
-        else {
-            ovlw(fRegs, 0x018, 0x110u);                                          /* hide while programming */
-            ovlw(fRegs, 0x000, (dx << 16) | dy);                                 /* OVERLAY_Y_X_START (lock bit clear) */
-            ovlw(fRegs, 0x004, ((dx + dw - 1u) << 16) | (dy + dh - 1u));         /* OVERLAY_Y_X_END */
-            ovlw(fRegs, 0x008, 0u); ovlw(fRegs, 0x00c, 0u); ovlw(fRegs, 0x010, 0u); ovlw(fRegs, 0x014, 0u);   /* colour keys unused */
-            ovlw(fRegs, 0x020, (hinc << 16) | vinc);                             /* OVERLAY_SCALE_INC */
-            ovlw(fRegs, 0x028, (sw << 16) | sh);                                 /* SCALER_HEIGHT_WIDTH */
-            ovlw(fRegs, 0x034, off); ovlw(fRegs, 0x038, off); ovlw(fRegs, 0x03c, pitch_px);   /* SCALER_BUF0/BUF1_OFFSET, SCALER_BUF_PITCH (pixels) */
-            fmt = OSReadLittleInt32((volatile void *)fRegs, 0x048);
-            ovlw(fRegs, 0x048, (fmt & ~0x000f0000u) | (scalerIn << 16));         /* VIDEO_FORMAT.SCALER_IN, other bits preserved */
-            ovlw(fRegs, 0x150, 0x00101000u);                                     /* SCALER_COLOUR_CNTL neutral */
-            ovlw(fRegs, 0x154, cf0); ovlw(fRegs, 0x158, cf1); ovlw(fRegs, 0x15c, cf2); ovlw(fRegs, 0x160, cf3); ovlw(fRegs, 0x164, cf4);   /* SCALER_H_COEFF0-4 */
-            ovlw(fRegs, 0x018, 0x011u);                                          /* OVERLAY_KEY_CNTL: VIDEO_FN true | GRAPHICS_FN true, OR: always show video */
-            ovlw(fRegs, 0x024, scaleCntl);                                      /* OVERLAY_SCALE_CNTL: SCALE_EN | OVERLAY_EN (+ the debug mode bits), last */
-            fOvlOwner = owner; fOvlPitch = pitch_px; fOvlH = sh; fOvlBpp = bytes; fOvlOff = off; rc = kIOReturnSuccess;
-        }
-    }
-    IOLockUnlock(fLock);
-    return rc;
-}
-
-
-/* Planar YUV 4:2:0 overlay.  Registers beyond the RGB list (docs/re-notes/overlay-yuv-plan.md): SCALER_BUF0/1_OFFSET_U/V = block-1 idx 0x75-0x78 (window offset 0x1d4-0x1e0), VIDEO_FORMAT.SCALER_IN = 0xa (YUV12).
- * Layout as the Win98 HAL programs it for YV12: BUF_PITCH = luma pitch in BYTES, chroma pitch implied pitch/2, offsets in bytes. */
-IOReturn RageLTDevice::ovlOnYuv(uint32_t owner, const RageOvlYuv *a)
-{
-    IOReturn rc = kIOReturnBadArgument; uint32_t hinc, vinc, fmt, sw = a->srcW, sh = a->srcH;
-    if (!owner || a->flags || a->reserved || !sw || !sh || (sw & 1u) || (sh & 1u) || sw > 720u || !a->dstW || !a->dstH || (a->pitchY & 15u) || a->pitchY < sw ||
-        ((a->offY | a->offU | a->offV) & 7u)) return kIOReturnBadArgument;
-    IOLockLock(fLock);
-    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
-    if (fOvlOwner) rc = kIOReturnBusy;
-    else if (OSReadLittleInt32((volatile void *)fRegs, 0x024) != 0 ||
-             (OSReadLittleInt32((volatile void *)fRegs, 0x018) != 0 && OSReadLittleInt32((volatile void *)fRegs, 0x018) != 0x110u)) rc = kIOReturnNotPermitted;
-    else if (!fDispReserved || (uint32_t)a->dstX + a->dstW > fDisp.w || (uint32_t)a->dstY + a->dstH > fDisp.h) rc = kIOReturnBadArgument;
-    else if (!rage_vram_owns(&fVram, a->offY, (uint64_t)a->pitchY * sh, owner) || !rage_vram_owns(&fVram, a->offU, (uint64_t)(a->pitchY >> 1) * (sh >> 1), owner) ||
-             !rage_vram_owns(&fVram, a->offV, (uint64_t)(a->pitchY >> 1) * (sh >> 1), owner)) rc = kIOReturnNotPermitted;
-    else {
-        hinc = (sw << 12) / a->dstW; vinc = (sh << 12) / a->dstH;
-        if (hinc == 0 || vinc == 0 || hinc > 0xffffu || vinc > 0xffffu) rc = kIOReturnBadArgument;
-        else {
-            ovlw(fRegs, 0x018, 0x110u);                                          /* hide while programming */
-            ovlw(fRegs, 0x000, ((uint32_t)a->dstX << 16) | a->dstY);
-            ovlw(fRegs, 0x004, (((uint32_t)a->dstX + a->dstW - 1u) << 16) | ((uint32_t)a->dstY + a->dstH - 1u));
-            ovlw(fRegs, 0x008, 0u); ovlw(fRegs, 0x00c, 0u); ovlw(fRegs, 0x010, 0u); ovlw(fRegs, 0x014, 0u);
-            ovlw(fRegs, 0x020, (hinc << 16) | vinc);
-            ovlw(fRegs, 0x028, (sw << 16) | sh);
-            ovlw(fRegs, 0x034, a->offY); ovlw(fRegs, 0x038, a->offY); ovlw(fRegs, 0x03c, a->pitchY);          /* BUF0/BUF1 offset, BUF_PITCH (bytes for planar) */
-            ovlw(fRegs, 0x1d4, a->offU); ovlw(fRegs, 0x1d8, a->offV); ovlw(fRegs, 0x1dc, a->offU); ovlw(fRegs, 0x1e0, a->offV);   /* BUF0_U, BUF0_V, BUF1_U, BUF1_V */
-            fmt = OSReadLittleInt32((volatile void *)fRegs, 0x048);
-            ovlw(fRegs, 0x048, (fmt & ~0x000f0000u) | 0x000a0000u);              /* SCALER_IN = YUV12 */
-            ovlw(fRegs, 0x150, 0x00101000u);
-            ovlw(fRegs, 0x154, 0x00002000u); ovlw(fRegs, 0x158, 0x0d06200du); ovlw(fRegs, 0x15c, 0x0d0a1c0du); ovlw(fRegs, 0x160, 0x0c0e1a0cu); ovlw(fRegs, 0x164, 0x0c14140cu);
-            ovlw(fRegs, 0x018, 0x011u);
-            ovlw(fRegs, 0x024, 0xc0000000u);
-            fOvlOwner = owner; fOvlPitch = a->pitchY; fOvlH = sh; fOvlBpp = 1; fOvlOff = a->offY; fOvlU = a->offU; fOvlV = a->offV; fOvlYuv = 1; rc = kIOReturnSuccess;
-        }
-    }
-    IOLockUnlock(fLock);
-    return rc;
-}
-
-IOReturn RageLTDevice::ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV)
-{
-    IOReturn rc = kIOReturnNotPermitted;
-    if ((offY | offU | offV) & 7u) return kIOReturnBadArgument;
-    IOLockLock(fLock);
-    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
-    if (fOvlOwner && fOvlOwner == owner && fOvlYuv) {
-        if (!rage_vram_owns(&fVram, offY, (uint64_t)fOvlPitch * fOvlH, owner) || !rage_vram_owns(&fVram, offU, (uint64_t)(fOvlPitch >> 1) * (fOvlH >> 1), owner) ||
-            !rage_vram_owns(&fVram, offV, (uint64_t)(fOvlPitch >> 1) * (fOvlH >> 1), owner)) rc = kIOReturnBadArgument;
-        else {
-            ovlw(fRegs, 0x034, offY); ovlw(fRegs, 0x038, offY); ovlw(fRegs, 0x1d4, offU); ovlw(fRegs, 0x1d8, offV); ovlw(fRegs, 0x1dc, offU); ovlw(fRegs, 0x1e0, offV);
-            fOvlOff = offY; fOvlU = offU; fOvlV = offV; rc = kIOReturnSuccess;
-        }
-    }
-    IOLockUnlock(fLock);
-    return rc;
-}
-
-IOReturn RageLTDevice::ovlFlip(uint32_t owner, uint32_t off)
-{
-    IOReturn rc = kIOReturnNotPermitted;
-    if (off & 7u) return kIOReturnBadArgument;
-    IOLockLock(fLock);
-    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
-    if (fOvlOwner && fOvlOwner == owner && !fOvlYuv) {
-        if (!rage_vram_owns(&fVram, off, (uint64_t)fOvlPitch * fOvlBpp * fOvlH, owner)) rc = kIOReturnBadArgument;
-        else { ovlw(fRegs, 0x034, off); ovlw(fRegs, 0x038, off); fOvlOff = off; rc = kIOReturnSuccess; }          /* SCALER_BUF0/BUF1_OFFSET */
-    }
-    IOLockUnlock(fLock);
-    return rc;
-}
-#else
 IOReturn RageLTDevice::ovlDisableLocked(void) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOff(uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOn(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return kIOReturnUnsupported; }
@@ -569,6 +442,38 @@ IOReturn RageLTDevice::copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uin
     else if (eng_blit(fRegs, 0x60020262u, src, pitch, dst, pitch, 0, 0, 0, 0, width, rows, (width - 1u) << 16, (rows - 1u) << 16) || eng_wait_idle(fRegs)) rc = kIOReturnTimeout;
     IOLockUnlock(fLock);
     return rc;
+}
+
+/* RAGE_GL_SP_BLEND: sub-picture composite into a plane of the owner's VRAM, spans only (reads cost: the aperture is slow, so only covered bytes are touched). */
+IOReturn RageLTDevice::spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n, uint32_t base, uint32_t size)
+{
+    volatile uint8_t *vram = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t k, i;
+    if (!n || n > RAGE_SP_MAX_SPANS || (base & 3u) || !size || size > 0x400000u) return kIOReturnBadArgument;
+    for (k = 0; k < n; k++)
+        if (!sp[k].len || sp[k].alpha < 1 || sp[k].alpha > 16 || sp[k].off >= size || sp[k].len > size - sp[k].off) return kIOReturnBadArgument;
+    IOLockLock(fLock);
+    if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (!rage_vram_owns(&fVram, base, size, owner)) { IOLockUnlock(fLock); return kIOReturnNotPermitted; }
+    if (fEngineLive && idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    RAGE_FLUSH_DST_CACHE();
+    (void)idleWait();
+    for (k = 0; k < n; k++) {
+        uint32_t a = sp[k].alpha, v = sp[k].val, pos = base + sp[k].off, end = pos + sp[k].len;
+        while (pos < end) {
+            uint32_t wa = pos & ~3u, w = OSReadLittleInt32((void *)vram, wa), nw = w;
+            for (i = pos & 3u; i < 4 && wa + i < end; i++) {
+                uint32_t sh = 8 * i, old = (w >> sh) & 0xffu, out = (old * (16u - a) + v * a) >> 4;
+                nw = (nw & ~(0xffu << sh)) | (out << sh);
+            }
+            OSWriteLittleInt32((void *)vram, wa, nw);
+            pos = wa + 4;
+        }
+    }
+    __asm__ volatile("sync" ::: "memory");
+    (void)OSReadLittleInt32((void *)vram, base);
+    __asm__ volatile("sync" ::: "memory");
+    IOLockUnlock(fLock);
+    return kIOReturnSuccess;
 }
 
 /* RAGE_GL_MC_FIX: residual-excess fix-ups done in one locked pass (the per-block read/write system calls dominated the frame time). */

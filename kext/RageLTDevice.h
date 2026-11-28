@@ -141,6 +141,7 @@ public:
     bool         ovlActive(void) const { return fOvlOwner != 0; }
     uint32_t     fOvlOwner, fOvlPitch, fOvlH, fOvlBpp, fOvlOff, fOvlU, fOvlV, fOvlYuv;                                                            /* owner of the enabled overlay (0 = none) and its source geometry */
     IOReturn     copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uint32_t pitch, uint32_t width, uint32_t rows);   /* RAGE_GL_COPY_PLANE */
+    IOReturn     spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n, uint32_t base, uint32_t size);   /* RAGE_GL_SP_BLEND */
     IOReturn     mcFix(uint32_t owner, const RageMcFix *fx, uint32_t n);                               /* RAGE_GL_MC_FIX */
     IOReturn     mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n);                           /* RAGE_GL_MC_BATCH */
     IOReturn     mcExp(uint32_t owner, uint32_t srcOff, uint32_t dstOff, uint32_t pitchH, uint32_t xy, uint32_t mv, uint32_t *out);   /* debug: MC experiment stage 1 */

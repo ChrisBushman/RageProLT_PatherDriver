@@ -8,6 +8,8 @@
 #define SP_A_BYTES 0x1b000u     /* bitmap A: 192 bytes/line x 576 lines */
 #define SP_B_BYTES 0x9000u      /* colour-change map B: 576 lines x 8 entries x 8 bytes */
 #define SP_D_BYTES 0xe000u      /* raw SP packet */
+typedef struct { unsigned off; unsigned short len; unsigned char alpha, val; } SpSpan;      /* same layout as RageSpSpan (kernel) */
+typedef struct { SpSpan *v; int n, cap; } SpList;
 typedef struct Sp {
     unsigned char *pool, *A[SP_NBUF], *B[SP_NBUF], *D[SP_NBUF];
     int enabled, display, cur, btn_on;
@@ -16,9 +18,12 @@ typedef struct Sp {
     unsigned pal[16];                           /* 0x00YYCrCb as the framework passes it */
     unsigned btn_rect[4], btn_param;
     unsigned long n_dcsq, n_show;
+    SpList lst[3];                              /* composite spans for Y, Cb, Cr (offsets relative to the plane) */
+    int dirty, b_w, b_h, b_py, b_pc, any;       /* lst is valid for this video geometry when !dirty */
 } Sp;
 Sp *sp_new(void);
 void sp_free(Sp *s);
 void sp_clear(Sp *s, int idx);
 int sp_dcsq(Sp *s, int idx, unsigned off, unsigned size);
+int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC);   /* (re)build the span lists if needed; returns 1 when something is to be drawn */
 #endif

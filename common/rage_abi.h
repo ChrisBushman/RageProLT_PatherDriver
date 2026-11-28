@@ -56,7 +56,8 @@ enum {
     RAGE_GL_OVL_FLIP_YUV = 30, /* in 3 {Y offset, U offset, V offset}: point the YUV overlay at another set of planes of the same geometry (owner only) */
     RAGE_GL_MC_FIX = 31,       /* RAGE_FEAT_DVD: in 2 {user address of RageMcFix[], count 1..RAGE_MC_MAX_FIX}: for every entry add ex[] (clipped to 0..255) to the 8x8 block of VRAM bytes at off (lines step bytes apart); owner VRAM only */
     RAGE_GL_COPY_PLANE = 32,   /* RAGE_FEAT_DVD: in 4 {source offset, destination offset, pitch (bytes, both), width bytes | rows << 16}: engine copy of an 8 bit plane between two blocks of the owner's VRAM (snapshot for the overlay) */
-    RAGE_GL_SEL_COUNT = 33
+    RAGE_GL_SP_BLEND = 33,     /* RAGE_FEAT_DVD: in 4 {user address of RageSpSpan[], count 1..RAGE_SP_MAX_SPANS, plane base offset, plane byte size}: blend a constant into runs of bytes of an 8 bit plane of the owner's VRAM: out = (old * (16 - alpha) + val * alpha) >> 4 (sub-picture composite) */
+    RAGE_GL_SEL_COUNT = 34
 };
 #define RAGE_XFER_SWAP16 1u      /* VRAM_WRITE/READ flag: swap bytes inside every 16-bit unit */
 #define RAGE_XFER_SWAP32 2u      /* ... inside every 32-bit unit */
@@ -78,6 +79,8 @@ typedef struct {
     int16_t  mv2x, mv2y;    /* second reference */
 } RageMcCmd;
 
+#define RAGE_SP_MAX_SPANS 2048
+typedef struct { uint32_t off; uint16_t len; uint8_t alpha, val; } RageSpSpan;      /* 8 bytes: off relative to the plane base, len bytes, alpha 1..16 */
 #define RAGE_MC_MAX_FIX 512
 typedef struct { uint32_t off, step; int16_t ex[64]; } RageMcFix;     /* 136 bytes; ex row-major 8x8 */
 

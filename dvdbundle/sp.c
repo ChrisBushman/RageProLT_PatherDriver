@@ -15,11 +15,11 @@ Sp *sp_new(void)
     }
     return s;
 }
-void sp_free(Sp *s) { if (s) { free(s->pool); free(s); } }
+void sp_free(Sp *s) { int i; if (s) { for (i = 0; i < 3; i++) free(s->lst[i].v); free(s->pool); free(s); } }
 void sp_clear(Sp *s, int idx)
 {
     if (!s || idx < 0 || idx >= SP_NBUF) return;
-    memset(s->A[idx], 0, SP_A_BYTES); memset(s->B[idx], 0xff, SP_B_BYTES);
+    memset(s->A[idx], 0, SP_A_BYTES); memset(s->B[idx], 0xff, SP_B_BYTES); s->dirty = 1;
 }
 
 /* One display control command at D[idx][off] (spec 6.3).  Returns 0. */
@@ -28,7 +28,7 @@ int sp_dcsq(Sp *s, int idx, unsigned off, unsigned size)
     const unsigned char *d; unsigned end = off + size;
     if (!s || idx < 0 || idx >= SP_NBUF || off >= SP_D_BYTES) return 0;
     if (end > SP_D_BYTES) end = SP_D_BYTES;
-    d = s->D[idx]; s->n_dcsq++;
+    d = s->D[idx]; s->n_dcsq++; s->dirty = 1;
     switch (d[off]) {
     case 0: case 1: s->display = 1; break;                                      /* FSTA_DSP / STA_DSP */
     case 2: s->display = 0; break;                                              /* STP_DSP */
@@ -37,7 +37,7 @@ int sp_dcsq(Sp *s, int idx, unsigned off, unsigned size)
     case 5: if (off + 6 < end) {                                                /* SET_DAREA: 10-bit x/y pairs */
         unsigned sx = ((unsigned)d[off + 1] << 4 & 0x3f0) | (d[off + 2] >> 4), ex = ((unsigned)(d[off + 2] & 3) << 8) | d[off + 3];
         unsigned sy = ((unsigned)d[off + 4] << 4 & 0x3f0) | (d[off + 5] >> 4), ey = ((unsigned)(d[off + 5] & 3) << 8) | d[off + 6];
-        s->left = sx & ~15u; s->right = ex; s->top = sy; s->bottom = ey; } break;
+        s->left = sx; s->right = ex + 1; s->top = sy; s->bottom = ey + 1; } break;
     case 6: break;                                                              /* SET_DSPXA: the framework has already decoded the bitmap into A */
     case 7: {                                                                   /* CHG_COLCON: first LN_CTLI group into B (spec 6.3) */
         unsigned p = off + 3; unsigned char *B = s->B[idx];
@@ -52,4 +52,63 @@ int sp_dcsq(Sp *s, int idx, unsigned off, unsigned size)
     default: break;
     }
     return 0;
+}
+
+/* ---- composite span lists ---- */
+static void lpush(SpList *l, unsigned off, unsigned len, unsigned alpha, unsigned val)
+{
+    if (l->n && l->v[l->n - 1].alpha == alpha && l->v[l->n - 1].val == val && l->v[l->n - 1].off + l->v[l->n - 1].len == off && l->v[l->n - 1].len + len < 65535u) { l->v[l->n - 1].len = (unsigned short)(l->v[l->n - 1].len + len); return; }
+    if (l->n == l->cap) { int nc = l->cap ? l->cap * 2 : 1024; SpSpan *nv = (SpSpan *)realloc(l->v, (size_t)nc * sizeof *nv); if (!nv) return; l->v = nv; l->cap = nc; }
+    l->v[l->n].off = off; l->v[l->n].len = (unsigned short)len; l->v[l->n].alpha = (unsigned char)alpha; l->v[l->n].val = (unsigned char)val; l->n++;
+}
+
+/* The sub-picture pixel at SP coordinates (x, y): 0..3 code -> alpha 0..16 and the palette colour (0x00YYCrCb).  Pixel order inside a 32-bit
+ * big-endian word is LSB first (flags 0xf0, docs/re-notes/dvd-framework-sp.md); row 0 / column 0 = top / (left & ~15) of the display area. */
+static int sp_px(const Sp *s, int x, int y, unsigned *col)
+{
+    int row = y - (int)s->top, c = x - (int)(s->left & ~15u), v; unsigned colors, contr, a, ci; const unsigned char *w;
+    if (row < 0 || row >= 576 || c < 0 || c >= 768 || x < (int)s->left || x >= (int)s->right || y >= (int)s->bottom) return 0;
+    w = s->A[s->cur] + (size_t)row * 192 + (size_t)(c >> 4) * 4;
+    v = (w[3 - ((c & 15) >> 2)] >> (2 * (c & 3))) & 3;
+    colors = s->colors; contr = s->contr;
+    if (s->btn_on && x >= (int)s->btn_rect[1] && x < (int)s->btn_rect[3] && y >= (int)s->btn_rect[0] && y < (int)s->btn_rect[2]) { colors = s->btn_param & 0xffff0000u; contr = s->btn_param & 0xffffu; }
+    a = (contr >> (4 * v)) & 15u; if (!a) return 0;
+    ci = (colors >> (16 + 4 * v)) & 15u; *col = s->pal[ci];
+    return a == 15 ? 16 : (int)a;
+}
+
+int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC)
+{
+    int i, x, y;
+    if (!s) return 0;
+    if (!s->dirty && s->b_w == vw && s->b_h == vh && s->b_py == pitchY && s->b_pc == pitchC) return s->any;
+    for (i = 0; i < 3; i++) s->lst[i].n = 0;
+    s->dirty = 0; s->b_w = vw; s->b_h = vh; s->b_py = pitchY; s->b_pc = pitchC; s->any = 0;
+    if (!s->enabled || !s->display || s->right <= s->left || s->bottom <= s->top) return 0;
+    {   /* video -> SP coordinates: the SP grid is 720 wide; half-height formats (240 / 288 lines) double the line number */
+#define SPX(vx) ((vw) >= 704 ? (vx) : (int)(((long)(vx) * 720) / (vw)))
+#define SPY(vy) ((vh) <= 288 ? (vy) * 2 : (vy))
+        for (y = 0; y < vh; y++) {
+            int sy = SPY(y);
+            if (sy < (int)s->top || sy >= (int)s->bottom) continue;
+            for (x = 0; x < vw; x++) {
+                unsigned col = 0; int a = sp_px(s, SPX(x), sy, &col);
+                if (a) lpush(&s->lst[0], (unsigned)(y * pitchY + x), 1, (unsigned)a, (col >> 16) & 0xff);
+            }
+        }
+        for (y = 0; y < vh / 2; y++) {
+            int sy0 = SPY(2 * y);
+            if (sy0 + 2 < (int)s->top || sy0 >= (int)s->bottom) continue;
+            for (x = 0; x < vw / 2; x++) {
+                unsigned col = 0, c1; int a = 0, a1, k;
+                for (k = 0; k < 4; k++) {                                  /* the covering luma pixel with the highest alpha decides the chroma sample */
+                    a1 = sp_px(s, SPX(2 * x + (k & 1)), SPY(2 * y + (k >> 1)), &c1);
+                    if (a1 > a) { a = a1; col = c1; }
+                }
+                if (a) { lpush(&s->lst[1], (unsigned)(y * pitchC + x), 1, (unsigned)a, col & 0xff); lpush(&s->lst[2], (unsigned)(y * pitchC + x), 1, (unsigned)a, (col >> 8) & 0xff); }
+            }
+        }
+    }
+    s->any = s->lst[0].n > 0;
+    return s->any;
 }
