@@ -99,7 +99,7 @@ fail:
 /* ---------------------------------------------------------------- display through the scaler overlay (docs/re-notes/overlay-yuv-plan.md)
  * Hardware mode: the picture planes already are in VRAM (same client), the overlay just points at them.
  * CPU mode: the host-side planes are uploaded into a two-set VRAM ring first.  Destination: the picture fitted into the display (square pixels), centred; integer math. */
-typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap; unsigned long n_show, us, ph[3]; } Ov;   /* ph: copy, sub-picture blend, flip/on (us) */
+typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap, shown; unsigned long n_show, us, ph[3], n_direct, n_snap, n_rescue; char path[2048]; int npath; } Ov;   /* shown: decode buffer on display (0..RC_NBUF-1), 100+set for a private set, -1 none */   /* ph: copy, sub-picture blend, flip/on (us) */
 
 static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 {
@@ -120,6 +120,7 @@ int rch_show(Recon *rc, int idx)
     if (idx < 0 || idx >= RC_NBUF) return -1;
     if (!o) {
         o = (Ov *)calloc(1, sizeof *o); if (!o) return -1;
+        o->shown = -1;
         rc->ov = o;
         if (h) o->c = h->c;
         else {
@@ -139,10 +140,16 @@ int rch_show(Recon *rc, int idx)
             sets_done: ;
         }
     }
-    if (h && o->nosnap) off = h->off[idx];
-    else { o->cur ^= 1; off = o->off[o->cur]; }            /* the overlay shows a private snapshot: a decode may overwrite the decoded buffer while it is on screen */
+    /* Steady state shows the decode buffer itself (no copy).  A private snapshot is used only (a) when a sub-picture must be blended in (a reference frame is never modified) and
+     * (b) by rch_decode's rescue when a decode is about to overwrite the buffer on display.  The CPU path (no h) always uploads its host picture to a private set. */
+    int usesp = (rc->sp && !(h && o->nosnap)) ? sp_build((Sp *)rc->sp, rc->w, rc->h, rc->pitchY, rc->pitchC) : 0;
+    int direct = h && (o->nosnap || (!usesp && !getenv("DVDSTUB_FORCESNAP")));      /* FORCESNAP: A/B test, always copy (the pre-Nov-28 behaviour) */
+    if (direct) { off = h->off[idx]; o->shown = idx; o->n_direct++; }
+    else { o->cur ^= 1; off = o->off[o->cur]; o->shown = 100 + o->cur; o->n_snap++; }
+    if (o->npath < (int)sizeof o->path - 1) o->path[o->npath++] = direct ? 'D' : (usesp ? 'S' : 'C');   /* diagnostic: D direct, S snapshot+sub-picture, C snapshot copy only */
     t1 = now_us();
-    if (h && !o->nosnap) {
+    if (direct) { /* nothing to copy */ }
+    else if (h) {
         for (p = 0; p < 3; p++) {
             uint32_t pitch = p ? (uint32_t)rc->pitchC : (uint32_t)rc->pitchY, w = pitch, rows = p ? (uint32_t)rc->hC : (uint32_t)rc->hY;
             if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_COPY_PLANE, 4, 0, h->off[idx][p], off[p], pitch, w | (rows << 16))) return -4;
@@ -154,9 +161,17 @@ int rch_show(Recon *rc, int idx)
         }
     }
     t2 = now_us(); o->ph[0] += t2 - t1;
-    if (rc->sp && !(h && o->nosnap)) {                      /* sub-picture composite onto the private snapshot (never onto a decode buffer) */
+    if (h && !direct && getenv("DVDSTUB_VERIFYCOPY")) {         /* test: the snapshot must equal the decoded buffer byte for byte */
+        static rc_u8 *va, *vb; static size_t vn; size_t need = (size_t)rc->pitchY * rc->hY;
+        if (need > vn) { free(va); free(vb); va = (rc_u8 *)malloc(need); vb = (rc_u8 *)malloc(need); vn = va && vb ? need : 0; }
+        if (vn) for (p = 0; p < 3; p++) {
+            size_t n = (p ? (size_t)rc->pitchC * rc->hC : (size_t)rc->pitchY * rc->hY) & ~3u;
+            if (!ragegl_vread(h->c, h->off[idx][p], va, (uint32_t)n, 0) && !ragegl_vread(h->c, off[p], vb, (uint32_t)n, 0) && memcmp(va, vb, n)) { size_t k, bad = 0; for (k = 0; k < n; k++) bad += va[k] != vb[k]; hwforce = 1; hwlog("COPYCHECK show#%lu plane %d: %lu bytes differ\n", o->n_show, p, (unsigned long)bad); hwforce = 0; }
+        }
+    }
+    if (usesp && !direct) {                                 /* sub-picture composite onto the private snapshot (never onto a decode buffer) */
         Sp *sp = (Sp *)rc->sp;
-        if (sp_build(sp, rc->w, rc->h, rc->pitchY, rc->pitchC)) {
+        {
             int pl;
             for (pl = 0; pl < 3; pl++) {
                 SpList *l = &sp->lst[pl]; int done = 0; uint32_t bytes = pl ? (uint32_t)rc->pitchC * rc->hC : (uint32_t)rc->pitchY * rc->hY;
@@ -193,7 +208,7 @@ void rch_free(Recon *rc)
 {
     Ov *o = (Ov *)rc->ov; Hw *h = (Hw *)rc->hw; int p;
     rch_mark("rch_free start (overlay %d)\n", o ? o->on : -1);
-    if (o && o->n_show && getenv("DVDSTUB_TRACE")) { hwforce = 1; hwlog("ShowMPBuffer work: %lu shows, total %lu ms (copy %lu, sub-picture %lu, flip/on %lu ms)\n", o->n_show, o->us / 1000, o->ph[0] / 1000, o->ph[1] / 1000, o->ph[2] / 1000); hwforce = 0; }
+    if (o && o->n_show && getenv("DVDSTUB_TRACE")) { int pi; hwforce = 1; for (pi = 0; pi < o->npath; pi += 100) { char ln[104]; int k = o->npath - pi > 100 ? 100 : o->npath - pi; memcpy(ln, o->path + pi, k); ln[k] = 0; hwlog("SHOWPATH %d %s\n", pi, ln); } hwforce = 0; hwlog("ShowMPBuffer work (COPYCHECK lines above = failures; none = copy exact): %lu shows (%lu direct, %lu snapshot, %lu rescue copies), total %lu ms (copy %lu, sub-picture %lu, flip/on %lu ms)\n", o->n_show, o->n_direct, o->n_snap, o->n_rescue, o->us / 1000, o->ph[0] / 1000, o->ph[1] / 1000, o->ph[2] / 1000); hwforce = 0; }
     if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
     for (p = 0; p < 3; p++) free(h->stage[p]);
@@ -493,6 +508,20 @@ int rch_decode(Recon *rc, rc_u8 *p)
     const rc_u8 *mb, *co;
     int ptype, st, bd, bf, bb;
     if (!h) return -1;
+    {   /* a decode must never write into the buffer the overlay is scanning: copy it to the private set and flip there first (rare: start-up, and reuse of a just-shown buffer) */
+        Ov *o = (Ov *)rc->ov; int bd0 = p[6] == 0xff ? 0 : p[6];
+        if (o && o->on && !o->nosnap && p[2] != 0 && o->shown == bd0) {
+            int q; uint32_t *sn; kern_return_t kr = 0;
+            o->cur ^= 1; sn = o->off[o->cur];
+            for (q = 0; q < 3 && !kr; q++) {
+                uint32_t pitch = q ? (uint32_t)rc->pitchC : (uint32_t)rc->pitchY, rows = q ? (uint32_t)rc->hC : (uint32_t)rc->hY;
+                kr = IOConnectMethodScalarIScalarO(h->c, RAGE_GL_COPY_PLANE, 4, 0, h->off[bd0][q], sn[q], pitch, pitch | (rows << 16));
+            }
+            if (!kr) kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV, 3, 0, sn[0], sn[1], sn[2]);
+            if (kr) return -1;
+            o->shown = 100 + o->cur; o->n_rescue++;
+        }
+    }
     for (f = 0; f < passes; f++) {
         st = p[2 + f]; ptype = p[f];
         if (p[2] == 0 && f == 0) return 0;

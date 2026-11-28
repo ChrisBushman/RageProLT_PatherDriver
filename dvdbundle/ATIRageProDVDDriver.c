@@ -198,6 +198,10 @@ static int impl_Decode(Ctx *c, unsigned char *p, short *rect)
                             if (df) { cnt1++; if (df > 3) cnt3++; if (df > 8) cntbig++; if (df > mx) mx = df; }
                         }
                     }
+                    { unsigned long hsh = 2166136261UL; int xx2, yy2;            /* FNV-1a of the visible HW picture: lets a change to the HW path be proven bit-identical */
+                      for (pl = 0; pl < 3; pl++) { int pw = pl ? rc->w >> 1 : rc->w, ph = pl ? rc->h >> 1 : rc->h, pitch = pl ? rc->pitchC : rc->pitchY;
+                          for (yy2 = 0; yy2 < ph; yy2++) for (xx2 = 0; xx2 < pw; xx2++) hsh = (hsh ^ bufs[pl][yy2 * pitch + xx2]) * 16777619UL; }
+                      LOG("HASH dec#%lu %08lx\n", c->ndec, hsh & 0xffffffffUL); }
                     (void)rr;
                     c->cmp_n++; if (!cnt1) c->cmp_exact++; if (mx <= 1) c->cmp_le1++; if (mx <= 3) c->cmp_le3++; if (cntbig) c->cmp_big++; if ((unsigned long)mx > c->cmp_worst) c->cmp_worst = mx;
                     if (mx > 3) LOG("  BOTH dec#%lu type %d,%d st %d,%d: HW vs CPU: %lu samples differ, %lu by >3, max %d\n", c->ndec, p[0], p[1], p[2], p[3], cnt1, cnt3, mx);
