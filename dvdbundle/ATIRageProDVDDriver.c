@@ -54,6 +54,14 @@ static void LOG(const char *fmt, ...)
     close(fd);
 }
 
+
+/* Diagnostic call trace (DVDSTUB_TRACE): in-memory ring, no I/O per call, dumped at CloseDevice.  Shows which thread is inside which bundle call and for how long. */
+#include <pthread.h>
+#define TRN 16384
+static struct { unsigned sec, us; unsigned long th; unsigned char id, ex; } trc[TRN]; static volatile int trn; static int tron = -1;
+static const char *trname[] = { "ShowMPBuffer", "Decode", "ClearSP", "GetSPBuffer", "ApplySPDCSQ", "SetSPBuffer", "ShowSPBuffer" };
+static void tr(int id, int ex) { struct timeval tv; int k; if (tron < 0) tron = getenv("DVDSTUB_TRACE") != 0; if (!tron) return; k = trn++; if (k >= TRN) return; gettimeofday(&tv, 0); trc[k].sec = (unsigned)tv.tv_sec; trc[k].us = (unsigned)tv.tv_usec; trc[k].th = (unsigned long)pthread_self(); trc[k].id = (unsigned char)id; trc[k].ex = (unsigned char)ex; }
+static void tr_dump(void) { int i, n = trn < TRN ? trn : TRN; for (i = 0; i < n; i++) LOG("TR %u.%06u th=%lx %s %s\n", trc[i].sec % 10000, trc[i].us, trc[i].th, trname[trc[i].id], trc[i].ex ? "exit" : "enter"); trn = 0; }
 #define ARGS u32 a, u32 b, u32 c, u32 d, u32 e, u32 f
 #define TRACE(name) LOG(name " %lx %lx %lx %lx %lx %lx\n", a, b, c, d, e, f)
 #define STUB(name, ret) int DVDDriver##name(ARGS) { TRACE(#name); return (ret); }
@@ -103,7 +111,7 @@ int DVDDriverOpenDevice(Ctx **out, u32 *maxSize, CGDirectDisplayID disp, u32 a4,
     LOG("OpenDevice ok ctx=%lx\n", (u32)c);
     return 0;
 }
-int DVDDriverCloseDevice(Ctx *c) { LOG("CloseDevice %lx\n", (u32)c); rch_mark("CloseDevice\n"); if (c) { sp_free(c->sp); c->sp = 0; }
+int DVDDriverCloseDevice(Ctx *c) { LOG("CloseDevice %lx\n", (u32)c); tr_dump(); rch_mark("CloseDevice\n"); if (c) { sp_free(c->sp); c->sp = 0; }
     if (c && c->rc_ok) LOG("stats: decodes=%lu mbs=%lu types[0..7]=%lu %lu %lu %lu %lu %lu %lu %lu fieldDCT=%lu unknown=%lu\n", c->ndec, c->rc.stat_mb,
         c->rc.stat_type[0], c->rc.stat_type[1], c->rc.stat_type[2], c->rc.stat_type[3], c->rc.stat_type[4], c->rc.stat_type[5], c->rc.stat_type[6], c->rc.stat_type[7], c->rc.stat_fielddct, c->rc.stat_unknown_type); if (!c) return (int)0xe00002c2;
     if (c->both && c->cmp_n) LOG("BOTH summary: %lu decodes compared HW vs CPU: %lu identical, %lu with max diff <= 1, %lu with max diff <= 3, %lu with samples off by more than 8, worst max diff %lu\n", c->cmp_n, c->cmp_exact, c->cmp_le1, c->cmp_le3, c->cmp_big, c->cmp_worst);
@@ -141,7 +149,7 @@ static void dump_frame(Ctx *c, int idx)
     close(fd);
     c->ndump++;
 }
-int DVDDriverShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
+static int impl_ShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
 {
     LOG("ShowMPBuffer idx=%d mode=%d\n", idx, mode ? *mode : 2); rch_mark("ShowMPBuffer idx=%d\n", idx);
     if (c) {
@@ -155,7 +163,7 @@ int DVDDriverShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
 }
 
 /* everything else: log and succeed (0) - unsupported multiprocessor entries return -5 like Apple's R128 driver */
-int DVDDriverDecode(Ctx *c, unsigned char *p, short *rect)
+static int impl_Decode(Ctx *c, unsigned char *p, short *rect)
 {
     int r = 0;
     if (!c || !p) return -7;
@@ -213,15 +221,15 @@ STUB(SetMVLevel, 0)
 /* ---- sub-pictures and buttons (spec C 1.10-1.18) ---- */
 #define CB3_AFTER(c) do { if ((c) && G.cb3 && !getenv("DVDSTUB_NOCB3")) { LOG("  cb3\n"); G.cb3((c)->a4, (c)->a5, (c)->a6); } } while (0)
 int DVDDriverEnableSP(Ctx *c, int en) { LOG("EnableSP %d\n", en); rch_mark("EnableSP %d\n", en); if (c && c->sp) { c->sp->enabled = en > 0; c->sp->dirty = 1; } CB3_AFTER(c); return 0; }
-int DVDDriverClearSP(Ctx *c, unsigned idx) { LOG("ClearSP %u\n", idx & 0xff); rch_mark("ClearSP %u\n", idx & 0xff); if (c && c->sp) sp_clear(c->sp, (int)(idx & 0xff)); CB3_AFTER(c); return 0; }
-int DVDDriverGetSPBuffer(Ctx *c, u32 *outA, u32 *outD)
+static int impl_ClearSP(Ctx *c, unsigned idx) { LOG("ClearSP %u\n", idx & 0xff); rch_mark("ClearSP %u\n", idx & 0xff); if (c && c->sp) sp_clear(c->sp, (int)(idx & 0xff)); CB3_AFTER(c); return 0; }
+static int impl_GetSPBuffer(Ctx *c, u32 *outA, u32 *outD)
 {
     int i; LOG("GetSPBuffer\n");
     if (!c || !c->sp) return -5;
     for (i = 0; i < SP_NBUF; i++) { if (outA) outA[i] = (u32)c->sp->A[i]; if (outD) outD[i] = (u32)c->sp->D[i]; }
     return 0;
 }
-int DVDDriverApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size)
+static int impl_ApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size)
 {
     if (c && c->sp) {
         const unsigned char *d = c->sp->D[idx & 7]; int r = 0, cmd = off < SP_D_BYTES ? d[off] : 0xee;
@@ -242,13 +250,13 @@ int DVDDriverApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size)
     return 0;
 }
 int DVDDriverSetSPPalette(Ctx *c, const u32 *pal) { int i; LOG("SetSPPalette\n"); if (c && c->sp && pal) for (i = 0; i < 16; i++) c->sp->pal[i] = pal[i]; if (c && c->sp) c->sp->dirty = 1; return 0; }
-int DVDDriverSetSPBuffer(Ctx *c, int idx, const unsigned short *r)
+static int impl_SetSPBuffer(Ctx *c, int idx, const unsigned short *r)
 {
     LOG("SetSPBuffer %d rect %d,%d,%d,%d\n", idx, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0);
     if (c && c->sp) { c->sp->cur = idx & 7; c->sp->dirty = 1; if (r) { c->sp->top = r[0]; c->sp->left = r[1]; c->sp->bottom = r[2]; c->sp->right = r[3]; } }
     return 0;
 }
-int DVDDriverShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
+static int impl_ShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
 {
     LOG("ShowSPBuffer idx %d rect %d,%d,%d,%d display=%d\n", idx, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, c && c->sp ? c->sp->display : -1);
     if (c && c->sp) {
@@ -273,3 +281,12 @@ int DVDDriverEnableButton(Ctx *c, int en) { LOG("EnableButton %d\n", en); if (c 
 STUB(GetFeatureParam, -7) STUB(SetFeatureParam, -5)
 STUB(FrontEndDecode, -5) STUB(BackEndDecode, -5) STUB(FrontEndAndBackEndDecode, -5)
 STUB(Deinterlace, -5)    STUB(CreateRenderer, -5)
+
+/* traced entry points */
+int DVDDriverShowMPBuffer(Ctx *c, int idx, unsigned short *mode) { int rv_; tr(0, 0); rv_ = impl_ShowMPBuffer(c, idx, mode); tr(0, 1); return rv_; }
+int DVDDriverDecode(Ctx *c, unsigned char *p, short *rect) { int rv_; tr(1, 0); rv_ = impl_Decode(c, p, rect); tr(1, 1); return rv_; }
+int DVDDriverClearSP(Ctx *c, unsigned idx) { int rv_; tr(2, 0); rv_ = impl_ClearSP(c, idx); tr(2, 1); return rv_; }
+int DVDDriverGetSPBuffer(Ctx *c, u32 *outA, u32 *outD) { int rv_; tr(3, 0); rv_ = impl_GetSPBuffer(c, outA, outD); tr(3, 1); return rv_; }
+int DVDDriverApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size) { int rv_; tr(4, 0); rv_ = impl_ApplySPDCSQ(c, idx, off, size); tr(4, 1); return rv_; }
+int DVDDriverSetSPBuffer(Ctx *c, int idx, const unsigned short *r) { int rv_; tr(5, 0); rv_ = impl_SetSPBuffer(c, idx, r); tr(5, 1); return rv_; }
+int DVDDriverShowSPBuffer(Ctx *c, int idx, const unsigned short *r) { int rv_; tr(6, 0); rv_ = impl_ShowSPBuffer(c, idx, r); tr(6, 1); return rv_; }

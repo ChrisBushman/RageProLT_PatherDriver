@@ -156,3 +156,10 @@ Test that does not need the framework: in the bundle, timestamp entry and exit o
 ### 8.7 Minimal live observations (do not run on the fragile Mac without a plan)
 1. Per bundle entry point: thread id, time of entry, time of exit (relative to the first ShowMPBuffer). Settles 8.5 (gaps) and shows whether ClearSP's first call comes from a different thread than ShowMPBuffer.
 2. Same run as C but with the ShowMPBuffer kernel work moved to a bundle-owned thread (return at once). If the bursts disappear, 8.5 is confirmed.
+
+## 9. Measured: SP timing is a throughput problem, not lock starvation (Nov 28)
+Trace (DVDSTUB_TRACE=1, in-memory ring, dumped at CloseDevice; run_show.sh TRACE=1): one thread (video thread) makes ALL Decode/ShowMPBuffer/ClearSP/ApplySPDCSQ calls; no cross-thread overlap; the bundle is idle 17% of the time with 988 gaps >= 1 ms - so the §8 lock-starvation theory is REFUTED.
+Disc16 SP packets are in the VOB at 2.4/7.4/12.4 s (PTS 2.53/7.53/12.53) - disc is correct.
+- Overlay ON: Decode avg 26.1 ms (max 65), ShowMPBuffer avg 3.6 ms, framework ~3 ms => ~36 ms/frame vs 33.4 needed; 566 decodes/538 shows in 20.3 s (behind real time); ALL SP calls arrive at 20.09 s (end of title).
+- NOSHOW: Show 0.96 ms, 596 decodes (real time); ApplySPDCSQ at 2.1, 5.1, 7.1, 10.2, 12.2, 16.2 s = correct start/stop times.
+Conclusion [E measured, I mechanism: late frames skip the SP update, §8 pt 3]: the bundle must keep up with real time; ShowMPBuffer's extra ~2.7 ms (snapshot copy + overlay flip + idle wait) tips it over.  Fix = reduce per-frame cost (M4), not threading.  A G3 will be slower still.
