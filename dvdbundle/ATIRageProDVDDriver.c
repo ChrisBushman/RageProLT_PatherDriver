@@ -14,6 +14,7 @@
 #include <sys/time.h>
 #include <ApplicationServices/ApplicationServices.h>
 #include "recon.h"
+#include "sp.h"
 
 typedef unsigned long u32;
 
@@ -24,7 +25,7 @@ static struct {                         /* mirrors Apple's G (spec C 1.2) */
     int (*cb4)(u32, u32, u32, u32, CGDirectDisplayID);
 } G;
 
-typedef struct { CGDirectDisplayID disp; u32 a4, a5, a6, flags, w, pitch, h; Recon rc; int rc_ok, cpu_mode, both; unsigned long cmp_n, cmp_exact, cmp_le1, cmp_le3, cmp_big, cmp_worst; rc_u8 *cmpbuf; unsigned long ndec, nshow, ndump; } Ctx;
+typedef struct { CGDirectDisplayID disp; u32 a4, a5, a6, flags, w, pitch, h; Recon rc; int rc_ok, cpu_mode, both; unsigned long cmp_n, cmp_exact, cmp_le1, cmp_le3, cmp_big, cmp_worst; rc_u8 *cmpbuf; unsigned long ndec, nshow, ndump; Sp *sp; } Ctx;
 
 /* Reconstruction path: default = Rage LT Pro motion compensation (docs/re-notes/mc-experiment-plan.md); the CPU path (recon.c) is bit-exact with MPEG-2.
  * The hardware rounds diagonal half-pel blocks twice (+1 in ~35% of their samples), so exactness-critical use selects the CPU path:
@@ -86,6 +87,7 @@ int DVDDriverOpenDevice(Ctx **out, u32 *maxSize, CGDirectDisplayID disp, u32 a4,
     if (!mask || (mask & ~G.displayMask)) { LOG("OpenDevice: bad display mask %lx (G %lx)\n", mask, G.displayMask); return -5; }
     c = (Ctx *)calloc(1, sizeof *c);                   /* zeroed (Apple's is not) */
     if (!c) return -3;
+    c->sp = sp_new();
     c->cpu_mode = want_cpu_mode();
     c->both = getenv("DVDSTUB_BOTH") != 0;       /* test mode: run the Rage MC path AND the CPU path on every Decode and compare the two pictures */
     LOG("OpenDevice: reconstruction mode %s\n", c->cpu_mode ? "CPU (exact)" : "Rage MC");
@@ -101,7 +103,7 @@ int DVDDriverOpenDevice(Ctx **out, u32 *maxSize, CGDirectDisplayID disp, u32 a4,
     LOG("OpenDevice ok ctx=%lx\n", (u32)c);
     return 0;
 }
-int DVDDriverCloseDevice(Ctx *c) { LOG("CloseDevice %lx\n", (u32)c); rch_mark("CloseDevice\n");
+int DVDDriverCloseDevice(Ctx *c) { LOG("CloseDevice %lx\n", (u32)c); rch_mark("CloseDevice\n"); if (c) { sp_free(c->sp); c->sp = 0; }
     if (c && c->rc_ok) LOG("stats: decodes=%lu mbs=%lu types[0..7]=%lu %lu %lu %lu %lu %lu %lu %lu fieldDCT=%lu unknown=%lu\n", c->ndec, c->rc.stat_mb,
         c->rc.stat_type[0], c->rc.stat_type[1], c->rc.stat_type[2], c->rc.stat_type[3], c->rc.stat_type[4], c->rc.stat_type[5], c->rc.stat_type[6], c->rc.stat_type[7], c->rc.stat_fielddct, c->rc.stat_unknown_type); if (!c) return (int)0xe00002c2;
     if (c->both && c->cmp_n) LOG("BOTH summary: %lu decodes compared HW vs CPU: %lu identical, %lu with max diff <= 1, %lu with max diff <= 3, %lu with samples off by more than 8, worst max diff %lu\n", c->cmp_n, c->cmp_exact, c->cmp_le1, c->cmp_le3, c->cmp_big, c->cmp_worst);
@@ -147,7 +149,8 @@ int DVDDriverShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
         if (!getenv("DVDSTUB_DUMPDEC")) dump_frame(c, idx);
         if (c->rc_ok && !getenv("DVDSTUB_NOSHOW")) { int sr = rch_show(&c->rc, idx); if (sr) LOG("  show failed %d\n", sr); }
     }
-    /* Apple calls cb3 only when the kernel buffer header flags say so; M0 has no kernel side. */
+    /* Apple calls cb3 only when the kernel buffer header flags say so (spec C 1.9); DVDSTUB_CB3=1 calls it after every shown frame to see whether the framework then advances its sub-picture clock. */
+    if (c && G.cb3 && !getenv("DVDSTUB_NOCB3")) G.cb3(c->a4, c->a5, c->a6);
     return 0;
 }
 
@@ -200,11 +203,73 @@ int DVDDriverDecode(Ctx *c, unsigned char *p, short *rect)
     c->ndec++;
     return r < 0 ? -3 : 0;
 }
-STUB(EnableMP, 0)        STUB(ClearMP, 0)       STUB(BeginDecode, 0)
-STUB(ContinueDecode, 0)  STUB(EndDecode, 0)     STUB(EnableSP, 0)       STUB(ClearSP, 0)
-STUB(ShowSPBuffer, 0)    STUB(SetSPPalette, 0)  STUB(SetSPBuffer, 0)    STUB(GetSPBuffer, -5)
-STUB(SetSPColorControl, 0) STUB(SetSPDefaultColorControl, 0)            STUB(ApplySPDCSQ, 0)
-STUB(PrepareButton, 0)   STUB(EnableButton, 0)  STUB(SetMVLevel, 0)
+int DVDDriverEnableMP(ARGS) { TRACE("EnableMP"); rch_mark("EnableMP %lx\n", b); return 0; }
+int DVDDriverClearMP(ARGS) { TRACE("ClearMP"); rch_mark("ClearMP\n"); return 0; }
+STUB(BeginDecode, 0)
+STUB(ContinueDecode, 0)  STUB(EndDecode, 0)
+STUB(SetSPColorControl, 0) STUB(SetSPDefaultColorControl, 0)
+STUB(SetMVLevel, 0)
+
+/* ---- sub-pictures and buttons (spec C 1.10-1.18) ---- */
+#define CB3_AFTER(c) do { if ((c) && G.cb3 && !getenv("DVDSTUB_NOCB3")) { LOG("  cb3\n"); G.cb3((c)->a4, (c)->a5, (c)->a6); } } while (0)
+int DVDDriverEnableSP(Ctx *c, int en) { LOG("EnableSP %d\n", en); rch_mark("EnableSP %d\n", en); if (c && c->sp) c->sp->enabled = en > 0; CB3_AFTER(c); return 0; }
+int DVDDriverClearSP(Ctx *c, unsigned idx) { LOG("ClearSP %u\n", idx & 0xff); rch_mark("ClearSP %u\n", idx & 0xff); if (c && c->sp) sp_clear(c->sp, (int)(idx & 0xff)); CB3_AFTER(c); return 0; }
+int DVDDriverGetSPBuffer(Ctx *c, u32 *outA, u32 *outD)
+{
+    int i; LOG("GetSPBuffer\n");
+    if (!c || !c->sp) return -5;
+    for (i = 0; i < SP_NBUF; i++) { if (outA) outA[i] = (u32)c->sp->A[i]; if (outD) outD[i] = (u32)c->sp->D[i]; }
+    return 0;
+}
+int DVDDriverApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size)
+{
+    if (c && c->sp) {
+        const unsigned char *d = c->sp->D[idx & 7]; int r = 0, cmd = off < SP_D_BYTES ? d[off] : 0xee;
+        LOG("ApplySPDCSQ idx %d off %u size %u cmd %02x\n", idx, off, size, cmd);
+        r = sp_dcsq(c->sp, idx, off, size);
+        if (cmd == 1 && getenv("DVDSTUB_SPDUMP") && c->sp->n_dcsq < 40) {                  /* learn the bitmap format: raw A, B and D of the buffer that turns on */
+            char path[600]; FILE *f; const char *h = getenv("HOME"); Sp *sp = c->sp;
+            snprintf(path, sizeof path, "%s/sp_%lu.bin", h ? h : ".", sp->n_dcsq);
+            if ((f = fopen(path, "wb"))) {
+                fprintf(f, "%u %u %u %u %08x %04x\n", sp->top, sp->left, sp->bottom, sp->right, sp->colors, sp->contr);
+                for (idx = 0; idx < 16; idx++) fprintf(f, "%08x ", sp->pal[idx]);
+                fputc('\n', f); fwrite(sp->A[sp->cur], 1, SP_A_BYTES, f); fclose(f);
+            }
+        }
+        CB3_AFTER(c);
+        return r;
+    }
+    return 0;
+}
+int DVDDriverSetSPPalette(Ctx *c, const u32 *pal) { int i; LOG("SetSPPalette\n"); if (c && c->sp && pal) for (i = 0; i < 16; i++) c->sp->pal[i] = pal[i]; return 0; }
+int DVDDriverSetSPBuffer(Ctx *c, int idx, const unsigned short *r)
+{
+    LOG("SetSPBuffer %d rect %d,%d,%d,%d\n", idx, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0);
+    if (c && c->sp) { c->sp->cur = idx & 7; if (r) { c->sp->top = r[0]; c->sp->left = r[1]; c->sp->bottom = r[2]; c->sp->right = r[3]; } }
+    return 0;
+}
+int DVDDriverShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
+{
+    LOG("ShowSPBuffer idx %d rect %d,%d,%d,%d display=%d\n", idx, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, c && c->sp ? c->sp->display : -1);
+    if (c && c->sp) {
+        Sp *s = c->sp; s->cur = idx & 7; s->n_show++;
+        if (r) { s->top = r[0]; s->right = r[1]; s->bottom = r[2]; s->left = r[3] & ~15u; }
+        if (getenv("DVDSTUB_SPDUMP") && s->n_show <= 6) {                       /* learn the bitmap format: raw A, B and D of the shown buffer */
+            char path[600]; FILE *f; const char *h = getenv("HOME");
+            snprintf(path, sizeof path, "%s/sp_%lu.bin", h ? h : ".", s->n_show);
+            if ((f = fopen(path, "wb"))) { fwrite(s->A[idx & 7], 1, SP_A_BYTES, f); fwrite(s->B[idx & 7], 1, SP_B_BYTES, f); fwrite(s->D[idx & 7], 1, SP_D_BYTES, f); fclose(f); }
+        }
+    }
+    CB3_AFTER(c);
+    return 0;
+}
+int DVDDriverPrepareButton(Ctx *c, const unsigned short *r, u32 x)
+{
+    LOG("PrepareButton rect %d,%d,%d,%d param %lx\n", r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, x);
+    if (c && c->sp && r) { int i; for (i = 0; i < 4; i++) c->sp->btn_rect[i] = r[i]; c->sp->btn_param = x; }
+    return 0;
+}
+int DVDDriverEnableButton(Ctx *c, int en) { LOG("EnableButton %d\n", en); if (c && c->sp) c->sp->btn_on = en != 0; CB3_AFTER(c); return 0; }
 STUB(GetFeatureParam, -7) STUB(SetFeatureParam, -5)
 STUB(FrontEndDecode, -5) STUB(BackEndDecode, -5) STUB(FrontEndAndBackEndDecode, -5)
 STUB(Deinterlace, -5)    STUB(CreateRenderer, -5)

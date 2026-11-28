@@ -23,6 +23,13 @@ static void setup(EventLoopTimerRef t, void *u)
     s = DVDOpenMediaFile(&ref); SAY("DVDOpenMediaFile %ld\n", (long)s);
     DVDGetNativeVideoSize(&w, &h); SAY("native video size %ux%u\n", w, h);
     s = DVDPlay(); SAY("DVDPlay %ld\n", (long)s);
+    if (getenv("DVDSTUB_SUB")) {                                                                                  /* turn the first sub-picture stream on */
+        UInt16 n = 0; Boolean on = 0;
+        s = DVDGetSubPictureStream(&n); SAY("DVDGetSubPictureStream %ld stream %u\n", (long)s, (unsigned)n);
+        s = DVDSetSubPictureStream(0); SAY("DVDSetSubPictureStream(0) %ld\n", (long)s);
+        s = DVDDisplaySubPicture(true); SAY("DVDDisplaySubPicture(true) %ld\n", (long)s);
+        s = DVDIsDisplayingSubPicture(&on); SAY("DVDIsDisplayingSubPicture %ld %d\n", (long)s, (int)on);
+    }
 }
 static void poll(EventLoopTimerRef t, void *u)
 {

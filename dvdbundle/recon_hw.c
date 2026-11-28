@@ -172,11 +172,12 @@ int rch_show(Recon *rc, int idx)
 void rch_free(Recon *rc)
 {
     Ov *o = (Ov *)rc->ov; Hw *h = (Hw *)rc->hw; int p;
-    if (o) { if (o->on) IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
+    rch_mark("rch_free start (overlay %d)\n", o ? o->on : -1);
+    if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
     for (p = 0; p < 3; p++) free(h->stage[p]);
-    free(h->cmds); free(h->fxbuf); free(h->fix); free(h->esc); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
-    free(h); rc->hw = 0;
+    free(h->cmds); free(h->fxbuf); free(h->fix); free(h->esc); rch_mark("closing GL client\n"); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
+    rch_mark("GL client closed\n"); free(h); rc->hw = 0;
 }
 void rch_stats(Recon *rc, unsigned long *s)
 {
