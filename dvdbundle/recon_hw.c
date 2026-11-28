@@ -22,10 +22,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+static int hwforce;
 static void hwlog(const char *fmt, ...)            /* DVDSTUB_HWDBG=1: one line per batch into the bundle log */
 {
     char buf[256], path[512]; const char *p = getenv("DVDSTUB_LOG"), *hm = getenv("HOME"); va_list ap; int fd, n;
-    if (!getenv("DVDSTUB_HWDBG")) return;
+    if (!hwforce && !getenv("DVDSTUB_HWDBG")) return;
     if (!p) { if (!hm) return; snprintf(path, sizeof path, "%s/dvdstub.log", hm); p = path; }
     fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
@@ -98,7 +99,7 @@ fail:
 /* ---------------------------------------------------------------- display through the scaler overlay (docs/re-notes/overlay-yuv-plan.md)
  * Hardware mode: the picture planes already are in VRAM (same client), the overlay just points at them.
  * CPU mode: the host-side planes are uploaded into a two-set VRAM ring first.  Destination: the picture fitted into the display (square pixels), centred; integer math. */
-typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap; unsigned long n_show, us; } Ov;
+typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap; unsigned long n_show, us, ph[3]; } Ov;   /* ph: copy, sub-picture blend, flip/on (us) */
 
 static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 {
@@ -114,7 +115,7 @@ static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 int rch_show(Recon *rc, int idx)
 {
     rch_mark("show idx %d\n", idx);
-    Hw *h = (Hw *)rc->hw; Ov *o = (Ov *)rc->ov; const uint32_t *off; unsigned long t0 = now_us(); int p;
+    Hw *h = (Hw *)rc->hw; Ov *o = (Ov *)rc->ov; const uint32_t *off; unsigned long t0 = now_us(), t1, t2; int p;
     kern_return_t kr;
     if (idx < 0 || idx >= RC_NBUF) return -1;
     if (!o) {
@@ -140,6 +141,7 @@ int rch_show(Recon *rc, int idx)
     }
     if (h && o->nosnap) off = h->off[idx];
     else { o->cur ^= 1; off = o->off[o->cur]; }            /* the overlay shows a private snapshot: a decode may overwrite the decoded buffer while it is on screen */
+    t1 = now_us();
     if (h && !o->nosnap) {
         for (p = 0; p < 3; p++) {
             uint32_t pitch = p ? (uint32_t)rc->pitchC : (uint32_t)rc->pitchY, w = pitch, rows = p ? (uint32_t)rc->hC : (uint32_t)rc->hY;
@@ -151,6 +153,7 @@ int rch_show(Recon *rc, int idx)
             if (ragegl_vwrite(o->c, off[p], rc->pl[idx][p], (uint32_t)(n & ~3u), 0)) return -4;
         }
     }
+    t2 = now_us(); o->ph[0] += t2 - t1;
     if (rc->sp && !(h && o->nosnap)) {                      /* sub-picture composite onto the private snapshot (never onto a decode buffer) */
         Sp *sp = (Sp *)rc->sp;
         if (sp_build(sp, rc->w, rc->h, rc->pitchY, rc->pitchC)) {
@@ -166,6 +169,7 @@ int rch_show(Recon *rc, int idx)
             }
         }
     }
+    t1 = now_us(); o->ph[1] += t1 - t2;
     if (!o->on) {
         RageOvlYuv a; memset(&a, 0, sizeof a);
         a.offY = off[0]; a.offU = off[1]; a.offV = off[2];            /* planes 1 / 2 are Cb / Cr (the M1 dumps are I420) */
@@ -181,7 +185,7 @@ int rch_show(Recon *rc, int idx)
         rch_mark("OVL_FLIP done kr=0x%x\n", (unsigned)kr);
         if (kr) return -6;
     }
-    o->n_show++; o->us += now_us() - t0;
+    o->ph[2] += now_us() - t1; o->n_show++; o->us += now_us() - t0;
     return 0;
 }
 
@@ -189,6 +193,7 @@ void rch_free(Recon *rc)
 {
     Ov *o = (Ov *)rc->ov; Hw *h = (Hw *)rc->hw; int p;
     rch_mark("rch_free start (overlay %d)\n", o ? o->on : -1);
+    if (o && o->n_show && getenv("DVDSTUB_TRACE")) { hwforce = 1; hwlog("ShowMPBuffer work: %lu shows, total %lu ms (copy %lu, sub-picture %lu, flip/on %lu ms)\n", o->n_show, o->us / 1000, o->ph[0] / 1000, o->ph[1] / 1000, o->ph[2] / 1000); hwforce = 0; }
     if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
     for (p = 0; p < 3; p++) free(h->stage[p]);
