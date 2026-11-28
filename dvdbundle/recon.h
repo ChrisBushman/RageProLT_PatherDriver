@@ -37,6 +37,7 @@ void rch_free(Recon *rc);
 int  rch_decode(Recon *rc, rc_u8 *params);
 void rch_sync(Recon *rc, int idx);              /* copy picture buffer idx from VRAM into rc->pl[idx] (debug dumps) */
 void rch_read(Recon *rc, int idx, rc_u8 *dst[3]); /* copy picture buffer idx from VRAM into caller buffers (same layout as rc->pl) */
+void rch_mark(const char *fmt, ...);        /* DVDSTUB_UDP diagnostics */
 int rch_show(Recon *rc, int idx);      /* show picture buffer idx through the scaler overlay (YUV 4:2:0, no conversion); works in both modes */
 void rch_stats(Recon *rc, unsigned long *s);    /* s[0..6]: batches, commands, residual clamps, vectors outside the picture, uploads, unsupported MBs, fixed-up blocks */
 /* shared block decode */

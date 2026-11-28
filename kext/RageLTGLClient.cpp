@@ -63,6 +63,8 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_MC_EXP,      selMcExp,      kIOUCScalarIScalarO, 5, 1);
 #if RAGE_FEAT_DVD
     M(RAGE_GL_MC_BATCH,    selMcBatch,    kIOUCScalarIScalarO, 2, 0);
+    M(RAGE_GL_COPY_PLANE,  selCopyPlane,  kIOUCScalarIScalarO, 4, 0);
+    M(RAGE_GL_MC_FIX,      selMcFix,      kIOUCScalarIScalarO, 2, 0);
 #endif
 #undef M
     fDev->logEvent(RAGE_EV_CLIENT_OPEN, fOwner, RAGE_CLIENT_GL, 0, 0, 0, 0);
@@ -326,6 +328,26 @@ IOReturn RageLTGLClient::selMcBatch(uint32_t addr, uint32_t n)
     if (!buf) return kIOReturnNoMemory;
     rc = userIn(addr, (uint8_t *)buf, bytes);
     if (rc == kIOReturnSuccess) rc = fDev->mcBatch(fOwner, buf, n);
+    IOFree(buf, bytes);
+    return rc;
+}
+
+IOReturn RageLTGLClient::selCopyPlane(uint32_t src, uint32_t dst, uint32_t pitch, uint32_t dims)
+{
+    if (!fDev) return kIOReturnNotAttached;
+    return fDev->copyPlane(fOwner, src, dst, pitch, dims & 0xffffu, dims >> 16);
+}
+
+IOReturn RageLTGLClient::selMcFix(uint32_t addr, uint32_t n)
+{
+    RageMcFix *buf; uint32_t bytes; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    if (!n || n > RAGE_MC_MAX_FIX) return kIOReturnBadArgument;
+    bytes = n * (uint32_t)sizeof(RageMcFix);
+    buf = (RageMcFix *)IOMalloc(bytes);
+    if (!buf) return kIOReturnNoMemory;
+    rc = userIn(addr, (uint8_t *)buf, bytes);
+    if (rc == kIOReturnSuccess) rc = fDev->mcFix(fOwner, buf, n);
     IOFree(buf, bytes);
     return rc;
 }

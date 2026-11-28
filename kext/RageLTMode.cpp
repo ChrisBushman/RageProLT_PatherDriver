@@ -557,6 +557,54 @@ IOReturn RageLTDevice::ovlB0(uint32_t *before, uint32_t *readback, uint32_t *aft
 #endif
 
 #if RAGE_FEAT_DVD
+/* RAGE_GL_COPY_PLANE: raw byte copy of a rows x width plane between two owner blocks by the 2D engine (8 bpp, pitch in pixels == bytes). */
+IOReturn RageLTDevice::copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uint32_t pitch, uint32_t width, uint32_t rows)
+{
+    IOReturn rc = kIOReturnSuccess;
+    if (!owner || ((src | dst | pitch) & 7u) || !width || width > pitch || pitch > 8184u || !rows || rows > 2048u) return kIOReturnBadArgument;
+    IOLockLock(fLock);
+    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (!rage_vram_owns(&fVram, src, (uint64_t)pitch * (rows - 1u) + width, owner) || !rage_vram_owns(&fVram, dst, (uint64_t)pitch * (rows - 1u) + width, owner)) rc = kIOReturnNotPermitted;
+    else if (idleWait()) rc = kIOReturnTimeout;
+    else if (eng_blit(fRegs, 0x60020262u, src, pitch, dst, pitch, 0, 0, 0, 0, width, rows, (width - 1u) << 16, (rows - 1u) << 16) || eng_wait_idle(fRegs)) rc = kIOReturnTimeout;
+    IOLockUnlock(fLock);
+    return rc;
+}
+
+/* RAGE_GL_MC_FIX: residual-excess fix-ups done in one locked pass (the per-block read/write system calls dominated the frame time). */
+IOReturn RageLTDevice::mcFix(uint32_t owner, const RageMcFix *fx, uint32_t n)
+{
+    volatile uint8_t *vram = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t k, r, c; IOReturn rc = kIOReturnSuccess;
+    if (!n || n > RAGE_MC_MAX_FIX) return kIOReturnBadArgument;
+    for (k = 0; k < n; k++)
+        if ((fx[k].off & 7u) || (fx[k].step & 3u) || fx[k].step < 8u || fx[k].step > 0x10000u) return kIOReturnBadArgument;
+    IOLockLock(fLock);
+    if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    for (k = 0; k < n; k++)
+        if (!rage_vram_owns(&fVram, fx[k].off, (uint64_t)7u * fx[k].step + 8u, owner)) { IOLockUnlock(fLock); return kIOReturnBadArgument; }
+    if (fEngineLive && idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    RAGE_FLUSH_DST_CACHE();
+    (void)idleWait();
+    for (k = 0; k < n; k++) {
+        for (r = 0; r < 8; r++) {
+            uint32_t o = fx[k].off + r * fx[k].step, w;
+            for (w = 0; w < 2; w++) {
+                uint32_t v = OSReadLittleInt32((void *)vram, o + w * 4u), nv = 0;
+                for (c = 0; c < 4; c++) {
+                    int t = (int)((v >> (8 * c)) & 0xffu) + fx[k].ex[r * 8 + w * 4 + c];
+                    nv |= (uint32_t)(t < 0 ? 0 : t > 255 ? 255 : t) << (8 * c);
+                }
+                OSWriteLittleInt32((void *)vram, o + w * 4u, nv);
+            }
+        }
+    }
+    __asm__ volatile("sync" ::: "memory");
+    (void)OSReadLittleInt32((void *)vram, fx[n - 1].off);
+    __asm__ volatile("sync" ::: "memory");
+    IOLockUnlock(fLock);
+    return rc;
+}
+
 /* RAGE_GL_MC_BATCH: MPEG-2 motion compensation through the scaler pipe (register semantics and measurements: docs/re-notes/mc-experiment-plan.md). */
 static bool mcLinesDisjoint(uint32_t a, uint32_t b, uint32_t stride, uint32_t width, uint32_t lines)
 {

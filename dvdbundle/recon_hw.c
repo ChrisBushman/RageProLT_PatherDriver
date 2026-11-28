@@ -14,6 +14,9 @@
 #include "ragegl.h"
 #include <stdio.h>
 #include <sys/time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <stdarg.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -38,9 +41,26 @@ typedef struct {
     unsigned long n_batches, n_cmds, n_clamp, n_badvec, n_upload, n_unsup, n_fix;
     unsigned long us[5];                    /* microseconds: host (IDCT + staging + commands), upload, engine batches, fix-ups, sync */
     RageMcCmd *esc; int nesc, capesc; unsigned long n_esc;   /* blocks whose vectors leave the picture: predicted on the host with edge clamping */
+    RageMcFix *fxbuf;
     struct Fix *fix; int nfix, capfix;      /* blocks whose residual exceeded the signed byte: corrected after the engine pass (see pass()) */
 } Hw;
 
+
+/* DVDSTUB_UDP=ip:port : one datagram per mark, so the last line the host received names the operation a frozen machine was in (files do not survive a hard freeze) */
+static int mk_fd = -2; static struct sockaddr_in mk_to;
+void rch_mark(const char *fmt, ...)
+{
+    char buf[200]; va_list ap; int n;
+    if (mk_fd == -2) {
+        const char *e = getenv("DVDSTUB_UDP"); char ip[64]; int port;
+        mk_fd = -1;
+        if (e && sscanf(e, "%63[^:]:%d", ip, &port) == 2) { mk_fd = socket(AF_INET, SOCK_DGRAM, 0); memset(&mk_to, 0, sizeof mk_to); mk_to.sin_family = AF_INET; mk_to.sin_port = htons((unsigned short)port); mk_to.sin_addr.s_addr = inet_addr(ip); }
+    }
+    if (mk_fd < 0) return;
+    { struct timeval tv; gettimeofday(&tv, 0); n = snprintf(buf, sizeof buf, "%ld.%03d ", (long)(tv.tv_sec % 10000), (int)(tv.tv_usec / 1000)); }
+    va_start(ap, fmt); n += vsnprintf(buf + n, sizeof buf - n, fmt, ap); va_end(ap);
+    sendto(mk_fd, buf, n, 0, (struct sockaddr *)&mk_to, sizeof mk_to);
+}
 static unsigned long now_us(void) { struct timeval tv; gettimeofday(&tv, 0); return (unsigned long)tv.tv_sec * 1000000UL + (unsigned long)tv.tv_usec; }
 typedef struct { int buf, par, mvx, mvy; } Ref;
 struct Fix { int plane; unsigned off, step; rc_s16 ex[64]; };      /* off = byte offset of the block's first pixel in the plane, step = bytes between its lines */
@@ -77,7 +97,7 @@ fail:
 /* ---------------------------------------------------------------- display through the scaler overlay (docs/re-notes/overlay-yuv-plan.md)
  * Hardware mode: the picture planes already are in VRAM (same client), the overlay just points at them.
  * CPU mode: the host-side planes are uploaded into a two-set VRAM ring first.  Destination: the picture fitted into the display (square pixels), centred; integer math. */
-typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets; unsigned long n_show, us; } Ov;
+typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap; unsigned long n_show, us; } Ov;
 
 static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 {
@@ -92,6 +112,7 @@ static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 
 int rch_show(Recon *rc, int idx)
 {
+    rch_mark("show idx %d\n", idx);
     Hw *h = (Hw *)rc->hw; Ov *o = (Ov *)rc->ov; const uint32_t *off; unsigned long t0 = now_us(); int p;
     kern_return_t kr;
     if (idx < 0 || idx >= RC_NBUF) return -1;
@@ -100,19 +121,30 @@ int rch_show(Recon *rc, int idx)
         rc->ov = o;
         if (h) o->c = h->c;
         else {
-            int s;
             if (ragegl_open(&o->c)) { rc->ov = 0; free(o); return -2; }
             o->owns_client = 1;
+        }
+        {
+            int s;
             for (s = 0; s < 2; s++) for (p = 0; p < 3; p++) {
                 uint32_t sz = p ? (uint32_t)rc->pitchC * (rc->hC + 3) : (uint32_t)rc->pitchY * (rc->hY + 3);
-                if (ragegl_alloc(o->c, (sz + 7) & ~7u, 8, &o->off[s][p])) { ragegl_close(o->c); rc->ov = 0; free(o); return -3; }
+                if (ragegl_alloc(o->c, (sz + 7) & ~7u, 8, &o->off[s][p])) {
+                    if (h) { o->nosnap = 1; hwlog("  overlay snapshot sets do not fit in VRAM: showing the decode buffers directly\n"); goto sets_done; }
+                    ragegl_close(o->c); rc->ov = 0; free(o); return -3;
+                }
             }
             o->have_sets = 1;
+            sets_done: ;
         }
     }
-    if (h) off = h->off[idx];
-    else {
-        o->cur ^= 1; off = o->off[o->cur];
+    if (h && o->nosnap) off = h->off[idx];
+    else { o->cur ^= 1; off = o->off[o->cur]; }            /* the overlay shows a private snapshot: a decode may overwrite the decoded buffer while it is on screen */
+    if (h && !o->nosnap) {
+        for (p = 0; p < 3; p++) {
+            uint32_t pitch = p ? (uint32_t)rc->pitchC : (uint32_t)rc->pitchY, w = pitch, rows = p ? (uint32_t)rc->hC : (uint32_t)rc->hY;
+            if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_COPY_PLANE, 4, 0, h->off[idx][p], off[p], pitch, w | (rows << 16))) return -4;
+        }
+    } else {
         for (p = 0; p < 3; p++) {
             size_t n = p ? (size_t)rc->pitchC * rc->hC : (size_t)rc->pitchY * rc->hY;
             if (ragegl_vwrite(o->c, off[p], rc->pl[idx][p], (uint32_t)(n & ~3u), 0)) return -4;
@@ -122,11 +154,15 @@ int rch_show(Recon *rc, int idx)
         RageOvlYuv a; memset(&a, 0, sizeof a);
         a.offY = off[0]; a.offU = off[1]; a.offV = off[2];            /* planes 1 / 2 are Cb / Cr (the M1 dumps are I420) */
         a.pitchY = (uint32_t)rc->pitchY; ov_fit(rc, o->c, &a);
+        rch_mark("OVL_ON_YUV start\n");
         kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_ON_YUV, 1, 0, (uint32_t)(uintptr_t)&a);
+        rch_mark("OVL_ON_YUV done kr=0x%x\n", (unsigned)kr);
         if (kr) { hwlog("  OVL_ON_YUV failed 0x%x\n", (unsigned)kr); return -5; }
         o->on = 1;
     } else {
+        rch_mark("OVL_FLIP start idx %d\n", idx);
         kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV, 3, 0, off[0], off[1], off[2]);
+        rch_mark("OVL_FLIP done kr=0x%x\n", (unsigned)kr);
         if (kr) return -6;
     }
     o->n_show++; o->us += now_us() - t0;
@@ -139,7 +175,7 @@ void rch_free(Recon *rc)
     if (o) { if (o->on) IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
     for (p = 0; p < 3; p++) free(h->stage[p]);
-    free(h->cmds); free(h->fix); free(h->esc); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
+    free(h->cmds); free(h->fxbuf); free(h->fix); free(h->esc); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
     free(h); rc->hw = 0;
 }
 void rch_stats(Recon *rc, unsigned long *s)
@@ -171,7 +207,9 @@ static int flush(Hw *h)
     int done = 0, rc = 0; unsigned long t0 = now_us();
     while (done < h->ncmd) {
         int n = h->ncmd - done > RAGE_MC_MAX_CMDS ? RAGE_MC_MAX_CMDS : h->ncmd - done;
-        kern_return_t kr = IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_BATCH, 2, 0, (uint32_t)(uintptr_t)(h->cmds + done), (uint32_t)n);
+        kern_return_t kr; rch_mark("MC_BATCH start n=%d\n", n);
+        kr = IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_BATCH, 2, 0, (uint32_t)(uintptr_t)(h->cmds + done), (uint32_t)n);
+        rch_mark("MC_BATCH done kr=0x%x\n", (unsigned)kr);
         hwlog("  MC_BATCH n=%d kr=0x%x\n", n, (unsigned)kr);
         h->n_batches++; h->n_cmds += n; done += n;
         if (kr) { rc = -1; break; }
@@ -388,6 +426,7 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     }
     *mbp = mb; *cop = co;
     t1 = now_us(); h->us[0] += t1 - t0;
+    rch_mark("pass st=%d type=%d host done, upload start\n", st, ptype);
     /* ---- upload the residual / intra planes, then let the engine add the predictions ---- */
     for (b = 0; b < 3; b++) {
         int pitch = b ? rc->pitchC : rc->pitchY, rows = b ? rc->hC : rc->hY;
@@ -402,22 +441,26 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
         hwlog("  VERIFY plane %d: %d of %d bytes differ after upload\n", b, bad, pitch * rows);
     }
     { rc_u8 t[8]; for (b = 0; b < 3; b++) ragegl_vread(h->c, h->off[bd][b], t, 8, 0); }      /* a read from the aperture pushes the posted upload writes out before the engine starts */
+    rch_mark("upload done\n");
     h->us[1] += now_us() - t1;
     if (getenv("DVDSTUB_HWDBG") && st == 3) { RageMcCmd keep[16]; int nk = h->ncmd < 16 ? h->ncmd : 16; memcpy(keep, h->cmds, nk * sizeof(RageMcCmd)); if (flush(h)) return -1; selfcheck(rc, h, bd, keep, nk); }
     else if (flush(h)) return -1;
+    rch_mark("flush done, fixups start (esc %d fix %d)\n", h->nesc, h->nfix);
     t1 = now_us();
     for (n = 0; n < h->nesc; n++) if (host_block(h, &h->esc[n])) return -1;
-    for (n = 0; n < h->nfix; n++) {                       /* residual excess fix-ups (rare: large residuals), 8 bytes per line */
-        const struct Fix *f = &h->fix[n]; int rr, cc;
-        for (rr = 0; rr < 8; rr++) {
-            uint32_t o = h->off[bd][f->plane] + f->off + (uint32_t)rr * f->step; rc_u8 t[8];
-            if (ragegl_vread(h->c, o, t, 8, 0)) return -1;
-            for (cc = 0; cc < 8; cc++) t[cc] = (rc_u8)clip8(t[cc] + f->ex[rr * 8 + cc]);
-            if (ragegl_vwrite(h->c, o, t, 8, 0)) return -1;
+    for (n = 0; n < h->nfix; ) {                          /* residual excess fix-ups: one kernel call per batch (read-modify-write of 8x8 blocks done under the device lock) */
+        int m = h->nfix - n > 256 ? 256 : h->nfix - n, i; RageMcFix *fx = h->fxbuf;
+        if (!fx) { fx = h->fxbuf = (RageMcFix *)malloc(256 * sizeof *fx); if (!fx) return -1; }
+        for (i = 0; i < m; i++) {
+            const struct Fix *f = &h->fix[n + i]; int q;
+            fx[i].off = h->off[bd][f->plane] + f->off; fx[i].step = f->step;
+            for (q = 0; q < 64; q++) fx[i].ex[q] = (int16_t)f->ex[q];
         }
-        h->n_fix++;
+        if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_FIX, 2, 0, (uint32_t)(uintptr_t)fx, (uint32_t)m)) return -1;
+        h->n_fix += m; n += m;
     }
     h->us[3] += now_us() - t1;
+    rch_mark("pass done\n");
     return 0;
 }
 

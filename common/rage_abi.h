@@ -54,7 +54,9 @@ enum {
     RAGE_GL_OVL_ON_YUV = 29,   /* RAGE_FEAT_OVERLAY (+ RAGE_FEAT_DVD): show planar YUV 4:2:0 (YV12 layout, three separate 8-bit planes) through the hardware scaler, no conversion by the CPU or the 3D engine:
                                 * in 1 {user address of one RageOvlYuv}.  The Y, U and V blocks must belong to the caller; one overlay, one owner (the same one as OVL_ON); OVL_OFF turns it off. */
     RAGE_GL_OVL_FLIP_YUV = 30, /* in 3 {Y offset, U offset, V offset}: point the YUV overlay at another set of planes of the same geometry (owner only) */
-    RAGE_GL_SEL_COUNT = 31
+    RAGE_GL_MC_FIX = 31,       /* RAGE_FEAT_DVD: in 2 {user address of RageMcFix[], count 1..RAGE_MC_MAX_FIX}: for every entry add ex[] (clipped to 0..255) to the 8x8 block of VRAM bytes at off (lines step bytes apart); owner VRAM only */
+    RAGE_GL_COPY_PLANE = 32,   /* RAGE_FEAT_DVD: in 4 {source offset, destination offset, pitch (bytes, both), width bytes | rows << 16}: engine copy of an 8 bit plane between two blocks of the owner's VRAM (snapshot for the overlay) */
+    RAGE_GL_SEL_COUNT = 33
 };
 #define RAGE_XFER_SWAP16 1u      /* VRAM_WRITE/READ flag: swap bytes inside every 16-bit unit */
 #define RAGE_XFER_SWAP32 2u      /* ... inside every 32-bit unit */
@@ -75,6 +77,9 @@ typedef struct {
     int16_t  mvx, mvy;      /* half-sample vector of the first reference */
     int16_t  mv2x, mv2y;    /* second reference */
 } RageMcCmd;
+
+#define RAGE_MC_MAX_FIX 512
+typedef struct { uint32_t off, step; int16_t ex[64]; } RageMcFix;     /* 136 bytes; ex row-major 8x8 */
 
 /* RAGE_GL_INFO flags (4th output) */
 #define RAGE_INFO_ENGINE  1u     /* engine live */

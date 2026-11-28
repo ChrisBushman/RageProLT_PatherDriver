@@ -101,7 +101,7 @@ int DVDDriverOpenDevice(Ctx **out, u32 *maxSize, CGDirectDisplayID disp, u32 a4,
     LOG("OpenDevice ok ctx=%lx\n", (u32)c);
     return 0;
 }
-int DVDDriverCloseDevice(Ctx *c) { LOG("CloseDevice %lx\n", (u32)c);
+int DVDDriverCloseDevice(Ctx *c) { LOG("CloseDevice %lx\n", (u32)c); rch_mark("CloseDevice\n");
     if (c && c->rc_ok) LOG("stats: decodes=%lu mbs=%lu types[0..7]=%lu %lu %lu %lu %lu %lu %lu %lu fieldDCT=%lu unknown=%lu\n", c->ndec, c->rc.stat_mb,
         c->rc.stat_type[0], c->rc.stat_type[1], c->rc.stat_type[2], c->rc.stat_type[3], c->rc.stat_type[4], c->rc.stat_type[5], c->rc.stat_type[6], c->rc.stat_type[7], c->rc.stat_fielddct, c->rc.stat_unknown_type); if (!c) return (int)0xe00002c2;
     if (c->both && c->cmp_n) LOG("BOTH summary: %lu decodes compared HW vs CPU: %lu identical, %lu with max diff <= 1, %lu with max diff <= 3, %lu with samples off by more than 8, worst max diff %lu\n", c->cmp_n, c->cmp_exact, c->cmp_le1, c->cmp_le3, c->cmp_big, c->cmp_worst);
@@ -141,7 +141,7 @@ static void dump_frame(Ctx *c, int idx)
 }
 int DVDDriverShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
 {
-    LOG("ShowMPBuffer idx=%d mode=%d\n", idx, mode ? *mode : 2);
+    LOG("ShowMPBuffer idx=%d mode=%d\n", idx, mode ? *mode : 2); rch_mark("ShowMPBuffer idx=%d\n", idx);
     if (c) {
         c->nshow++;
         if (!getenv("DVDSTUB_DUMPDEC")) dump_frame(c, idx);
@@ -166,6 +166,7 @@ int DVDDriverDecode(Ctx *c, unsigned char *p, short *rect)
         }
     }
     if (c->ndec < 1000)
+        rch_mark("Decode#%lu ptype=%d,%d st=%d,%d\n", c->ndec, p[0], p[1], p[2], p[3]);
         LOG("Decode#%lu ptype=%d,%d st=%d,%d aux=%d,%d buf=%d,%d,%d\n", c->ndec, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
     if (c->rc_ok) {
         { const char *e = getenv("DVDSTUB_MBDBG"); c->rc.dbg_dec = e ? atol(e) : -1; c->rc.dbg_n = (int)c->ndec; }
