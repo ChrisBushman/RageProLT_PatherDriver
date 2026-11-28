@@ -48,6 +48,7 @@ typedef struct {
     int nphys;                           /* physical sets allocated (RC_NBUF .. NPHYS; fewer spares = less protection) */
     int dispphys;                        /* physical set on display (-1: none or a private snapshot) */
     unsigned long gone_us[NPHYS];        /* when the overlay stopped showing the set (0 = never shown, ~0 = on display now) */
+    unsigned char isB[RC_NBUF], blended[RC_NBUF];   /* picture in the logical buffer is B-only (never a reference) / already has the sub-picture blended in */
     unsigned long n_acq_wait, us_acq_wait;
     unsigned long ms_cmds, ms_runs, ms_vruns;     /* DVDSTUB_MERGESTAT: commands, and commands left after merging x-adjacent / x- and y-adjacent identical-vector blocks */
     rc_u8 *stage[3];
@@ -172,7 +173,9 @@ int rch_show(Recon *rc, int idx)
     /* Steady state shows the decode buffer itself (no copy).  A private snapshot is used only (a) when a sub-picture must be blended in (a reference frame is never modified) and
      * (b) by rch_decode's rescue when a decode is about to overwrite the buffer on display.  The CPU path (no h) always uploads its host picture to a private set. */
     int usesp = (rc->sp && !(h && o->nosnap)) ? sp_build((Sp *)rc->sp, rc->w, rc->h, rc->pitchY, rc->pitchC) : 0;
-    int direct = h && (o->nosnap || (!usesp && h->nphys > RC_NBUF && !getenv("DVDSTUB_FORCESNAP")));      /* FORCESNAP: A/B test, always copy (the pre-Nov-28 behaviour) */
+    /* B pictures are never references: a sub-picture can be blended into their buffer in place (no snapshot copy); I / P pictures need a snapshot */
+    int inplace = usesp && h && !o->nosnap && h->nphys > RC_NBUF && h->isB[idx] && !getenv("DVDSTUB_FORCESNAP") && !getenv("DVDSTUB_NOINPLACE");
+    int direct = h && (o->nosnap || inplace || (!usesp && h->nphys > RC_NBUF && !getenv("DVDSTUB_FORCESNAP")));      /* FORCESNAP: A/B test, always copy (the pre-Nov-28 behaviour) */
     if (direct) { off = POFF(h, idx); o->shown = idx; o->n_direct++; }
     else { o->cur ^= 1; off = o->off[o->cur]; o->shown = 100 + o->cur; o->n_snap++; }
     if (h) {                                                                    /* which physical set the overlay is about to show (see acquire_set) */
@@ -204,7 +207,8 @@ int rch_show(Recon *rc, int idx)
             if (!ragegl_vread(h->c, POFF(h, idx)[p], va, (uint32_t)n, 0) && !ragegl_vread(h->c, off[p], vb, (uint32_t)n, 0) && memcmp(va, vb, n)) { size_t k, bad = 0; for (k = 0; k < n; k++) bad += va[k] != vb[k]; hwforce = 1; hwlog("COPYCHECK show#%lu plane %d: %lu bytes differ\n", o->n_show, p, (unsigned long)bad); hwforce = 0; }
         }
     }
-    if (usesp && !direct) {                                 /* sub-picture composite onto the private snapshot (never onto a decode buffer) */
+    if ((usesp && !direct) || (inplace && !h->blended[idx])) {   /* sub-picture composite: onto the private snapshot, or in place for a B picture */
+        if (inplace) h->blended[idx] = 1;
         Sp *sp = (Sp *)rc->sp;
         {
             int pl;
@@ -617,6 +621,7 @@ int rch_decode(Recon *rc, rc_u8 *p)
     int ptype, st, bd, bf, bb;
     if (!h) return -1;
     if (p[2] != 0 && acquire_set(h, p[6] == 0xff ? 0 : p[6])) return -1;      /* a fresh physical set for this picture: the one on display is never written */
+    if (p[2] != 0) { int b0 = p[6] == 0xff ? 0 : p[6]; if (b0 < RC_NBUF) { h->isB[b0] = (unsigned char)(p[0] == 3 && (p[1] == 0 || p[1] == 3)); h->blended[b0] = 0; } }
     for (f = 0; f < passes; f++) {
         st = p[2 + f]; ptype = p[f];
         if (p[2] == 0 && f == 0) return 0;
