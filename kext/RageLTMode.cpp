@@ -590,6 +590,11 @@ IOReturn RageLTDevice::spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n,
     for (k = 0; k < n; k++) {
         uint32_t a = sp[k].alpha, v = sp[k].val, pos = base + sp[k].off, end = pos + sp[k].len;
         while (pos < end) {
+            if (a == 16u && !(pos & 3u) && end - pos >= 4u) {            /* opaque, whole aligned words: the old pixels do not matter, so no aperture read (reads are the slow part) */
+                OSWriteLittleInt32((void *)vram, pos, v * 0x01010101u);
+                pos += 4;
+                continue;
+            }
             uint32_t wa = pos & ~3u, w = OSReadLittleInt32((void *)vram, wa), nw = w;
             for (i = pos & 3u; i < 4 && wa + i < end; i++) {
                 uint32_t sh = 8 * i, old = (w >> sh) & 0xffu, out = (old * (16u - a) + v * a) >> 4;
