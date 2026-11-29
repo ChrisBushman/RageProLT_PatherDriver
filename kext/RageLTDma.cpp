@@ -423,7 +423,7 @@ void RageLTDevice::dmaConfig(uint32_t key, uint32_t value)
 {
     IOLockLock(fLock);
     if (key == 1) { (void)dmaWait(); fDmaUse = fDmaOk && value; }
-    if (key == 13) { (void)dmaWait(); fScatterUp = fXferOk && value != 0; }  /* DVD residual upload by row-scatter transfer, concurrent with the engine */
+    if (key == 13) { (void)dmaWait(); fScatterUp = fXferOk && value != 0; }  /* DMA upload of the DVD residual rectangles (one descriptor per row), concurrent with the engine */
     if (key == 12) { (void)dmaWait(); fXferNoIdle = value != 0; }           /* experiment E4: system transfer without waiting for a running GUI stream */
     if (key == 11) { (void)dmaWait(); fMcDma = value != 0; }                /* DVD MC / blit streams through the GUI-master ring (default off) */
     if (key == 2) { (void)dmaWait(); fXferUse = fXferOk && value; }       /* texture/pixel upload by system transfer on/off */

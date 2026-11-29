@@ -101,10 +101,10 @@ int rch_init(Recon *rc)
     uint32_t sz[3];
     if (!h) return -1;
     if (ragegl_open(&h->c)) { free(h); return -2; }
-    { const char *bs = getenv("DVDSTUB_BANDS"); h->bands = bs ? atoi(bs) : 1; if (h->bands < 1 || h->bands > 16) h->bands = 1; if (!getenv("DVDSTUB_MCDMA")) h->bands = 1; }
-    h->mcdma = getenv("DVDSTUB_MCDMA") != 0; (void)ragegl_config(h->c, 11, h->mcdma);
+    { const char *bs = getenv("DVDSTUB_BANDS"); h->bands = bs ? atoi(bs) : 4; if (h->bands < 1 || h->bands > 16) h->bands = 1; if (getenv("DVDSTUB_NOMCDMA")) h->bands = 1; }      /* default: 4 bands with the ring (DVDSTUB_NOMCDMA=1 or DVDSTUB_BANDS=1 turn it off) */
+    h->mcdma = getenv("DVDSTUB_NOMCDMA") == 0; (void)ragegl_config(h->c, 11, h->mcdma);
     h->bandlog = getenv("DVDSTUB_BANDLOG") != 0;
-    h->scatter = h->mcdma && h->bands > 1 && getenv("DVDSTUB_SCATTER") != 0; (void)ragegl_config(h->c, 13, h->scatter);       /* bands after the first: residual rows by DMA while the engine runs the previous band */       /* MC / blit batches through the bus-master ring (asynchronous) */
+    h->scatter = h->mcdma && h->bands > 1 && getenv("DVDSTUB_NOUPLOADDMA") == 0;      /* default on: residual rows by bus-master transfer (DVDSTUB_NOUPLOADDMA=1: CPU stores) */ (void)ragegl_config(h->c, 13, h->scatter);       /* bands after the first: residual rows by DMA while the engine runs the previous band */       /* MC / blit batches through the bus-master ring (asynchronous) */
     sz[0] = (uint32_t)rc->pitchY * (rc->hY + 3); sz[1] = sz[2] = (uint32_t)rc->pitchC * (rc->hC + 3);
     for (i = 0; i < RC_NBUF; i++) for (p = 0; p < 3; p++)
         if (ragegl_alloc(h->c, (sz[p] + 7) & ~7u, 8, &h->off[i][p])) goto fail;     /* the kext frees everything when the client closes */
