@@ -81,3 +81,17 @@ Next candidate: overlap the transfer with the host decode again (kick scatter pe
 ## Band overlap of the residual transfer (Nov 29)
 Pipe mode now starts each band's scatter transfer at the MB-row band boundary (4 bands, DVDSTUB_NOBANDOVL=1 disables); the previous stream is fenced at the first boundary, the MC stream stays one per picture.  Menu run (80 s): P pass 23.2 -> 16.2 ms (host 10.9, upload 2.7, engine 2.6), B pass 17.1 -> 12.2 ms; passes in 80 s 2000 -> 2188.  HW-vs-CPU fidelity unchanged (worst diff 3/4/3, discs 18/17/16).  Present probe: lateness p90 19 -> 15 ms, interval stdev 15.5 -> 8.1 ms (p50/p99/max unchanged).  Pending: menu + subtitle visual runs, soak.
 Verification of the band overlap (Nov 29, user-judged where visual): menu run (disc CHRISTMAS_STORY_DISC2, 120 s) highlight appears at once, video clean, menu navigation fine; subtitle run (disc16, SUB=1) subtitles present and good; freeze soak 6 stop + 4 end + 4 kill -9: 0 freezes.
+
+## Host decode profile (Nov 29; DVDSTUB_TRACE "ABS ms/pass" line, menu run, timebase 41.66 MHz)
+The old "host split %" line was wrong (32-bit overflow in 100*ticks: it reported 88-91% "other"); the new line prints absolute ms per pass.
+| ms per pass | I | P | B |
+| pass total | 13.7 | 15.2 | 9.2 |
+| block decode (rc_decode_block: coefficient scatter, mismatch control, sparse IDCT) | 9.7 | 7.2 | 3.3 |
+| residual store (range scan + byte stores + excess check) | 3.2 | 2.4 | 1.4 |
+| emit (MC command building) | 0.0 | 0.7 | 0.8 |
+| stats + rect merging + post | 0.4 | 0.5 | 0.5 |
+| in-loop band submit (scatter transfers started per band) | 0 | 2.1 | 2.0 |
+| first-boundary fence (previous stream still running) | 0 | 1.9 | 0.7 |
+So pure host work is P ~11.2 ms, B ~6.4 ms, of which block decode is 64% / 52% and the store 21% / 22%.  A P pass has ~91% coded MBs (~7400 blocks, ~1 us = ~400 cycles per block on the G4, scalar C, no AltiVec); the IDCT is already sparse-row/column optimised, so it scales with the number of coded blocks.
+Band count sweep (P total host+upload+engine, ms): 2 bands 18.2, 3 bands 16.8, 4 bands 16.4, 6 bands 16.7: 4 stays.
+Remaining ideas, all small: fold the 64-sample range scan in the store loop (about 200 cycles per block) into the IDCT column pass; word-wise zero/stores; the fence wait (1.9 ms on P) is the previous stream's engine time and moves with the first band boundary.  Expected total gain about 1-1.5 ms of 16 ms per P picture.
