@@ -35,3 +35,14 @@ OPEN: what makes the stream-buffer free space / queued duration differ (what pop
 ## Causal test (Nov 29): DVDSTUB_NODECODE=1 (Decode returns at once, picture garbage)
 Same probe, rig on, our bundle, Decode skipped: first SPImage ctor fires 52 ms after the first SP ring write (as on stock), demux priority 1, free 0.7-1.4M bits, queued duration 2.9-3.0 s (log dvd-menu-sp-probe-nodecode.log).
 => the highlight delay is caused by our Decode time on the framework's single fiber thread (CPU share of the demux/reader path), not by bundle exports, flags or SP handling.
+
+## Fiber waits/yields, ours vs NODECODE (Nov 29; same 3.1 s window after the first SP ring write; logs dvd-menu-fiber-waits-{ours,nodecode}.log, probe tools/dvd/waitlog.gdb)
+A fiber leaves the run queue only by WAITing (FUN_8a71ff74: input FIFO short, output queue full, timer/event); a yield (ticks<=0) keeps it ready.
+| fiber | ours | NODECODE |
+|---|---|---|
+| demux 15307000 | 484 yields from the PES parser (lr 8a725c40), 17 waits | 506 yields, 17 waits (identical) |
+| video 1530a29c | 23 yields, 0 waits | 63 yields, 0 waits |
+| display (sink 188a000) | 0 waits | 25+ waits of 4-30 ticks (waits for presentation time) |
+| SPU 15328940 | never runs | runs |
+Reading: with real decoding pictures are already due when the display fiber looks (no waiting = pipeline behind the presentation clock), so the video fiber always has work and never waits; the SP fiber (prio 1) never gets the CPU.  Not yet verified: that the sink queue-full wait (FUN_8a720058) is covered by the breakpoint; the frame period vs per-picture cost.
+NOTE: the Lombard has ONE CPU - a bundle worker thread only overlaps GPU waits there; total per-picture CPU is what has to fit the frame period.
