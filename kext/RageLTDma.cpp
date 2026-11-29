@@ -131,7 +131,7 @@ IOReturn RageLTDevice::xferKick(uint32_t owner, uint32_t off, uint32_t len, uint
     IOLockLock(fLock);
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); IOLockUnlock(fStageLock); return kIOReturnNotReady; }      /* before idleWait, whose failure would switch DMA upload off for good */
     if (!rage_vram_owns(&fVram, off, len, owner)) { IOLockUnlock(fLock); IOLockUnlock(fStageLock); return kIOReturnBadArgument; }
-    rc = idleWait();                                                    /* engine idle: the destination may be in use by a draw; also finishes any GUI stream */
+    rc = fXferNoIdle ? kIOReturnSuccess : idleWait();                   /* engine idle: the destination may be in use by a draw; also finishes any GUI stream (key 12 = experiment: the caller guarantees a destination no running stream touches) */
     if (rc) { fXferUse = false; IOLockUnlock(fLock); IOLockUnlock(fStageLock); return rc; }
     for (i = 0; i < nd; i++) {
         uint32_t cnt = (i == nd - 1u) ? len - i * XFER_DESC : XFER_DESC; volatile uint8_t *d = fXferTabKva + 16u * i;
@@ -337,6 +337,7 @@ void RageLTDevice::dmaConfig(uint32_t key, uint32_t value)
 {
     IOLockLock(fLock);
     if (key == 1) { (void)dmaWait(); fDmaUse = fDmaOk && value; }
+    if (key == 12) { (void)dmaWait(); fXferNoIdle = value != 0; }           /* experiment E4: system transfer without waiting for a running GUI stream */
     if (key == 11) { (void)dmaWait(); fMcDma = value != 0; }                /* DVD MC / blit streams through the GUI-master ring (default off) */
     if (key == 2) { (void)dmaWait(); fXferUse = fXferOk && value; }       /* texture/pixel upload by system transfer on/off */
     IOLockUnlock(fLock);
