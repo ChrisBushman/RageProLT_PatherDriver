@@ -87,6 +87,7 @@ class RageLTDevice : public ATIRagePro
     bool                 fScatterUp, fXferOverGui; uint32_t fXferLastFb, fXferLastSt, fXferTabBytes;
     uint32_t            *fPend; uint32_t fPendN;                  /* held kernel-built stream (pairs) */
     bool                 fXferNoIdle;
+    bool                 fFlipPend; uint32_t fFlipY, fFlipU, fFlipV; void *fFlipCall;      /* queued deferred overlay flip + its thread_call */
     bool                 fMcDma;                                 /* RAGE_GL_CONFIG key 11: DVD MC and blit batches go through the ring (asynchronous) */
     bool                 fDmaOk, fDmaUse, fDmaPending, fGuiPending;   /* fDmaPending: ANYTHING in flight (GUI stream or system transfer); fGuiPending: the GUI stream only */
     /* texture/pixel upload by system transfer (design: docs/re-notes/texture-dma-upload-standalone.md) */
@@ -139,6 +140,10 @@ public:
     IOReturn     ovlOn(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t sw, uint32_t sh, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t bpp, uint32_t flags);   /* RAGE_FEAT_OVERLAY; flags: bit0 = SCALE_HORZ_MODE, bit1 = SCALE_VERT_MODE (debug builds only, hypothesis test) */
     IOReturn     ovlOnYuv(uint32_t owner, const RageOvlYuv *a);                                                     /* planar YUV 4:2:0 source (docs/re-notes/overlay-yuv-plan.md) */
     IOReturn     ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV);
+    IOReturn     ovlFlipYuvAsync(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV, uint32_t *applied);   /* deferred until the running stream has finished (flipTick) */
+    void         flipTick(void);                                                                                  /* thread_call: apply the queued flip when the engine is done (takes fLock) */
+    void         flipCancel(void);                                                                                /* fLock held: forget a queued flip (overlay off / sync flip / stop) */
+    bool         flipEngineDone(void);                                                                            /* fLock held: non-blocking test, true once nothing is running (and clears the pending state) */
     IOReturn     ovlOff(uint32_t owner);
     IOReturn     ovlFlip(uint32_t owner, uint32_t off);
     IOReturn     ovlDisableLocked(void);                                                                          /* KEY_CNTL hidden, then SCALE_CNTL 0 (fLock held) */

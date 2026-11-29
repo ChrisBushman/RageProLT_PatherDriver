@@ -61,6 +61,7 @@ public:
     IOReturn selOvlOn(uint32_t off, uint32_t pitch, uint32_t src, uint32_t dst, uint32_t dsz, uint32_t bpp);   /* RAGE_FEAT_OVERLAY */
     IOReturn selOvlOnYuv(uint32_t addr);                                                              /* RAGE_FEAT_OVERLAY */
     IOReturn selOvlFlipYuv(uint32_t offY, uint32_t offU, uint32_t offV);
+    IOReturn selOvlFlipYuvAsync(uint32_t offY, uint32_t offU, uint32_t offV, uint32_t *applied);
     IOReturn selOvlOff(void);
     IOReturn selOvlFlip(uint32_t off);
     IOReturn selOvlB0(uint32_t *before, uint32_t *readback, uint32_t *after);   /* debug builds only: overlay step B0 */

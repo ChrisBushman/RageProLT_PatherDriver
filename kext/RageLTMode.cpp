@@ -10,6 +10,8 @@
 #include "RageLTDevice.h"
 #include <IOKit/IOLib.h>
 #include <libkern/OSAtomic.h>
+#include <kern/thread_call.h>
+#include <kern/clock.h>
 #include "rage_guard.h"
 #include "RageLTEngine.h"
 
@@ -372,6 +374,7 @@ IOReturn RageLTDevice::ovlDisableLocked(void)
      *  - neither reference writes zeros to the geometry / buffer / pitch / coefficient / colour / planar-offset registers or clears VIDEO_FORMAT.SCALER_IN, and neither touches
      *    anything else after the scaler is off.  (The 22 extra stores this function used to make had no counterpart in either; they were added speculatively.)
      *  - Apple's stock stop drains the engine before releasing memory: done here before the scaler is touched. */
+    flipCancel();                                       /* a queued deferred flip must not write the scaler after it is off */
     if (!chipLive()) return kIOReturnNotReady;         /* asleep: the overlay was disabled before the chip suspended; never write a suspended chip */
     ovlw(fRegs, 0x018, 0x110u);          /* OVERLAY_KEY_CNTL: video never shown */
     if (fEngineLive) (void)idleWait();
@@ -478,6 +481,10 @@ IOReturn RageLTDevice::ovlOnYuv(uint32_t owner, const RageOvlYuv *a)
     return rc;
 }
 
+static inline void ovlFlipRegs(volatile uint8_t *regs, uint32_t offY, uint32_t offU, uint32_t offV)
+{
+    ovlw(regs, 0x034, offY); ovlw(regs, 0x038, offY); ovlw(regs, 0x1d4, offU); ovlw(regs, 0x1d8, offV); ovlw(regs, 0x1dc, offU); ovlw(regs, 0x1e0, offV);
+}
 IOReturn RageLTDevice::ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV)
 {
     IOReturn rc = kIOReturnNotPermitted;
@@ -488,8 +495,65 @@ IOReturn RageLTDevice::ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, 
         if (!rage_vram_owns(&fVram, offY, (uint64_t)fOvlPitch * fOvlH, owner) || !rage_vram_owns(&fVram, offU, (uint64_t)(fOvlPitch >> 1) * (fOvlH >> 1), owner) ||
             !rage_vram_owns(&fVram, offV, (uint64_t)(fOvlPitch >> 1) * (fOvlH >> 1), owner)) rc = kIOReturnBadArgument;
         else {
-            ovlw(fRegs, 0x034, offY); ovlw(fRegs, 0x038, offY); ovlw(fRegs, 0x1d4, offU); ovlw(fRegs, 0x1d8, offV); ovlw(fRegs, 0x1dc, offU); ovlw(fRegs, 0x1e0, offV);
+            flipCancel();                                                /* a plain flip replaces a queued one */
+            ovlFlipRegs(fRegs, offY, offU, offV);
             fOvlOff = offY; fOvlU = offU; fOvlV = offV; rc = kIOReturnSuccess;
+        }
+    }
+    IOLockUnlock(fLock);
+    return rc;
+}
+
+/* ---- deferred flip: the caller (DVD bundle ShowMPBuffer) must not wait for the engine to finish rendering the picture it shows.  If a ring stream / transfer is still running the flip is queued and
+ * flipTick (a kernel thread_call, 1 ms polling) writes the scaler registers as soon as the engine is done; the scaler latches the new address at the next vertical blank by itself. ---- */
+bool RageLTDevice::flipEngineDone(void)                                  /* fLock held */
+{
+    if (!fEngineLive || (!fGuiPending && !fXferPending && !fPendN)) return true;
+    if (fPendN) return false;                                            /* a held, not yet kicked stream: the caller's next call kicks it */
+    if (fGuiPending && !((eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu) == fDmaEnd && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE))) return false;
+    return dmaWait() == kIOReturnSuccess;                                /* finished: the usual (bounded, immediate) completion handshake */
+}
+static void flipThunk(thread_call_param_t p0, thread_call_param_t) { ((RageLTDevice *)p0)->flipTick(); }
+static void flipArm(void *call)
+{
+    AbsoluteTime now, iv; clock_get_uptime(&now); clock_interval_to_absolutetime_interval(1, kMillisecondScale, &iv); ADD_ABSOLUTETIME(&now, &iv);
+    thread_call_enter_delayed((thread_call_t)call, now);
+}
+void RageLTDevice::flipCancel(void)                                      /* fLock held */
+{
+    fFlipPend = false;
+    if (fFlipCall) (void)thread_call_cancel((thread_call_t)fFlipCall);
+}
+void RageLTDevice::flipTick(void)
+{
+    IOLockLock(fLock);
+    if (fFlipPend) {
+        if (!chipLive() || !fOvlOwner || !fOvlYuv) fFlipPend = false;
+        else if (flipEngineDone()) {
+            ovlFlipRegs(fRegs, fFlipY, fFlipU, fFlipV);
+            fOvlOff = fFlipY; fOvlU = fFlipU; fOvlV = fFlipV; fFlipPend = false;
+        } else flipArm(fFlipCall);
+    }
+    IOLockUnlock(fLock);
+}
+IOReturn RageLTDevice::ovlFlipYuvAsync(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV, uint32_t *applied)
+{
+    IOReturn rc = kIOReturnNotPermitted;
+    if ((offY | offU | offV) & 7u) return kIOReturnBadArgument;
+    *applied = 0;
+    IOLockLock(fLock);
+    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (fOvlOwner && fOvlOwner == owner && fOvlYuv) {
+        if (!rage_vram_owns(&fVram, offY, (uint64_t)fOvlPitch * fOvlH, owner) || !rage_vram_owns(&fVram, offU, (uint64_t)(fOvlPitch >> 1) * (fOvlH >> 1), owner) ||
+            !rage_vram_owns(&fVram, offV, (uint64_t)(fOvlPitch >> 1) * (fOvlH >> 1), owner)) rc = kIOReturnBadArgument;
+        else {
+            flipCancel();
+            if (flipEngineDone()) { ovlFlipRegs(fRegs, offY, offU, offV); fOvlOff = offY; fOvlU = offU; fOvlV = offV; *applied = 1; rc = kIOReturnSuccess; }
+            else {
+                if (!fFlipCall) fFlipCall = (void *)thread_call_allocate(flipThunk, (thread_call_param_t)this);
+                if (!fFlipCall) rc = kIOReturnNoMemory;
+                else { fFlipY = offY; fFlipU = offU; fFlipV = offV; fFlipPend = true; flipArm(fFlipCall); rc = kIOReturnSuccess; }
+            }
         }
     }
     IOLockUnlock(fLock);
@@ -516,6 +580,10 @@ IOReturn RageLTDevice::ovlOn(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, u
 IOReturn RageLTDevice::ovlFlip(uint32_t, uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOnYuv(uint32_t, const RageOvlYuv *) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlFlipYuv(uint32_t, uint32_t, uint32_t, uint32_t) { return kIOReturnUnsupported; }
+IOReturn RageLTDevice::ovlFlipYuvAsync(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t *) { return kIOReturnUnsupported; }
+void RageLTDevice::flipTick(void) {}
+void RageLTDevice::flipCancel(void) {}
+bool RageLTDevice::flipEngineDone(void) { return true; }
 #endif
 
 #if RAGE_DEBUG_ENGTEST
