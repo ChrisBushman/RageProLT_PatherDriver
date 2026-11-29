@@ -53,3 +53,4 @@ Conclusion: on the MDD the CPU saved by the transfer (upload column 8 -> 4 ms) i
 Chosen by the user from the data (4 bands; DMA upload on, to be revisited with G3 numbers).  Switches: DVDSTUB_NOMCDMA=1 (PIO MC, 1 band), DVDSTUB_BANDS=N, DVDSTUB_NOUPLOADDMA=1 (CPU stores for the residual).  DMA upload only runs in banded passes (band 0 is always CPU, fenced).
 Default-run profile (BOTH fidelity worst diff 3 / 4 / 3, none > 8): disc16 P 12.5 B 11.3 ms/pass; disc17 P 27.7 B 21.1; disc18 P 20.9 B 20.4 (host+upload+engine+fixups).
 Freeze-stress soak with the defaults (6 stop, 4 end, 4 kill -9 cycles): 0 freezes, MDD up throughout, no engine/transfer error marks.
+Visual run (disc18, Big Buck Bunny, defaults: ring MC + 4 bands + DMA upload), user-judged: no band seams, smooth motion, good quality, last frame held clean.
