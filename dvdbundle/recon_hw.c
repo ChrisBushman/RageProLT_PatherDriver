@@ -62,7 +62,7 @@ typedef struct {
     rc_u8 *stage[3];
     RageMcCmd *cmds; int ncmd, cap;
     RageMcCmd *pcmd; int pncmd, pcap; RageBlit *pbl; int pnbl, pbcap;   /* the parked previous band of the scatter pipeline */
-    unsigned long n_sync, us_sync, n_fence, us_fence, n_dtry; unsigned long n_batches, n_cmds, n_clamp, n_badvec, n_upload, n_unsup, n_fix;
+    unsigned long n_batches, n_cmds, n_clamp, n_badvec, n_upload, n_unsup, n_fix;
     unsigned long us[5];                    /* microseconds: host (IDCT + staging + commands), upload, engine batches, fix-ups, sync */
     RageMcCmd *esc; int nesc, capesc; unsigned long n_esc;   /* blocks whose vectors leave the picture: predicted on the host with edge clamping */
     RageMcFix *fxbuf;
@@ -139,7 +139,7 @@ fail:
 /* ---------------------------------------------------------------- display through the scaler overlay (docs/re-notes/overlay-yuv-plan.md)
  * Hardware mode: the picture planes already are in VRAM (same client), the overlay just points at them.
  * CPU mode: the host-side planes are uploaded into a two-set VRAM ring first.  Destination: the picture fitted into the display (square pixels), centred; integer math. */
-typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap, shown; unsigned long n_show, us, ph[3], n_direct, n_snap, n_rescue, n_deferred; char path[2048]; int npath; unsigned long hs[1024][3]; int nhs; unsigned short sbn[4096]; unsigned char sbk[4096], sbp[4096]; int nsb; } Ov;   /* shown: decode buffer on display (0..RC_NBUF-1), 100+set for a private set, -1 none */   /* ph: copy, sub-picture blend, flip/on (us) */
+typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap, shown; unsigned long n_show, us, ph[3], n_direct, n_snap, n_rescue; char path[2048]; int npath; unsigned long hs[1024][3]; int nhs; unsigned short sbn[4096]; unsigned char sbk[4096], sbp[4096]; int nsb; } Ov;   /* shown: decode buffer on display (0..RC_NBUF-1), 100+set for a private set, -1 none */   /* ph: copy, sub-picture blend, flip/on (us) */
 
 static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 {
@@ -168,14 +168,13 @@ static int apply_fix(Hw *h)
 }
 static int fence_engine(Hw *h)
 {
-    h->n_fence++;
     if (h->ndfix) return apply_fix(h);
     if (h->inflight) { rc_u8 t[8]; unsigned long t1 = now_us(); ragegl_vread(h->c, h->off[0][0], t, 8, 0); h->inflight = 0; h->us[3] += now_us() - t1; }      /* any aperture read drains the engine in the kernel */
     return 0;
 }
 static void sync_pic(Hw *h, int idx)        /* picture idx (logical buffer) is about to be read / shown: finish what the engine and the deferred fix-ups still owe it */
 {
-    if (h && h->pipe && (h->inflight || h->ndfix) && h->map[idx] == h->kickphys) { unsigned long t1 = now_us(); fence_engine(h); h->n_sync++; h->us_sync += now_us() - t1; }
+    if (h && h->pipe && (h->inflight || h->ndfix) && h->map[idx] == h->kickphys) fence_engine(h);
 }
 
 static unsigned long fnv_planes(Recon *rc, Hw *h, uint32_t off[3], unsigned char *buf)    /* test: FNV-1a of one caption rectangle of the luma plane (rows 56..116, cols 36..364) read back from VRAM */
@@ -199,6 +198,7 @@ int rch_show(Recon *rc, int idx)
     Hw *h = (Hw *)rc->hw; Ov *o = (Ov *)rc->ov; const uint32_t *off; unsigned long t0 = now_us(), t1, t2; int p;
     kern_return_t kr;
     if (idx < 0 || idx >= RC_NBUF) return -1;
+    sync_pic(h, idx);                                                   /* the picture may still be rendered by the engine (and its fix-ups pending): never present it before */
     if (!o) {
         o = (Ov *)calloc(1, sizeof *o); if (!o) return -1;
         o->shown = -1;
@@ -229,16 +229,11 @@ int rch_show(Recon *rc, int idx)
     /* B pictures are never references: a sub-picture can be blended into their buffer in place (no snapshot copy); I / P pictures need a snapshot */
     int inplace = usesp && h && !o->nosnap && h->nphys > RC_NBUF && h->isB[idx] && !getenv("DVDSTUB_FORCESNAP") && !getenv("DVDSTUB_NOINPLACE");
     int direct = h && (o->nosnap || inplace || (!usesp && h->nphys > RC_NBUF && !getenv("DVDSTUB_FORCESNAP")));      /* FORCESNAP: A/B test, always copy (the pre-Nov-28 behaviour) */
-    int deferflip = 0;                                                          /* the picture may still be rendered by the engine (and its fix-ups pending): never present it before.  A plain direct show of a rendering picture (overlay on, no sub-picture work, no fix-ups owed) is queued in the kernel, which flips when the stream has finished; everything else waits here */
-    if (h && h->pipe && (h->inflight || h->ndfix) && h->map[idx] == h->kickphys) {
-        if (direct && !usesp && h->ndfix == 0 && o->on && !getenv("DVDSTUB_NODEFERFLIP")) { deferflip = 1; h->n_dtry++; }
-        else sync_pic(h, idx);
-    }
     if (direct) { off = POFF(h, idx); o->shown = idx; o->n_direct++; }
     else { o->cur ^= 1; off = o->off[o->cur]; o->shown = 100 + o->cur; o->n_snap++; }
     if (h) {                                                                    /* which physical set the overlay is about to show (see acquire_set) */
         int np = direct ? h->map[idx] : -1;
-        if (h->dispphys >= 0 && h->dispphys != np) h->gone_us[h->dispphys] = now_us() + (deferflip ? 30000UL : 0UL);      /* a queued flip leaves the old set on screen for up to the rest of the stream (+ one blank) */
+        if (h->dispphys >= 0 && h->dispphys != np) h->gone_us[h->dispphys] = now_us();
         if (np >= 0) h->gone_us[np] = ~0UL;
         h->dispphys = np;
     }
@@ -298,8 +293,7 @@ int rch_show(Recon *rc, int idx)
         o->on = 1;
     } else {
         rch_mark("OVL_FLIP start idx %d\n", idx);
-        if (deferflip) { uint32_t applied = 0; kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV_ASYNC, 3, 1, off[0], off[1], off[2], &applied); o->n_deferred += !applied; if (kr == (kern_return_t)0xe00002c2 /* kIOReturnUnsupported */ || kr == (kern_return_t)0xe00002c7) kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV, 3, 0, off[0], off[1], off[2]); }
-        else kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV, 3, 0, off[0], off[1], off[2]);
+        kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV, 3, 0, off[0], off[1], off[2]);
         rch_mark("OVL_FLIP done kr=0x%x\n", (unsigned)kr);
         if (kr) return -6;
     }
@@ -322,7 +316,6 @@ void rch_free(Recon *rc)
                 q->bands ? 100 * q->bands_dirty / q->bands : 0UL, q->units[0] ? 100 * q->units_res[0] / q->units[0] : 0UL, q->units[1] ? 100 * q->units_res[1] / q->units[1] : 0UL, q->units[2] ? 100 * q->units_res[2] / q->units[2] : 0UL); }
         hwforce = 0;
     }
-    if (o && o->n_show && getenv("DVDSTUB_TRACE")) { hwforce = 1; hwlog("DEFERFLIP: %lu of %lu shows eligible, %lu queued in the kernel; %lu show-time fences (%lu ms), %lu fence_engine calls\n", h ? h->n_dtry : 0UL, o->n_show, o->n_deferred, h ? h->n_sync : 0UL, h ? h->us_sync / 1000 : 0UL, h ? h->n_fence : 0UL); hwforce = 0; }
     if (h && h->ms_cmds) { hwforce = 1; hwlog("MERGESTAT: %lu commands, %lu after x-merging, %lu after y-merging runs of equal shape\n", h->ms_cmds, h->ms_runs, h->ms_vruns); hwforce = 0; }
     if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
@@ -831,7 +824,7 @@ static int acquire_set(Hw *h, int bd)
         for (i = 0; i < h->nphys; i++) {
             int used = 0; for (k = 0; k < RC_NBUF; k++) if (h->map[k] == i) used = 1;
             if (used || i == h->dispphys) continue;
-            if (h->gone_us[i] == 0 || (h->gone_us[i] != ~0UL && (long)(now - h->gone_us[i]) >= (long)LATCH_US)) { best = i; break; }      /* signed: a queued flip stamps the set a little in the future */
+            if (h->gone_us[i] == 0 || now - h->gone_us[i] >= LATCH_US) { best = i; break; }
         }
         if (best >= 0) break;
         if (!t0) t0 = now;

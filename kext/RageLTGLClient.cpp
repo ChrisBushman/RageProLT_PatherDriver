@@ -57,7 +57,6 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_OVL_ON,      selOvlOn,      kIOUCScalarIScalarO, 6, 0);
     M(RAGE_GL_OVL_ON_YUV,  selOvlOnYuv,   kIOUCScalarIScalarO, 1, 0);
     M(RAGE_GL_OVL_FLIP_YUV, selOvlFlipYuv, kIOUCScalarIScalarO, 3, 0);
-    M(RAGE_GL_OVL_FLIP_YUV_ASYNC, selOvlFlipYuvAsync, kIOUCScalarIScalarO, 3, 1);
     M(RAGE_GL_OVL_OFF,     selOvlOff,     kIOUCScalarIScalarO, 0, 0);
     M(RAGE_GL_OVL_FLIP,    selOvlFlip,    kIOUCScalarIScalarO, 1, 0);
     M(RAGE_GL_APERTURE_BENCH, selApertureBench, kIOUCScalarIScalarO, 3, 2);
@@ -303,11 +302,6 @@ IOReturn RageLTGLClient::selOvlFlipYuv(uint32_t offY, uint32_t offU, uint32_t of
 {
     if (!fDev) return kIOReturnNotAttached;
     return fDev->ovlFlipYuv(fOwner, offY, offU, offV);
-}
-IOReturn RageLTGLClient::selOvlFlipYuvAsync(uint32_t offY, uint32_t offU, uint32_t offV, uint32_t *applied)
-{
-    if (!fDev) return kIOReturnNotAttached;
-    return fDev->ovlFlipYuvAsync(fOwner, offY, offU, offV, applied);
 }
 IOReturn RageLTGLClient::selOvlOff(void)
 {

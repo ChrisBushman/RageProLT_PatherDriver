@@ -3,7 +3,6 @@
  * a PPC read of an un-initialised chip blocks the CPU forever (docs/memory-map.md 6), so the chip is only touched once a later phase
  * establishes that the boot init (RageStubFB on the G4, Apple's ATY,264LTPro on the Lombard) has run.  No floating point anywhere. */
 #include "RageLTDevice.h"
-#include <kern/thread_call.h>
 #include "RageLTSurfaceClient.h"
 #include <IOKit/IOLib.h>
 #include <libkern/OSByteOrder.h>
@@ -64,7 +63,7 @@ bool RageLTDevice::start(IOService *provider)
     { uint32_t k; for (k = 0; k < RAGE_MAX_CTX; k++) fCtx[k].owner = 0; }
     fFenceSubmitted = fFenceCompleted = 0;
     fQuadU = fQuadV = fQuadX = 0; fQuadBlend = false; fQuadTcXor = fQuadScXor = 0; fOvlOwner = fOvlPitch = fOvlH = fOvlBpp = fOvlOff = fOvlU = fOvlV = fOvlYuv = 0;
-    fScatterUp = false; fXferOverGui = false; fXferLastFb = fXferLastSt = 0; fXferTabBytes = 0; fPend = 0; fPendN = 0; fFlipPend = false; fFlipCall = 0; fXferNoIdle = false; fMcDma = false; fDmaCmd = fDmaCmd2 = fDmaRing = 0; fDmaCur = 0; fDmaOk = fDmaUse = fDmaPending = false;
+    fScatterUp = false; fXferOverGui = false; fXferLastFb = fXferLastSt = 0; fXferTabBytes = 0; fPend = 0; fPendN = 0; fXferNoIdle = false; fMcDma = false; fDmaCmd = fDmaCmd2 = fDmaRing = 0; fDmaCur = 0; fDmaOk = fDmaUse = fDmaPending = false;
     (void)dmaInit();
     modeStart();
 
@@ -78,7 +77,6 @@ bool RageLTDevice::start(IOService *provider)
 
 void RageLTDevice::stop(IOService *provider)
 {
-    if (fLock) { IOLockLock(fLock); flipCancel(); IOLockUnlock(fLock); }
     modeStop();
     if (fEngineLive) { IOLockLock(fLock); (void)dmaWait(); IOLockUnlock(fLock); }
     fEngineLive = false;
@@ -88,7 +86,6 @@ void RageLTDevice::stop(IOService *provider)
 
 void RageLTDevice::free(void)
 {
-    if (fFlipCall) { thread_call_cancel((thread_call_t)fFlipCall); thread_call_free((thread_call_t)fFlipCall); fFlipCall = 0; }
     dmaFree();
     if (fWCMap) { fWCMap->release(); fWCMap = 0; }
     if (fMap) { fMap->release(); fMap = 0; }
