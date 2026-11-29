@@ -51,7 +51,7 @@ typedef struct {
     unsigned char isB[RC_NBUF], blended[RC_NBUF];   /* picture in the logical buffer is B-only (never a reference) / already has the sub-picture blended in */
     struct PT { unsigned long n_bl, n_bl0, n_blruns, tb_dec, tb_pass, passes, us[4], cmds, cmd2, mbs, mb_res, mb_skip, mb_intra, bands, bands_dirty, nbands_run, tb_band, tb_memset, tb_stat, tb_rect, tb_emit, tb_store, tb_post, units[3], units_res[3]; } pt[4];   /* DVDSTUB_TRACE: per picture type (1 I, 2 P, 3 B): passes, us host/upload/engine/fixups, commands, two-way commands, MBs, MBs with residual / skipped / intra, MB-row bands, bands with residual, per-plane units and units with residual */
     struct URect { int plane, x0, w, l0, rows, step; } *rect; int nrect, caprect, norect;   /* residual-bearing MB rectangles of the pass (DVDSTUB_FULLUPLOAD uploads whole planes instead) */
-    int stage_dirty, stagecheck, stage_bad, prof, mcdma, bands, bandrows, scatter, bandno, bandlog; unsigned long bl_up, bl_fl;   /* DVDSTUB_BANDS=N: P/B passes in N bands of MB rows, engine work of a band overlapping the host decode of the next (needs DVDSTUB_MCDMA) */
+    int stage_dirty, stagecheck, stage_bad, prof, mcdma, bands, bandrows, scatter, bandovl, bandno, bandlog; unsigned long bl_up, bl_fl;   /* DVDSTUB_BANDS=N: P/B passes in N bands of MB rows, engine work of a band overlapping the host decode of the next (needs DVDSTUB_MCDMA) */
     RageBlit *bl; int nbl, capbl, noblit; int lastbl[3];   /* integer-pel copies of unchanged areas go to the 2D blit engine (DVDSTUB_NOBLIT disables); lastbl = index of the latest blit of each plane for run merging */
     unsigned long n_blit_units;
     int fullup;
@@ -107,6 +107,7 @@ int rch_init(Recon *rc)
     { const char *bs = getenv("DVDSTUB_BANDS"); h->bands = bs ? atoi(bs) : 4; if (h->bands < 1 || h->bands > 16) h->bands = 1; if (getenv("DVDSTUB_NOMCDMA")) h->bands = 1; }      /* default: 4 bands with the ring (DVDSTUB_NOMCDMA=1 or DVDSTUB_BANDS=1 turn it off) */
     h->mcdma = getenv("DVDSTUB_NOMCDMA") == 0; (void)ragegl_config(h->c, 11, h->mcdma);
     h->bandlog = getenv("DVDSTUB_BANDLOG") != 0; h->prof = getenv("DVDSTUB_TRACE") != 0; h->stagecheck = getenv("DVDSTUB_STAGECHECK") != 0; h->stage_dirty = 1;
+    h->bandovl = getenv("DVDSTUB_NOBANDOVL") == 0;
     h->scatter = h->mcdma && h->bands > 1 && getenv("DVDSTUB_NOUPLOADDMA") == 0;      /* default on: residual rows by bus-master transfer (DVDSTUB_NOUPLOADDMA=1: CPU stores) */ (void)ragegl_config(h->c, 13, h->scatter);       /* bands after the first: residual rows by DMA while the engine runs the previous band */       /* MC / blit batches through the bus-master ring (asynchronous) */
     h->pipe = h->mcdma && getenv("DVDSTUB_NOPIPE") == 0; h->kickphys = -1;
     sz[0] = (uint32_t)rc->pitchY * (rc->hY + 3); sz[1] = sz[2] = (uint32_t)rc->pitchC * (rc->hC + 3);
@@ -639,6 +640,13 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
             else if (band_go(rc, h, st, ptype, bd, cp, 1, 1)) return -1;
             if (h->bandlog) { hwforce = 1; hwlog("BAND t%d n%d cmds %d rects %d bl %d: host %lu upload %lu flush %lu us\n", ptype, h->bandno, h->ncmd, h->nrect, h->nbl, tb1 - t0, h->bl_up, h->bl_fl); hwforce = 0; }
             h->nrect = 0; h->nbl = 0; h->ncmd = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1; pt->nbands_run++; h->bandno++; t0 = now_us(); pt->tb_band += PTT() - tbb0;
+        }
+        if (h->bands > 1 && h->pipe && h->scatter && h->bandovl && n && !(n % rc->mbw) && ptype != 1 && (n / rc->mbw) % bandrows == 0) {      /* pipe mode: a band of MB rows is complete: start its residual transfer now, overlapped with the host decode of the next band; the MC stream is still one per picture, kicked at the end */
+            unsigned long tb1 = now_us();
+            if (h->bandno == 0 && fence_engine(h)) return -1;                            /* the previous stream must be finished (and its fix-ups in) before the first transfer */
+            h->us[0] += tb1 - t0; pt->us[0] += tb1 - t0;
+            if (band_go(rc, h, st, ptype, bd, cp, 1, 0)) return -1;
+            h->nrect = 0; h->bandno++; t0 = now_us();
         }
         unsigned long ta = PTT(), tb2, tc, td;
         rc->stat_mb++;
