@@ -37,3 +37,13 @@ Not done / ideas: I pictures (host 18 ms + upload 7 ms, 7% of frames); two-way a
 I pass: host 18.4 ms (block decode 59%, store loop + staging memset the rest), upload 7.1 ms.  Changes (all bit-exact: BOTH fingerprint unchanged; IDCT paths unit-tested on 2-3 M random blocks against the old code, tools/dvd/idct_unittest.c): zero-column IDCT shortcut, DC-only blocks as a constant fill (odd coefficient sum, so mismatch control leaves F[7][7] alone), mismatch parity taken from the coefficient scatter instead of a 64-entry sum, pointer-based store loop, no staging memset for I pictures (every pixel is written).  Host 18.4 -> 14.2 ms.
 Upload stays at 7.1 ms: a plain 32-bit unrolled aperture copy (instead of byte-assembled words) gave no change (reverted), so the limit is aperture write bandwidth (~72 MB/s); only DMA could beat it and that is unproven-safe with the engine running.
 Per-frame cost now (MDD, disc16, 704x480): I ~21 ms + show, P ~13 ms, B ~13 ms (+ ~2 ms blend with subtitles).
+
+## Real-content profile (Nov 28, MDD, 704x480, BOTH-mode HW vs CPU, 25 s each)
+Discs: disc17 = 20 s of the 1941 Kodachrome "New Orleans Carnival Week" (Prelinger Archives, public domain, archive.org NewOrlea1941; colourfulness 21.8), disc18 = 20 s of Big Buck Bunny (CC-BY 3.0, 480p H.264 source), both re-encoded with ffmpeg mpeg2video 4 Mb/s, g15 bf2, authored with the local dvdauthor.  The older test discs (disc8-16) are synthetic testsrc2 (flat areas, 81-86% skipped MBs) and badly under-represent real load.
+| per pass (ms) | disc16 synthetic | disc17 carnival | disc18 BBB |
+| I host/upload | 14.2/7.1 | 14.6/7.1 | 15.3/7.1 |
+| P host/upload/engine | 4.0/4.5/4.6 | 9.7/10.0/13.3 | 7.8/14.0/9.4 |
+| B host/upload/engine | 3.1/3.3/5.5 | 4.8/4.4/15.5 | 3.1/5.4/15.1 |
+| P MBs coded/skipped | 14%/81% | 81%/10% | 65%/31% |
+| B two-way commands | 50% | 81% | 87% |
+P pictures of real content cost ~33 ms per pass on the MDD (the whole frame budget); B ~25 ms.  Fidelity vs the CPU decode holds on real content (worst difference 4 and 3, none > 8).  Coefficients: 9+ per block in 25-50% of intra and 30-40% of inter blocks (carnival inter: 17% have 9-20); DC-only intra blocks are only 38% (carnival) / 12% (BBB) of intra blocks, versus 76% on the synthetic disc, so the DC-only IDCT shortcut matters far less than measured there.
