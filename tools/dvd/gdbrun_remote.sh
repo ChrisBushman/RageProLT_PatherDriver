@@ -3,7 +3,7 @@
 T=${1:-240}
 ~/m0_rig.sh on
 rm -f ~/dvdstub.log ~/menu.out ~/gdb_bp.log
-printf '/Volumes/CHRISTMAS_STORY_DISC2/VIDEO_TS\n%s\nDVDSTUB_TS=1\nDVDSTUB_DELAY=30\n' "$T" > ~/dvdtest.conf
+printf '/Volumes/CHRISTMAS_STORY_DISC2/VIDEO_TS\n%s\nDVDSTUB_TS=1\nDVDSTUB_DELAY=30\n%s\n' "$T" "$2" > ~/dvdtest.conf
 open ~/DVDPlayTest.app
 i=0; PID=""
 while [ -z "$PID" ] && [ $i -lt 30 ]; do sleep 1; PID=`ps -axww -o pid,command | grep "[D]VDPlayTest.app/Contents/MacOS" | awk '{print $1}'`; i=$((i+1)); done

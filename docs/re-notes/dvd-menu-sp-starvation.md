@@ -31,3 +31,7 @@ prio 3 if free > 0x300000 or dur <= 599; prio 2 if free <= 0x300000 and dur >= 6
 Stock: SPImage ctor fires at the first SP ring write (8278.270 vs ring write 8278.205), i.e. highlight at first load.  HW-assist: first SPImage ctor 114 s later.  Both runs are mode 2.
 Logs: dvd-menu-sp-probe-stock.log, dvd-menu-sp-probe-hw-light.log; scripts tools/dvd/{dpbp.gdb,gdbrun_remote.sh,stock_gdbrun_remote.sh}.
 OPEN: what makes the stream-buffer free space / queued duration differ (what populates the pointer read by FUN_8a738c5c).
+
+## Causal test (Nov 29): DVDSTUB_NODECODE=1 (Decode returns at once, picture garbage)
+Same probe, rig on, our bundle, Decode skipped: first SPImage ctor fires 52 ms after the first SP ring write (as on stock), demux priority 1, free 0.7-1.4M bits, queued duration 2.9-3.0 s (log dvd-menu-sp-probe-nodecode.log).
+=> the highlight delay is caused by our Decode time on the framework's single fiber thread (CPU share of the demux/reader path), not by bundle exports, flags or SP handling.

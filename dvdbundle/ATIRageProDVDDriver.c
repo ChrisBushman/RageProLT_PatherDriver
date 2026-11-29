@@ -43,12 +43,12 @@ static int want_cpu_mode(void)
 
 /* Environment switches are read once (they used to be getenv() calls on every frame).  Logging is opt-in: DVDSTUB_LOG=file, or any of DVDSTUB_TS / DVDSTUB_TRACE / DVDSTUB_LOGON
  * (the test scripts set DVDSTUB_TS); without one of them the bundle does no file I/O at all. */
-static int envi, e_log, e_ts, e_noshow, e_dumpdec, e_nocb3, e_cb3sp, e_norefresh, e_spdump; static long e_mbdbg = -1;
+static int e_nodecode; static int envi, e_log, e_ts, e_noshow, e_dumpdec, e_nocb3, e_cb3sp, e_norefresh, e_spdump; static long e_mbdbg = -1;
 static void envinit(void)
 {
     const char *m = getenv("DVDSTUB_MBDBG");
     e_ts = getenv("DVDSTUB_TS") != 0; e_log = getenv("DVDSTUB_LOG") || e_ts || getenv("DVDSTUB_TRACE") || getenv("DVDSTUB_LOGON");
-    e_noshow = getenv("DVDSTUB_NOSHOW") != 0; e_dumpdec = getenv("DVDSTUB_DUMPDEC") != 0; e_nocb3 = getenv("DVDSTUB_NOCB3") != 0; e_cb3sp = getenv("DVDSTUB_CB3SP") != 0;
+    e_noshow = getenv("DVDSTUB_NOSHOW") != 0; e_dumpdec = getenv("DVDSTUB_DUMPDEC") != 0; e_nocb3 = getenv("DVDSTUB_NOCB3") != 0; e_cb3sp = getenv("DVDSTUB_CB3SP") != 0; e_nodecode = getenv("DVDSTUB_NODECODE") != 0;
     e_norefresh = getenv("DVDSTUB_NOREFRESH") != 0; e_spdump = getenv("DVDSTUB_SPDUMP") != 0; e_mbdbg = m ? atol(m) : -1; envi = 1;
 }
 static void LOG(const char *fmt, ...)
@@ -207,6 +207,7 @@ static int impl_Decode(Ctx *c, unsigned char *p, short *rect)
         rch_mark("Decode#%lu ptype=%d,%d st=%d,%d\n", c->ndec, p[0], p[1], p[2], p[3]);
     }
     LOG("Decode#%lu ptype=%d,%d st=%d,%d aux=%d,%d buf=%d,%d,%d\n", c->ndec, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+    if (e_nodecode) { c->ndec++; return 0; }          /* diagnostic only: skip the decode work (garbage picture) to test whether Decode time affects the framework's fiber scheduling */
     if (c->rc_ok) {
         { c->rc.dbg_dec = e_mbdbg; c->rc.dbg_n = (int)c->ndec; }
         if (c->rc.hw && c->both) {
