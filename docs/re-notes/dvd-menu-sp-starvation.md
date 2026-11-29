@@ -80,3 +80,4 @@ Next candidate: overlap the transfer with the host decode again (kick scatter pe
 
 ## Band overlap of the residual transfer (Nov 29)
 Pipe mode now starts each band's scatter transfer at the MB-row band boundary (4 bands, DVDSTUB_NOBANDOVL=1 disables); the previous stream is fenced at the first boundary, the MC stream stays one per picture.  Menu run (80 s): P pass 23.2 -> 16.2 ms (host 10.9, upload 2.7, engine 2.6), B pass 17.1 -> 12.2 ms; passes in 80 s 2000 -> 2188.  HW-vs-CPU fidelity unchanged (worst diff 3/4/3, discs 18/17/16).  Present probe: lateness p90 19 -> 15 ms, interval stdev 15.5 -> 8.1 ms (p50/p99/max unchanged).  Pending: menu + subtitle visual runs, soak.
+Verification of the band overlap (Nov 29, user-judged where visual): menu run (disc CHRISTMAS_STORY_DISC2, 120 s) highlight appears at once, video clean, menu navigation fine; subtitle run (disc16, SUB=1) subtitles present and good; freeze soak 6 stop + 4 end + 4 kill -9: 0 freezes.
