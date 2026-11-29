@@ -84,6 +84,7 @@ class RageLTDevice : public ATIRagePro
     IOMemoryMap         *fDmaCmdMap, *fDmaRingMap;
     volatile uint8_t      *fDmaCmdKva, *fDmaCmdKva2, *fDmaRingKva, *fDmaRingKva0;
     uint32_t               fDmaCmdBus, fDmaCmdBus2, fDmaRingBus, fDmaNDesc, fDmaSaveBus, fDmaEnd, fDmaCur;   /* fDmaEnd = table end the walk of the stream in flight must reach; fDmaCur = buffer the next stream is built in */
+    uint32_t            *fPend; uint32_t fPendN;                  /* held kernel-built stream (pairs) */
     bool                 fXferNoIdle;
     bool                 fMcDma;                                 /* RAGE_GL_CONFIG key 11: DVD MC and blit batches go through the ring (asynchronous) */
     bool                 fDmaOk, fDmaUse, fDmaPending, fGuiPending;   /* fDmaPending: ANYTHING in flight (GUI stream or system transfer); fGuiPending: the GUI stream only */
@@ -146,7 +147,7 @@ public:
     IOReturn     copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uint32_t pitch, uint32_t width, uint32_t rows);   /* RAGE_GL_COPY_PLANE */
     IOReturn     spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n, uint32_t base, uint32_t size);   /* RAGE_GL_SP_BLEND */
     IOReturn     mcFix(uint32_t owner, const RageMcFix *fx, uint32_t n);                               /* RAGE_GL_MC_FIX */
-    IOReturn     mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n);                           /* RAGE_GL_MC_BATCH */
+    IOReturn     mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n, bool hold = false);                           /* RAGE_GL_MC_BATCH */
     IOReturn     mcExp(uint32_t owner, uint32_t srcOff, uint32_t dstOff, uint32_t pitchH, uint32_t xy, uint32_t mv, uint32_t *out);   /* debug: MC experiment stage 1 */
     IOReturn     ovlB0(uint32_t *before, uint32_t *readback, uint32_t *after);                                     /* debug: overlay plan step B0 (the only write) */                                        /* debug, READ-ONLY fixed register list */
     IOReturn     displayInfo(struct rage_display *out, uint32_t *gen);
@@ -174,6 +175,8 @@ public:
 
     bool         dmaInit(void);
     void         dmaFree(void);
+    IOReturn     pendPush(const uint32_t *pr, uint32_t np, bool hold);
+    IOReturn     pendKick(void);
     IOReturn     dmaWait(void);                      /* caller holds fLock */
     IOReturn     dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs);
     IOReturn     setTextures(uint32_t owner, const uint32_t *rec, uint32_t n, uint32_t tfmt, uint32_t tfmt2);   /* n {index,offset} records + the two texel formats under one lock (SUBMIT_EX) */

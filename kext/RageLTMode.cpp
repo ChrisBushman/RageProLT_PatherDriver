@@ -589,7 +589,7 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n)
         const RageBlit *q = &b[i];
         if (!rage_vram_owns(&fVram, q->srcOff, (uint64_t)q->pitch * ((uint32_t)q->sy + q->h), owner) || !rage_vram_owns(&fVram, q->dstOff, (uint64_t)q->pitch * ((uint32_t)q->dy + q->h), owner)) rc = kIOReturnNotPermitted;
     }
-    if (rc == kIOReturnSuccess && idleWait()) rc = kIOReturnTimeout;
+    if (rc == kIOReturnSuccess && !mcViaDma() && idleWait()) rc = kIOReturnTimeout;      /* a ring stream needs no fence: dmaSubmit orders it after the stream already running */
     if (rc == kIOReturnSuccess && mcViaDma()) {                          /* the same writes as a bus-master stream (see mcBatch) */
         const uint32_t CH = 900u, MAXP = CH * 8u + 32u; uint32_t *pr = (uint32_t *)IOMalloc(MAXP * 8u), done = 0;
         if (!pr) rc = kIOReturnNoMemory;
@@ -608,7 +608,7 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n)
                 PR(MACH64_DST_WIDTH_HEIGHT, ((uint32_t)q->h << 16) | q->w);
             }
 #undef PR
-            rc = dmaSubmit(0, pr, np);
+            rc = pendPush(pr, np, false);                                /* appends to a held MC stream (one ring stream per band), then kicks */
             done += m;
         }
         if (pr) IOFree(pr, MAXP * 8u);
@@ -715,7 +715,7 @@ static bool mcLinesDisjoint(uint32_t a, uint32_t b, uint32_t stride, uint32_t wi
     if (lo + span <= hi) return true;                                  /* separate intervals */
     { uint32_t d = (hi - lo) % stride; return d >= width && d + width <= stride; }   /* same plane, interleaved lines (the two fields of one frame) */
 }
-IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n)
+IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n, bool hold)
 {
     static const uint32_t bwT[4] = { 16, 16, 8, 8 }, bhT[4] = { 16, 8, 8, 4 }, trigT[4] = { 0x100010u, 0x100008u, 0x80008u, 0x80004u };
     static const uint16_t kSave[] = { 0x5c0, 0x778, 0x5fc, 0x550, 0x6d0, 0x530, 0x774, 0x708, 0x6c4, 0x5dc, 0x5e0, 0x5f0, 0x5f4, 0x79c, 0x7d0, 0x6a8, 0x6b4, 0x6d8, 0x6d4, 0x500,
@@ -744,7 +744,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
     for (i = 0; i < sizeof kSave / sizeof kSave[0]; i++) sv[i] = eng_rd(fRegs, kSave[i]);
     if (mcViaDma()) {                                                    /* the same register writes as a bus-master stream: the CPU only builds it, the engine runs while the caller continues (every other engine / aperture user fences with idleWait) */
-        const uint32_t CH = 800u, SETUP = 24u, MAXP = CH * 7u + SETUP + 32u + (uint32_t)(sizeof kSave / sizeof kSave[0]);
+        const uint32_t CH = 1000u, SETUP = 24u, MAXP = CH * 7u + SETUP + 32u + (uint32_t)(sizeof kSave / sizeof kSave[0]);
         uint32_t *pr = (uint32_t *)IOMalloc(MAXP * 8u), done = 0; IOReturn dr = kIOReturnSuccess;
         if (!pr) { IOLockUnlock(fLock); return kIOReturnNoMemory; }
         while (done < n && dr == kIOReturnSuccess) {
@@ -776,7 +776,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
             }
             if (done + m >= n) for (j = 0; j < sizeof kSave / sizeof kSave[0]; j++) PR(kSave[j], sv[j]);     /* the registers as found, in the same stream */
 #undef PR
-            dr = dmaSubmit(0, pr, np);
+            dr = pendPush(pr, np, hold && done + m >= n);
             done += m;
         }
         IOFree(pr, MAXP * 8u);

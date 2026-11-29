@@ -14,6 +14,7 @@
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
+#define PEND_PAIRS      8000u
 #define DMA_CMD_BYTES   0x12000u         /* 8192 pairs * 8 + prologue + terminator, rounded */
 #define DMA_RING_BYTES  0xc000u          /* two 16 KB-aligned tables picked inside (physical alignment of the request is not honoured, measured earlier: up to 16 KB lost to alignment) */
 #define DMA_TABLE_STRIDE 0x4000u         /* table b = ring base + b * stride */
@@ -69,6 +70,7 @@ bool RageLTDevice::dmaInit(void)
 
 void RageLTDevice::dmaFree(void)
 {
+    fPendN = 0; if (fPend) { IOFree(fPend, PEND_PAIRS * 8u); fPend = 0; }
     fDmaOk = false; fXferOk = false;
     if (fXferStage) { fXferStage->complete(kIODirectionOutIn); fXferStage->release(); fXferStage = 0; }
     if (fXferTab) { fXferTab->complete(kIODirectionOutIn); fXferTab->release(); fXferTab = 0; }
@@ -185,9 +187,27 @@ uint32_t pf_dummy_;                       /* GL client: userIn of the pairs, rag
 static uint32_t pf_starved, pf_have, pf_build, pf_prev, pf_idle, pf_oth_dma, pf_oth_idle, pf_n, pf_oth_n, pf_total;   /* cumulative since load, in units of 4 mftb ticks (96 ns): the event log drops records, so the last surviving mark holds the totals */
 
 /* Waits (bounded) for the pending stream.  Caller holds fLock.  On timeout the engine is reset and the work abandoned. */
+/* A kernel-built MC / blit stream may be held until the next call appends to it, so one ring stream carries a whole band (a second stream would wait for the first to finish before it could be kicked). */
+IOReturn RageLTDevice::pendKick(void)
+{
+    uint32_t n = fPendN; if (!n) return kIOReturnSuccess;
+    fPendN = 0;                                                        /* before dmaSubmit: it calls dmaWait */
+    return dmaSubmit(0, fPend, n);
+}
+IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
+{
+    IOReturn rc;
+    if (np > PEND_PAIRS) return kIOReturnBadArgument;
+    if (!fPend) { fPend = (uint32_t *)IOMalloc(PEND_PAIRS * 8u); if (!fPend) return kIOReturnNoMemory; fPendN = 0; }
+    if (fPendN + np > PEND_PAIRS) { rc = pendKick(); if (rc) return rc; }
+    bcopy(pr, fPend + 2u * fPendN, np * 8u); fPendN += np;
+    return hold ? kIOReturnSuccess : pendKick();
+}
+
 IOReturn RageLTDevice::dmaWait(void)
 {
     uint32_t spins, idle = 0, end;
+    if (fPendN) { IOReturn pr_ = pendKick(); if (pr_) return pr_; }      /* a held MC / blit stream goes out before anything waits for the engine */
     if (!fDmaPending) return kIOReturnSuccess;
     if (!chipLive()) return kIOReturnNotReady;
     if (fXferPending) { IOReturn xr = xferWait(); if (xr) { fDmaPending = fGuiPending; return xr; } }   /* a texture/pixel upload in flight is always finished first */
@@ -310,6 +330,8 @@ uint32_t RageLTDevice::dmaMinimalTest(uint32_t variant)
 #else
 bool RageLTDevice::dmaInit(void) { fDmaOk = false; fDmaUse = false; fDmaPending = false; fGuiPending = false; fXferOk = false; fXferUse = false; fXferPending = false; return false; }
 void RageLTDevice::dmaFree(void) {}
+IOReturn RageLTDevice::pendKick(void) { return kIOReturnSuccess; }
+IOReturn RageLTDevice::pendPush(const uint32_t *, uint32_t, bool) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::dmaWait(void) { return kIOReturnSuccess; }
 IOReturn RageLTDevice::xferReserve(uint8_t **, uint32_t *) { return kIOReturnUnsupported; }
 void RageLTDevice::xferAbort(void) {}

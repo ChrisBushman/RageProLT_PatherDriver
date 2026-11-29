@@ -323,14 +323,15 @@ IOReturn RageLTGLClient::clientMemoryForType(UInt32 type, IOOptionBits *options,
 #if RAGE_FEAT_DVD
 IOReturn RageLTGLClient::selMcBatch(uint32_t addr, uint32_t n)
 {
-    RageMcCmd *buf; uint32_t bytes; IOReturn rc;
+    RageMcCmd *buf; uint32_t bytes; IOReturn rc; bool hold = (n & 0x80000000u) != 0;      /* bit 31: the blit call that follows continues this ring stream */
+    n &= 0x7fffffffu;
     if (!fDev) return kIOReturnNotAttached;
     if (!n || n > RAGE_MC_MAX_CMDS) return kIOReturnBadArgument;
     bytes = n * (uint32_t)sizeof(RageMcCmd);
     buf = (RageMcCmd *)IOMalloc(bytes);
     if (!buf) return kIOReturnNoMemory;
     rc = userIn(addr, (uint8_t *)buf, bytes);
-    if (rc == kIOReturnSuccess) rc = fDev->mcBatch(fOwner, buf, n);
+    if (rc == kIOReturnSuccess) rc = fDev->mcBatch(fOwner, buf, n, hold);
     IOFree(buf, bytes);
     return rc;
 }
