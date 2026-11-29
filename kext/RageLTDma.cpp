@@ -223,7 +223,7 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
     cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
     if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
 #define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
-    { uint32_t pp[64], np = prologuePairs(c, pp), k; for (k = 0; k < np; k++) PUT(pp[2 * k], pp[2 * k + 1]); }
+    if (c) { uint32_t pp[64], np = prologuePairs(c, pp), k; for (k = 0; k < np; k++) PUT(pp[2 * k], pp[2 * k + 1]); }      /* c == 0: a kernel-built stream (MC / blit) that carries its own state */
     /* Consecutive registers (reg, reg+4, ...) leave as ONE packet: the burst form is what latches per-vertex colour into the interpolator (a vertex
      * written as individual register packets gives flat colour, docs/re-notes/bus-master-ring.md), so a client's {S,T,W,SPEC,Z,ARGB,X_Y} run must stay a run. */
     for (i = 0; i < npairs; ) {
@@ -232,7 +232,7 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
         OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg) | ((run - 1u) << 16)); n++;
         for (k = 0; k < run; k++) {
             uint32_t val = pairs[2 * (i + k) + 1];
-            if (pairs[2 * (i + k)] == MACH64_Z_CNTL && !c->z_set) val = 0;
+            if (c && pairs[2 * (i + k)] == MACH64_Z_CNTL && !c->z_set) val = 0;
             OSWriteLittleInt32((void *)w, 4u * n, val); n++;
         }
         i += run;
@@ -337,6 +337,7 @@ void RageLTDevice::dmaConfig(uint32_t key, uint32_t value)
 {
     IOLockLock(fLock);
     if (key == 1) { (void)dmaWait(); fDmaUse = fDmaOk && value; }
+    if (key == 11) { (void)dmaWait(); fMcDma = value != 0; }                /* DVD MC / blit streams through the GUI-master ring (default off) */
     if (key == 2) { (void)dmaWait(); fXferUse = fXferOk && value; }       /* texture/pixel upload by system transfer on/off */
     IOLockUnlock(fLock);
 }

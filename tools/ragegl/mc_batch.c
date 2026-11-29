@@ -34,6 +34,7 @@ int main(int argc, char **argv)
     if ((PH + 3) * PW > MAXB) { printf("too big\n"); return 9; }
     uint32_t offA, offB; int round, bad = 0, total = 0, rounds = 0;
     if (ragegl_open(&c)) { printf("open failed\n"); return 1; }
+    if (getenv("MCDMA")) { printf("MC batches through the bus-master ring\n"); ragegl_config(c, 11, 1); }
     if (argc > 3) { uint32_t padoff; if (ragegl_alloc(c, (uint32_t)atoi(argv[3]) * 1024u, 8, &padoff)) { printf("pad alloc failed\n"); return 7; } }
     if (ragegl_alloc(c, (PH + 3) * PW, 8, &offA) || ragegl_alloc(c, (PH + 3) * PW, 8, &offB)) { printf("alloc failed\n"); return 2; }
     printf("planes A 0x%x B 0x%x\n", offA, offB);

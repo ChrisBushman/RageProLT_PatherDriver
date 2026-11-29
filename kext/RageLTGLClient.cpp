@@ -272,7 +272,7 @@ IOReturn RageLTGLClient::selConfig(uint32_t key, uint32_t value)
 #endif
     if (key == 9 || key == 10) { fDev->vsyncConfig(key, value); return kIOReturnSuccess; }   /* v-sync experiment */
     if (key >= 3 && key <= 8) { fDev->quadConfig(key, value); return kIOReturnSuccess; }   /* textured-quad present biases (experiment) */
-    if (key != 1 && key != 2) return kIOReturnBadArgument;      /* 1 = DMA batch submission, 2 = DMA texture/pixel upload */
+    if (key != 1 && key != 2 && key != 11) return kIOReturnBadArgument;      /* 1 = DMA batch submission, 2 = DMA texture/pixel upload, 11 = DVD MC/blit streams through the ring */
     fDev->dmaConfig(key, value);
     return kIOReturnSuccess;
 }

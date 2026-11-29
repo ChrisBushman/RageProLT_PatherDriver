@@ -99,6 +99,7 @@ int rch_init(Recon *rc)
     uint32_t sz[3];
     if (!h) return -1;
     if (ragegl_open(&h->c)) { free(h); return -2; }
+    (void)ragegl_config(h->c, 11, getenv("DVDSTUB_MCDMA") != 0);       /* MC / blit batches through the bus-master ring (asynchronous) */
     sz[0] = (uint32_t)rc->pitchY * (rc->hY + 3); sz[1] = sz[2] = (uint32_t)rc->pitchC * (rc->hC + 3);
     for (i = 0; i < RC_NBUF; i++) for (p = 0; p < 3; p++)
         if (ragegl_alloc(h->c, (sz[p] + 7) & ~7u, 8, &h->off[i][p])) goto fail;     /* the kext frees everything when the client closes */

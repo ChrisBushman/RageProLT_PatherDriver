@@ -590,6 +590,31 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n)
         if (!rage_vram_owns(&fVram, q->srcOff, (uint64_t)q->pitch * ((uint32_t)q->sy + q->h), owner) || !rage_vram_owns(&fVram, q->dstOff, (uint64_t)q->pitch * ((uint32_t)q->dy + q->h), owner)) rc = kIOReturnNotPermitted;
     }
     if (rc == kIOReturnSuccess && idleWait()) rc = kIOReturnTimeout;
+    if (rc == kIOReturnSuccess && mcViaDma()) {                          /* the same writes as a bus-master stream (see mcBatch) */
+        const uint32_t CH = 900u, MAXP = CH * 8u + 32u; uint32_t *pr = (uint32_t *)IOMalloc(MAXP * 8u), done = 0;
+        if (!pr) rc = kIOReturnNoMemory;
+        while (rc == kIOReturnSuccess && done < n) {
+            uint32_t m = n - done > CH ? CH : n - done, np = 0, j; curS = curD = 0xffffffffu; curP = 0;
+#define PR(r, v) do { pr[2 * np] = (r); pr[2 * np + 1] = (v); np++; } while (0)
+            PR(0x0304, 0); PR(MACH64_Z_CNTL, 0); PR(MACH64_SCALE_3D_CNTL, 0); PR(RAGE_R_DST_CNTL, (1u << 0) | (1u << 1)); PR(MACH64_DP_PIX_WIDTH, 0x60020262u);
+            PR(MACH64_DP_WRITE_MASK, 0xffffffffu); PR(MACH64_DP_MIX, MACH64_DP_MIX_DS); PR(MACH64_DP_SRC, MACH64_DP_SRC_BLIT);
+            PR(MACH64_SC_LEFT_RIGHT, 0x1fff0000u); PR(MACH64_SC_TOP_BOTTOM, 0x1fff0000u); PR(MACH64_CLR_CMP_CNTL, 0);
+            for (j = 0; j < m; j++) {
+                const RageBlit *q = &b[done + j];
+                if (q->pitch != curP || q->srcOff != curS) { PR(MACH64_SRC_OFF_PITCH, ((q->pitch / 8u) << 22) | (q->srcOff >> 3)); curS = q->srcOff; }
+                if (q->pitch != curP || q->dstOff != curD) { PR(MACH64_DST_OFF_PITCH, ((q->pitch / 8u) << 22) | (q->dstOff >> 3)); curD = q->dstOff; }
+                curP = q->pitch;
+                PR(MACH64_SRC_WIDTH1, q->w); PR(MACH64_SRC_Y_X, ((uint32_t)q->sx << 16) | q->sy); PR(MACH64_DST_Y_X, ((uint32_t)q->dx << 16) | q->dy);
+                PR(MACH64_DST_WIDTH_HEIGHT, ((uint32_t)q->h << 16) | q->w);
+            }
+#undef PR
+            rc = dmaSubmit(0, pr, np);
+            done += m;
+        }
+        if (pr) IOFree(pr, MAXP * 8u);
+        IOLockUnlock(fLock);
+        return rc;
+    }
     if (rc == kIOReturnSuccess) {
         eng_wq(fRegs, 0x0304, 0); eng_wq(fRegs, MACH64_Z_CNTL, 0); eng_wq(fRegs, MACH64_SCALE_3D_CNTL, 0);
         eng_wq(fRegs, RAGE_R_DST_CNTL, (1u << 0) | (1u << 1)); eng_wq(fRegs, MACH64_DP_PIX_WIDTH, 0x60020262u);
@@ -718,6 +743,46 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
     if (!chipOK() || (fModeGen & 1u) || !fEngineLive) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
     for (i = 0; i < sizeof kSave / sizeof kSave[0]; i++) sv[i] = eng_rd(fRegs, kSave[i]);
+    if (mcViaDma()) {                                                    /* the same register writes as a bus-master stream: the CPU only builds it, the engine runs while the caller continues (every other engine / aperture user fences with idleWait) */
+        const uint32_t CH = 800u, SETUP = 24u, MAXP = CH * 7u + SETUP + 32u + (uint32_t)(sizeof kSave / sizeof kSave[0]);
+        uint32_t *pr = (uint32_t *)IOMalloc(MAXP * 8u), done = 0; IOReturn dr = kIOReturnSuccess;
+        if (!pr) { IOLockUnlock(fLock); return kIOReturnNoMemory; }
+        while (done < n && dr == kIOReturnSuccess) {
+            uint32_t m = n - done > CH ? CH : n - done, np = 0, curMode = 0x98a40u, j;
+#define PR(r, v) do { pr[2 * np] = (r); pr[2 * np + 1] = (v); np++; } while (0)
+            PR(0x304, 0); PR(MACH64_Z_CNTL, 0); PR(0x6cc, 0xffffffffu); PR(0x6c8, 0xffffffffu);
+            PR(0x5c0, 0); PR(0x778, 0);
+            PR(0x5fc, 0x98a40u); PR(0x550, 0x8000u); PR(0x6d0, 0x80080888u); PR(0x530, 0x8e023u);
+            PR(0x774, 0x40800180u); PR(0x708, 0); PR(0x6c4, 0);
+            PR(0x5dc, cmds[0].width); PR(0x5e0, cmds[0].rows);
+            PR(0x5f0, 0x10000u); PR(0x5f4, 0x10000u); PR(0x79c, 0x10000u); PR(0x7d0, 0x10000u);
+            PR(0x6d8, 0x505u); PR(0x6d4, 0x70003u);
+            PR(0x6a8, 0x1fffu << 16); PR(0x6b4, 0x1fffu << 16);
+            for (j = 0; j < m; j++) {
+                const RageMcCmd *c = &cmds[done + j];
+                uint32_t sx = (uint32_t)(c->mvx + 2 * (int32_t)c->x), sy = (uint32_t)(c->mvy + 2 * (int32_t)c->y);
+                uint32_t want = (c->flags & RAGE_MC_WRITE) ? 0x8240u : 0x98a40u;
+                if (want != curMode) { PR(0x5fc, want); curMode = want; }
+                PR(0x780, ((uint32_t)c->stride << 16) | c->stride);
+                PR(0x500, ((uint32_t)c->stride << 19) | (c->dstOff >> 3));
+                if (c->flags & RAGE_MC_TWOWAY) {
+                    uint32_t sx2 = (uint32_t)(c->mv2x + 2 * (int32_t)c->x), sy2 = (uint32_t)(c->mv2y + 2 * (int32_t)c->y);
+                    PR(0x784, ((sy2 >> 1) * c->stride + (sx2 >> 1) + c->srcOff2) | ((((sy2 & 1u) << 2) | (sx2 & 1u)) << 28));
+                    PR(0x788, ((sy >> 1) * c->stride + (sx >> 1) + c->srcOff) | ((((sy & 1u) << 2) | (sx & 1u)) << 28) | 0x80000000u);
+                } else
+                    PR(0x788, ((sy >> 1) * c->stride + (sx >> 1) + c->srcOff) | ((((sy & 1u) << 2) | (sx & 1u)) << 28));
+                PR(0x78c, ((uint32_t)c->x << 16) | (uint32_t)c->y);
+                PR(0x790, trigT[c->size]);
+            }
+            if (done + m >= n) for (j = 0; j < sizeof kSave / sizeof kSave[0]; j++) PR(kSave[j], sv[j]);     /* the registers as found, in the same stream */
+#undef PR
+            dr = dmaSubmit(0, pr, np);
+            done += m;
+        }
+        IOFree(pr, MAXP * 8u);
+        IOLockUnlock(fLock);
+        return dr;
+    }
     /* common state (Win98 init stream FUN_b0103f60 + what the kernel's own operations set): DP_WRITE_MASK must be written: the 3D driver leaves it at a partial value. */
     eng_wq(fRegs, 0x304, 0); eng_wq(fRegs, MACH64_Z_CNTL, 0); eng_wq(fRegs, 0x6cc, 0xffffffffu); eng_wq(fRegs, 0x6c8, 0xffffffffu);
     eng_wq(fRegs, 0x5c0, 0); eng_wq(fRegs, 0x778, 0);

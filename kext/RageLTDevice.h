@@ -84,6 +84,7 @@ class RageLTDevice : public ATIRagePro
     IOMemoryMap         *fDmaCmdMap, *fDmaRingMap;
     volatile uint8_t      *fDmaCmdKva, *fDmaCmdKva2, *fDmaRingKva, *fDmaRingKva0;
     uint32_t               fDmaCmdBus, fDmaCmdBus2, fDmaRingBus, fDmaNDesc, fDmaSaveBus, fDmaEnd, fDmaCur;   /* fDmaEnd = table end the walk of the stream in flight must reach; fDmaCur = buffer the next stream is built in */
+    bool                 fMcDma;                                 /* RAGE_GL_CONFIG key 11: DVD MC and blit batches go through the ring (asynchronous) */
     bool                 fDmaOk, fDmaUse, fDmaPending, fGuiPending;   /* fDmaPending: ANYTHING in flight (GUI stream or system transfer); fGuiPending: the GUI stream only */
     /* texture/pixel upload by system transfer (design: docs/re-notes/texture-dma-upload-standalone.md) */
     class IOBufferMemoryDescriptor *fXferStage, *fXferTab;
@@ -178,6 +179,7 @@ public:
     IOReturn     idleWait(void);                     /* drain DMA, then engine idle: before any CPU/PIO use of the engine or the aperture */
     uint32_t       dmaMinimalTest(uint32_t variant);   /* DEBUG ONLY */
     void         dmaConfig(uint32_t key, uint32_t value);
+    bool         mcViaDma(void) const { return fMcDma && fDmaOk && fDmaUse && fDmaCmd2 && fEngineLive; }
     bool         dmaActive(void) const { return fDmaOk && fDmaUse; }
     void         xferInit(void);
     bool         xferActive(void) const { return fXferOk && fXferUse; }
