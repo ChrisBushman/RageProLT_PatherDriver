@@ -40,6 +40,11 @@ static int clip256(int v) { return v < -256 ? -256 : v > 255 ? 255 : v; }
 static void idct_col(rc_s16 *b)
 {
     int x0, x1, x2, x3, x4, x5, x6, x7, x8;
+    if (!(b[8] | b[16] | b[24] | b[32] | b[40] | b[48] | b[56])) {          /* only the first row of this column is non-zero: every output is the same (exactly what the full butterfly yields) */
+        int v = clip256(((b[0] << 8) + 8192) >> 14);
+        b[0] = b[8] = b[16] = b[24] = b[32] = b[40] = b[48] = b[56] = (rc_s16)v;
+        return;
+    }
     x1 = b[8 * 4] << 8; x2 = b[8 * 6]; x3 = b[8 * 2]; x4 = b[8 * 1]; x5 = b[8 * 7]; x6 = b[8 * 5]; x7 = b[8 * 3];
     x0 = (b[0] << 8) + 8192;
     x8 = W7 * (x4 + x5) + 4; x4 = (x8 + (W1 - W7) * x4) >> 3; x5 = (x8 - (W1 + W7) * x5) >> 3;
@@ -165,16 +170,25 @@ static void seg(Recon *rc, Pred *dst, int avg, int src_buf, int par, int mbx, in
 const rc_u8 *rc_decode_block(Recon *rc, const rc_u8 *co, int cnt, int type, rc_s16 *bl)
 {
     const rc_u8 *scan = rc->alt_scan ? rc_altscan : rc_zigzag;
-    int e, pos = -1;
+    int e, pos = -1; unsigned par = 0;
     memset(bl, 0, 64 * sizeof(rc_s16));
     for (e = 0; e < cnt; e++, co += 4) {
         pos += co[0] + 1;
-        if (pos <= 63) bl[scan[pos]] = (rc_s16)((co[2] << 8) | co[3]);
+        if (pos <= 63) { bl[scan[pos]] = (rc_s16)((co[2] << 8) | co[3]); par ^= co[3]; }
     }
     /* The framework tracks intra DC differentially from 0 (predictor reset value 0, dvdpb 0x8a742038 etc.), i.e.
-     * without ISO 13818-2's reset value 128<<3 = 1024 in dequantised units: add it back (== +128 per pixel). */
+     * without ISO 13818-2's reset value 128<<3 = 1024 in dequantised units: add it back (== +128 per pixel).  (1024 is even: the parity is unchanged.) */
     if (type == 0) bl[0] = (rc_s16)(bl[0] + 1024);
-    rc_mismatch(bl);
+    /* mismatch control (rc_mismatch): even coefficient sum -> toggle the LSB of F[7][7]; the parity of the sum is the XOR of the low bits */
+    if (!(par & 1u)) bl[63] ^= 1;
+    {   /* DC only (odd sum, so F[7][7] stayed 0): the whole block is one constant */
+        int dc_only = (cnt == 1 && pos == 0 && (par & 1u));
+        if (dc_only) {
+            int v = (bl[0] << 3), k; v = (v << 8) + 8192; v >>= 14; if (v < -256) v = -256; else if (v > 255) v = 255;
+            for (k = 0; k < 64; k++) bl[k] = (rc_s16)v;
+            return co;
+        }
+    }
     rc_idct8x8(bl);
     return co;
 }
