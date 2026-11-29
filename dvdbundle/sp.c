@@ -83,6 +83,23 @@ static int sp_px(const Sp *s, int x, int y, unsigned *col)
     return a == 15 ? 16 : (int)a;
 }
 
+int sp_noskip;            /* test hook: 1 = scan every row (reference for the blank-row skip) */
+/* A row whose bitmap words are all zero shows only pixel value 0: it is blank when value 0 is transparent in every contrast source that can apply to it
+ * (the global contrast, the button contrast inside the button rows, a CHG_COLCON entry of the row). */
+static int row_blank(const Sp *s, int sy)
+{
+    int row = sy - (int)s->top, k; const unsigned *w; const unsigned char *e;
+    if (sp_noskip) return 0;
+    if (row < 0 || row >= 576) return 1;
+    if (s->contr & 0xfu) return 0;
+    if (s->btn_on && (s->btn_param & 0xfu) && sy >= (int)s->btn_rect[0] && sy < (int)s->btn_rect[2]) return 0;
+    e = s->B[s->cur] + (size_t)row * 64;
+    for (k = 0; k < 8; k++) { unsigned st = ((unsigned)e[k * 8 + 4] << 8) | e[k * 8 + 5]; if (st == 0xffffu) break; if (e[k * 8 + 3] & 0xfu) return 0; }
+    w = (const unsigned *)(s->A[s->cur] + (size_t)row * 192);
+    for (k = 0; k < 48; k++) if (w[k]) return 0;
+    return 1;
+}
+
 int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC)
 {
     int i, x, y, *xm = 0;
@@ -100,7 +117,7 @@ int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC)
 #define SPY(vy) ((vh) <= 288 ? (vy) * 2 : (vy))
         for (y = 0; y < vh; y++) {
             int sy = SPY(y);
-            if (sy < (int)s->top || sy >= (int)s->bottom) continue;
+            if (sy < (int)s->top || sy >= (int)s->bottom || row_blank(s, sy)) continue;
             for (x = 0; x < vw; x++) {
                 unsigned col = 0; int a = sp_px(s, SPX(x), sy, &col);
                 if (a) lpush(&s->lst[0], (unsigned)(y * pitchY + x), 1, (unsigned)a, (col >> 16) & 0xff);
@@ -108,7 +125,7 @@ int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC)
         }
         for (y = 0; y < vh / 2; y++) {
             int sy0 = SPY(2 * y);
-            if (sy0 + 2 < (int)s->top || sy0 >= (int)s->bottom) continue;
+            if (sy0 + 2 < (int)s->top || sy0 >= (int)s->bottom || (row_blank(s, sy0) && row_blank(s, SPY(2 * y + 1)))) continue;
             for (x = 0; x < vw / 2; x++) {
                 unsigned col = 0, c1; int a = 0, a1, k;
                 for (k = 0; k < 4; k++) {                                  /* the covering luma pixel with the highest alpha decides the chroma sample */

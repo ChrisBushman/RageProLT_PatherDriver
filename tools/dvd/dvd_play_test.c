@@ -91,7 +91,7 @@ int main(int argc, char **argv)
     InitCursor();
     { ProcessSerialNumber psn = { 0, kCurrentProcess }; TransformProcessType(&psn, kProcessTransformToForegroundApplication); SetFrontProcess(&psn); }   /* in front of the Terminal that rungui opens */
     CreateNewWindow(kDocumentWindowClass, kWindowStandardDocumentAttributes | kWindowStandardHandlerAttribute, &r, &win); ShowWindow(win); SelectWindow(win); BringToFront(win);
-    InstallEventLoopTimer(GetCurrentEventLoop(), 0.5, 0, NewEventLoopTimerUPP(setup), NULL, &t1);
+    { const char *dl = getenv("DVDSTUB_DELAY"); InstallEventLoopTimer(GetCurrentEventLoop(), dl ? (double)atoi(dl) : 0.5, 0, NewEventLoopTimerUPP(setup), NULL, &t1); }   /* DVDSTUB_DELAY: seconds before DVDInitialize (time to attach a debugger) */
     InstallEventLoopTimer(GetCurrentEventLoop(), 3.0, 1.0, NewEventLoopTimerUPP(poll), NULL, &t2);
     InstallEventLoopTimer(GetCurrentEventLoop(), 2.0, 2.0, NewEventLoopTimerUPP(raise_), NULL, &t2);
     { EventTypeSpec ts[2] = { { kEventClassKeyboard, kEventRawKeyDown }, { kEventClassKeyboard, kEventRawKeyRepeat } }; InstallApplicationEventHandler(NewEventHandlerUPP(keyh), 2, ts, NULL, NULL); InstallWindowEventHandler(win, NewEventHandlerUPP(keyh), 2, ts, NULL, NULL); }

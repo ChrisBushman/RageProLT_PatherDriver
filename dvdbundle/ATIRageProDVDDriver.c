@@ -25,7 +25,7 @@ static struct {                         /* mirrors Apple's G (spec C 1.2) */
     int (*cb4)(u32, u32, u32, u32, CGDirectDisplayID);
 } G;
 
-typedef struct { CGDirectDisplayID disp; u32 a4, a5, a6, flags, w, pitch, h; Recon rc; int last_idx, last_valid; unsigned long last_show_us; int rc_ok, cpu_mode, both; unsigned long cmp_n, cmp_exact, cmp_le1, cmp_le3, cmp_big, cmp_worst; rc_u8 *cmpbuf; unsigned long ndec, nshow, ndump; Sp *sp; } Ctx;
+typedef struct { CGDirectDisplayID disp; u32 a4, a5, a6, flags, w, pitch, h; Recon rc; int last_idx, last_valid, dec_since_show; unsigned long last_show_us; int rc_ok, cpu_mode, both; unsigned long cmp_n, cmp_exact, cmp_le1, cmp_le3, cmp_big, cmp_worst; rc_u8 *cmpbuf; unsigned long ndec, nshow, ndump; Sp *sp; } Ctx;
 
 /* Reconstruction path: default = Rage LT Pro motion compensation (docs/re-notes/mc-experiment-plan.md); the CPU path (recon.c) is bit-exact with MPEG-2.
  * The hardware rounds diagonal half-pel blocks twice (+1 in ~35% of their samples), so exactness-critical use selects the CPU path:
@@ -41,14 +41,27 @@ static int want_cpu_mode(void)
     return 0;
 }
 
+/* Environment switches are read once (they used to be getenv() calls on every frame).  Logging is opt-in: DVDSTUB_LOG=file, or any of DVDSTUB_TS / DVDSTUB_TRACE / DVDSTUB_LOGON
+ * (the test scripts set DVDSTUB_TS); without one of them the bundle does no file I/O at all. */
+static int envi, e_log, e_ts, e_noshow, e_dumpdec, e_nocb3, e_cb3sp, e_norefresh, e_spdump; static long e_mbdbg = -1;
+static void envinit(void)
+{
+    const char *m = getenv("DVDSTUB_MBDBG");
+    e_ts = getenv("DVDSTUB_TS") != 0; e_log = getenv("DVDSTUB_LOG") || e_ts || getenv("DVDSTUB_TRACE") || getenv("DVDSTUB_LOGON");
+    e_noshow = getenv("DVDSTUB_NOSHOW") != 0; e_dumpdec = getenv("DVDSTUB_DUMPDEC") != 0; e_nocb3 = getenv("DVDSTUB_NOCB3") != 0; e_cb3sp = getenv("DVDSTUB_CB3SP") != 0;
+    e_norefresh = getenv("DVDSTUB_NOREFRESH") != 0; e_spdump = getenv("DVDSTUB_SPDUMP") != 0; e_mbdbg = m ? atol(m) : -1; envi = 1;
+}
 static void LOG(const char *fmt, ...)
 {
-    char buf[256], path[512]; const char *p = getenv("DVDSTUB_LOG"); const char *h = getenv("HOME");
+    char buf[256], path[512]; const char *p, *h = getenv("HOME");
     va_list ap; int fd, n;
+    if (!envi) envinit();
+    if (!e_log) return;
+    p = getenv("DVDSTUB_LOG");
     if (!p) { if (!h) return; snprintf(path, sizeof path, "%s/dvdstub.log", h); p = path; }
     fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
-    if (getenv("DVDSTUB_TS")) { struct timeval tv; char ts[32]; int m; gettimeofday(&tv, 0); m = snprintf(ts, sizeof ts, "%ld.%03d ", (long)(tv.tv_sec % 10000), (int)(tv.tv_usec / 1000)); write(fd, ts, m); }
+    if (e_ts) { struct timeval tv; char ts[32]; int m; gettimeofday(&tv, 0); m = snprintf(ts, sizeof ts, "%ld.%03d ", (long)(tv.tv_sec % 10000), (int)(tv.tv_usec / 1000)); write(fd, ts, m); }
     va_start(ap, fmt); n = vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
     if (n > 0) write(fd, buf, n < (int)sizeof buf ? n : (int)sizeof buf - 1);
     close(fd);
@@ -151,11 +164,11 @@ static void dump_frame(Ctx *c, int idx)
 }
 static unsigned long us_now(void) { struct timeval tv; gettimeofday(&tv, 0); return (unsigned long)tv.tv_sec * 1000000UL + (unsigned long)tv.tv_usec; }
 /* A still picture (menu) gets no further ShowMPBuffer calls, so a change of sub-picture or button state must re-present the last shown picture itself.
- * Allowed while that picture's buffer has not been decoded into since it was shown (during playback the next ShowMPBuffer carries the new state anyway; rch_show_again
+ * Allowed while that picture's buffer has not been decoded into since it was shown and no picture has been decoded since (during playback the next ShowMPBuffer carries the new state anyway; rch_show_again
  * refuses a B picture that already has an older sub-picture blended in). */
 static void sp_refresh_still(Ctx *c)
 {
-    if (!c || !c->sp || !c->rc_ok || !c->nshow || !c->last_valid || !c->sp->dirty || getenv("DVDSTUB_NOSHOW") || getenv("DVDSTUB_NOREFRESH")) return;
+    if (!c || !c->sp || !c->rc_ok || !c->nshow || !c->last_valid || c->dec_since_show || !c->sp->dirty || e_noshow || e_norefresh) return;
     if (rch_show_again(&c->rc, c->last_idx)) return;
     LOG("  refresh still idx %d\n", c->last_idx);
     c->last_show_us = us_now();
@@ -164,12 +177,13 @@ static int impl_ShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
 {
     LOG("ShowMPBuffer idx=%d mode=%d\n", idx, mode ? *mode : 2); rch_mark("ShowMPBuffer idx=%d\n", idx);
     if (c) {
-        c->nshow++; c->last_idx = idx; c->last_valid = 1; c->last_show_us = us_now();
-        if (!getenv("DVDSTUB_DUMPDEC")) dump_frame(c, idx);
-        if (c->rc_ok && !getenv("DVDSTUB_NOSHOW")) { int sr = rch_show(&c->rc, idx); if (sr) LOG("  show failed %d\n", sr); }
+        c->nshow++; c->last_idx = idx; c->last_valid = 1; c->dec_since_show = 0; c->last_show_us = us_now();
+        if (!e_dumpdec) dump_frame(c, idx);
+        if (c->rc_ok && !e_noshow) { int sr = rch_show(&c->rc, idx); if (sr) LOG("  show failed %d\n", sr); }
     }
-    /* Apple calls cb3 only when the kernel buffer header flags say so (spec C 1.9); DVDSTUB_CB3=1 calls it after every shown frame to see whether the framework then advances its sub-picture clock. */
-    if (c && G.cb3 && !getenv("DVDSTUB_NOCB3")) G.cb3(c->a4, c->a5, c->a6);
+    /* Apple calls cb3 (CGSFlushSurface) only when the kernel buffer header flags say so (spec C 1.9); we call it after every shown frame and every SP operation unless DVDSTUB_NOCB3 is set.
+     * Measured Nov 29 (menu disc): no frame-rate or SP-timing difference with NOCB3. */
+    if (c && G.cb3 && !e_nocb3) G.cb3(c->a4, c->a5, c->a6);
     return 0;
 }
 
@@ -178,7 +192,8 @@ static int impl_Decode(Ctx *c, unsigned char *p, short *rect)
 {
     int r = 0;
     if (!c || !p) return -7;
-    if (p[2] != 0 && c->last_valid && (p[6] == 0xff ? 0 : p[6]) == c->last_idx) c->last_valid = 0;       /* the shown buffer is about to be overwritten: no re-presenting it any more */
+    if (p[2] != 0 && c->last_valid && (p[6] == 0xff ? 0 : p[6]) == c->last_idx) c->last_valid = 0;
+    if (p[2] != 0) c->dec_since_show = 1;       /* the shown buffer is about to be overwritten: no re-presenting it any more */
     if (rect && (!c->rc_ok || c->rc.w != rect[3] - rect[1] || c->rc.h != rect[2] - rect[0])) {
         if (c->rc_ok) { rch_free(&c->rc); rc_free(&c->rc); }
         c->rc_ok = rc_init(&c->rc, rect[3] - rect[1], rect[2] - rect[0]) == 0; c->rc.sp = c->sp;
@@ -188,11 +203,12 @@ static int impl_Decode(Ctx *c, unsigned char *p, short *rect)
             LOG("Decode: Rage MC path %s (%d)\n", hr == 0 ? "ACTIVE" : "unavailable, CPU path", hr);
         }
     }
-    if (c->ndec < 1000)
+    if (c->ndec < 1000) {
         rch_mark("Decode#%lu ptype=%d,%d st=%d,%d\n", c->ndec, p[0], p[1], p[2], p[3]);
-        LOG("Decode#%lu ptype=%d,%d st=%d,%d aux=%d,%d buf=%d,%d,%d\n", c->ndec, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+    }
+    LOG("Decode#%lu ptype=%d,%d st=%d,%d aux=%d,%d buf=%d,%d,%d\n", c->ndec, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
     if (c->rc_ok) {
-        { const char *e = getenv("DVDSTUB_MBDBG"); c->rc.dbg_dec = e ? atol(e) : -1; c->rc.dbg_n = (int)c->ndec; }
+        { c->rc.dbg_dec = e_mbdbg; c->rc.dbg_n = (int)c->ndec; }
         if (c->rc.hw && c->both) {
             Recon *rc = &c->rc; rc_u8 *bufs[3]; size_t ysz = (size_t)rc->pitchY * rc->hY, csz = (size_t)rc->pitchC * rc->hC;
             int bd = p[6] == 0xff ? 0 : p[6], rr, pl;
@@ -221,7 +237,7 @@ static int impl_Decode(Ctx *c, unsigned char *p, short *rect)
             }
         } else
         r = c->rc.hw ? rch_decode(&c->rc, p) : rc_decode(&c->rc, p);
-        if (getenv("DVDSTUB_DUMPDEC")) dump_frame(c, p[6]);   /* decode-order dump (one entry per Decode call: frame, or both fields) */
+        if (e_dumpdec) dump_frame(c, p[6]);   /* decode-order dump (one entry per Decode call: frame, or both fields) */
         if (c->ndec < 1000) LOG("  mbs=%lu unknown_type=%lu rc=%d\n", c->rc.stat_mb, c->rc.stat_unknown_type, r);
     }
     c->ndec++;
@@ -235,7 +251,8 @@ STUB(SetSPColorControl, 0) STUB(SetSPDefaultColorControl, 0)
 STUB(SetMVLevel, 0)
 
 /* ---- sub-pictures and buttons (spec C 1.10-1.18) ---- */
-#define CB3_AFTER(c) do { if ((c) && G.cb3 && !getenv("DVDSTUB_NOCB3")) { LOG("  cb3\n"); G.cb3((c)->a4, (c)->a5, (c)->a6); } } while (0)
+/* after SP operations cb3 (a synchronous WindowServer flush under the framework lock) is opt-in: DVDSTUB_CB3SP=1 (measured Nov 29: no visible or timing difference without it) */
+#define CB3_AFTER(c) do { if ((c) && G.cb3 && e_cb3sp && !e_nocb3) { LOG("  cb3\n"); G.cb3((c)->a4, (c)->a5, (c)->a6); } } while (0)
 int DVDDriverEnableSP(Ctx *c, int en) { LOG("EnableSP %d\n", en); rch_mark("EnableSP %d\n", en); if (c && c->sp) { c->sp->enabled = en > 0; c->sp->dirty = 1; } sp_refresh_still(c); CB3_AFTER(c); return 0; }
 static int impl_ClearSP(Ctx *c, unsigned idx) { LOG("ClearSP %u\n", idx & 0xff); rch_mark("ClearSP %u\n", idx & 0xff); if (c && c->sp) sp_clear(c->sp, (int)(idx & 0xff)); CB3_AFTER(c); return 0; }
 static int impl_GetSPBuffer(Ctx *c, u32 *outA, u32 *outD)
@@ -251,7 +268,7 @@ static int impl_ApplySPDCSQ(Ctx *c, int idx, unsigned off, unsigned size)
         const unsigned char *d = c->sp->D[idx & 7]; int r = 0, cmd = off < SP_D_BYTES ? d[off] : 0xee;
         LOG("ApplySPDCSQ idx %d off %u size %u cmd %02x\n", idx, off, size, cmd);
         r = sp_dcsq(c->sp, idx, off, size);
-        if (cmd == 1 && getenv("DVDSTUB_SPDUMP") && c->sp->n_dcsq < 40) {                  /* learn the bitmap format: raw A, B and D of the buffer that turns on */
+        if (cmd == 1 && e_spdump && c->sp->n_dcsq < 40) {                  /* learn the bitmap format: raw A, B and D of the buffer that turns on */
             char path[600]; FILE *f; const char *h = getenv("HOME"); Sp *sp = c->sp;
             snprintf(path, sizeof path, "%s/sp_%lu.bin", h ? h : ".", sp->n_dcsq);
             if ((f = fopen(path, "wb"))) {
@@ -278,7 +295,7 @@ static int impl_ShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
     if (c && c->sp) {
         Sp *s = c->sp; s->cur = idx & 7; s->n_show++; s->dirty = 1;
         if (r) { s->top = r[0]; s->left = r[1]; s->bottom = r[2]; s->right = r[3]; }
-        if (getenv("DVDSTUB_SPDUMP") && s->n_show <= 6) {                       /* learn the bitmap format: raw A, B and D of the shown buffer */
+        if (e_spdump && s->n_show <= 6) {                       /* learn the bitmap format: raw A, B and D of the shown buffer */
             char path[600]; FILE *f; const char *h = getenv("HOME");
             snprintf(path, sizeof path, "%s/sp_%lu.bin", h ? h : ".", s->n_show);
             if ((f = fopen(path, "wb"))) { fwrite(s->A[idx & 7], 1, SP_A_BYTES, f); fwrite(s->B[idx & 7], 1, SP_B_BYTES, f); fwrite(s->D[idx & 7], 1, SP_D_BYTES, f); fclose(f); }
@@ -291,10 +308,10 @@ static int impl_ShowSPBuffer(Ctx *c, int idx, const unsigned short *r)
 int DVDDriverPrepareButton(Ctx *c, const unsigned short *r, u32 x)
 {
     LOG("PrepareButton rect %d,%d,%d,%d param %lx\n", r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, x);
-    if (c && c->sp && r) { int i; for (i = 0; i < 4; i++) c->sp->btn_rect[i] = r[i]; c->sp->btn_param = x; c->sp->dirty = 1; }
+    if (c && c->sp && r) { int i, ch = c->sp->btn_param != x; for (i = 0; i < 4; i++) { if (c->sp->btn_rect[i] != r[i]) ch = 1; c->sp->btn_rect[i] = r[i]; } c->sp->btn_param = x; if (ch) c->sp->dirty = 1; }       /* the framework repeats identical calls: no rebuild for those */
     return 0;
 }
-int DVDDriverEnableButton(Ctx *c, int en) { LOG("EnableButton %d\n", en); if (c && c->sp) { c->sp->btn_on = en != 0; c->sp->dirty = 1; } sp_refresh_still(c); CB3_AFTER(c); return 0; }
+int DVDDriverEnableButton(Ctx *c, int en) { LOG("EnableButton %d\n", en); if (c && c->sp) { if (c->sp->btn_on != (en != 0)) c->sp->dirty = 1; c->sp->btn_on = en != 0; } sp_refresh_still(c); CB3_AFTER(c); return 0; }
 STUB(GetFeatureParam, -7) STUB(SetFeatureParam, -5)
 STUB(FrontEndDecode, -5) STUB(BackEndDecode, -5) STUB(FrontEndAndBackEndDecode, -5)
 STUB(Deinterlace, -5)    STUB(CreateRenderer, -5)
