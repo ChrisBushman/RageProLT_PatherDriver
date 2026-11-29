@@ -272,7 +272,7 @@ IOReturn RageLTGLClient::selConfig(uint32_t key, uint32_t value)
 #endif
     if (key == 9 || key == 10) { fDev->vsyncConfig(key, value); return kIOReturnSuccess; }   /* v-sync experiment */
     if (key >= 3 && key <= 8) { fDev->quadConfig(key, value); return kIOReturnSuccess; }   /* textured-quad present biases (experiment) */
-    if (key != 1 && key != 2 && key != 11 && key != 12) return kIOReturnBadArgument;      /* 1 = DMA batch submission, 2 = DMA texture/pixel upload, 11 = DVD MC/blit streams through the ring */
+    if (key != 1 && key != 2 && key != 11 && key != 12 && key != 13) return kIOReturnBadArgument;      /* 1 = DMA batch submission, 2 = DMA texture/pixel upload, 11 = DVD MC/blit streams through the ring */
     fDev->dmaConfig(key, value);
     return kIOReturnSuccess;
 }
@@ -373,6 +373,8 @@ IOReturn RageLTGLClient::selBlitRects(uint32_t addr, uint32_t n)
 IOReturn RageLTGLClient::selVramWriteRects(uint32_t addr, uint32_t n)
 {
     RageRectUp *lst; uint32_t bytes, i; IOReturn rc; uint8_t *buf, *buf2; const uint32_t BUFBYTES = 32768u, BUFBYTES2 = 32768u;
+    bool async = (n & 0x80000000u) != 0;                                /* bit 31: row-scatter transfer that runs concurrently with the engine (the caller guarantees disjoint rows); falls back to the CPU path */
+    n &= 0x7fffffffu;
     if (!fDev) return kIOReturnNotAttached;
     if (fDev->modeGen() & 1u) return kIOReturnNotReady;
     if (!n || n > RAGE_RECT_MAX) return kIOReturnBadArgument;
@@ -383,6 +385,43 @@ IOReturn RageLTGLClient::selVramWriteRects(uint32_t addr, uint32_t n)
     buf2 = (uint8_t *)IOMalloc(BUFBYTES2);
     if (!buf || !buf2) { if (buf) IOFree(buf, BUFBYTES); if (buf2) IOFree(buf2, BUFBYTES2); IOFree(lst, bytes); return kIOReturnNoMemory; }
     rc = userIn(addr, (uint8_t *)lst, bytes);
+    if (rc == kIOReturnSuccess && async && fDev->scatterOK()) {
+        uint32_t *fbl = (uint32_t *)IOMalloc(2u * 1024u * 4u), *lnl = fbl ? fbl + 1024u : 0; uint8_t *stage; uint32_t maxB, maxR, used = 0, nr = 0; IOReturn sr;
+        if (fbl) {
+            sr = fDev->scatterBegin(&stage, &maxB, &maxR);
+            if (sr == kIOReturnSuccess) {
+                if (maxR > 1024u) maxR = 1024u;
+                for (i = 0; i < n && sr == kIOReturnSuccess; i++) {
+                    uint32_t w = lst[i].dims & 0xffffu, nrows = lst[i].dims >> 16, r = 0;
+                    if (!w || (w & 3u) || w > 4096u || !nrows || nrows > 1024u || (lst[i].dstOff & 3u) || (lst[i].pitch & 3u) || lst[i].pitch < w || lst[i].pitch > 0x100000u) { fDev->scatterAbort(); sr = kIOReturnBadArgument; break; }
+                    while (r < nrows && sr == kIOReturnSuccess) {
+                        uint32_t j, batch = nrows - r, span;
+                        if (nr >= maxR || used + w > maxB) {            /* table or stage full: send what is staged, then start a new one */
+                            sr = fDev->scatterKick(fOwner, fbl, lnl, nr); used = nr = 0;
+                            if (sr == kIOReturnSuccess) sr = fDev->scatterBegin(&stage, &maxB, &maxR);
+                            if (sr != kIOReturnSuccess) break;
+                            if (maxR > 1024u) maxR = 1024u;
+                        }
+                        if (batch > maxR - nr) batch = maxR - nr;
+                        if (batch > (maxB - used) / w) batch = (maxB - used) / w;
+                        if (batch > 1 && (batch - 1u) * lst[i].pitch + w > BUFBYTES2) { batch = (BUFBYTES2 - w) / lst[i].pitch + 1u; if (batch < 1) batch = 1; }
+                        span = (batch - 1u) * lst[i].pitch + w;
+                        if (batch > 1) {
+                            sr = userIn(lst[i].srcAddr + r * lst[i].pitch, buf2, span);
+                            if (sr == kIOReturnSuccess) for (j = 0; j < batch; j++) bcopy(buf2 + j * lst[i].pitch, stage + used + j * w, w);
+                        } else sr = userIn(lst[i].srcAddr + r * lst[i].pitch, stage + used, w);
+                        if (sr != kIOReturnSuccess) { fDev->scatterAbort(); break; }
+                        for (j = 0; j < batch; j++) { fbl[nr + j] = lst[i].dstOff + (r + j) * lst[i].pitch; lnl[nr + j] = w; }
+                        nr += batch; used += batch * w; r += batch;
+                    }
+                }
+                if (sr == kIOReturnSuccess && nr) sr = fDev->scatterKick(fOwner, fbl, lnl, nr);
+                else if (sr == kIOReturnSuccess) fDev->scatterAbort();
+            }
+            IOFree(fbl, 2u * 1024u * 4u);
+            if (sr != kIOReturnUnsupported && sr != kIOReturnNotReady) { IOFree(buf2, BUFBYTES2); IOFree(buf, BUFBYTES); IOFree(lst, bytes); return sr; }
+        }
+    }
     for (i = 0; i < n && rc == kIOReturnSuccess; i++) {
         uint32_t w = lst[i].dims & 0xffffu, nrows = lst[i].dims >> 16, per, r = 0;
         if (!w || (w & 3u) || w > 4096u || !nrows || nrows > 1024u || (lst[i].dstOff & 3u) || (lst[i].pitch & 3u) || lst[i].pitch < w || lst[i].pitch > 0x100000u) { rc = kIOReturnBadArgument; break; }

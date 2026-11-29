@@ -63,7 +63,7 @@ bool RageLTDevice::start(IOService *provider)
     { uint32_t k; for (k = 0; k < RAGE_MAX_CTX; k++) fCtx[k].owner = 0; }
     fFenceSubmitted = fFenceCompleted = 0;
     fQuadU = fQuadV = fQuadX = 0; fQuadBlend = false; fQuadTcXor = fQuadScXor = 0; fOvlOwner = fOvlPitch = fOvlH = fOvlBpp = fOvlOff = fOvlU = fOvlV = fOvlYuv = 0;
-    fPend = 0; fPendN = 0; fXferNoIdle = false; fMcDma = false; fDmaCmd = fDmaCmd2 = fDmaRing = 0; fDmaCur = 0; fDmaOk = fDmaUse = fDmaPending = false;
+    fScatterUp = false; fXferOverGui = false; fXferLastFb = fXferLastSt = 0; fXferTabBytes = 0; fPend = 0; fPendN = 0; fXferNoIdle = false; fMcDma = false; fDmaCmd = fDmaCmd2 = fDmaRing = 0; fDmaCur = 0; fDmaOk = fDmaUse = fDmaPending = false;
     (void)dmaInit();
     modeStart();
 

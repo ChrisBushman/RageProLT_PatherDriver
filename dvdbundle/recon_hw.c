@@ -51,7 +51,7 @@ typedef struct {
     unsigned char isB[RC_NBUF], blended[RC_NBUF];   /* picture in the logical buffer is B-only (never a reference) / already has the sub-picture blended in */
     struct PT { unsigned long n_bl, n_bl0, n_blruns, tb_dec, tb_pass, passes, us[4], cmds, cmd2, mbs, mb_res, mb_skip, mb_intra, bands, bands_dirty, nbands_run, units[3], units_res[3]; } pt[4];   /* DVDSTUB_TRACE: per picture type (1 I, 2 P, 3 B): passes, us host/upload/engine/fixups, commands, two-way commands, MBs, MBs with residual / skipped / intra, MB-row bands, bands with residual, per-plane units and units with residual */
     struct URect { int plane, x0, w, l0, rows, step; } *rect; int nrect, caprect, norect;   /* residual-bearing MB rectangles of the pass (DVDSTUB_FULLUPLOAD uploads whole planes instead) */
-    int mcdma, bands, bandrows;   /* DVDSTUB_BANDS=N: P/B passes in N bands of MB rows, engine work of a band overlapping the host decode of the next (needs DVDSTUB_MCDMA) */
+    int mcdma, bands, bandrows, scatter, bandno, bandlog; unsigned long bl_up, bl_fl;   /* DVDSTUB_BANDS=N: P/B passes in N bands of MB rows, engine work of a band overlapping the host decode of the next (needs DVDSTUB_MCDMA) */
     RageBlit *bl; int nbl, capbl, noblit; int lastbl[3];   /* integer-pel copies of unchanged areas go to the 2D blit engine (DVDSTUB_NOBLIT disables); lastbl = index of the latest blit of each plane for run merging */
     unsigned long n_blit_units;
     int fullup;
@@ -61,6 +61,7 @@ typedef struct {
     unsigned long ms_cmds, ms_runs, ms_vruns;     /* DVDSTUB_MERGESTAT: commands, and commands left after merging x-adjacent / x- and y-adjacent identical-vector blocks */
     rc_u8 *stage[3];
     RageMcCmd *cmds; int ncmd, cap;
+    RageMcCmd *pcmd; int pncmd, pcap; RageBlit *pbl; int pnbl, pbcap;   /* the parked previous band of the scatter pipeline */
     unsigned long n_batches, n_cmds, n_clamp, n_badvec, n_upload, n_unsup, n_fix;
     unsigned long us[5];                    /* microseconds: host (IDCT + staging + commands), upload, engine batches, fix-ups, sync */
     RageMcCmd *esc; int nesc, capesc; unsigned long n_esc;   /* blocks whose vectors leave the picture: predicted on the host with edge clamping */
@@ -101,7 +102,9 @@ int rch_init(Recon *rc)
     if (!h) return -1;
     if (ragegl_open(&h->c)) { free(h); return -2; }
     { const char *bs = getenv("DVDSTUB_BANDS"); h->bands = bs ? atoi(bs) : 1; if (h->bands < 1 || h->bands > 16) h->bands = 1; if (!getenv("DVDSTUB_MCDMA")) h->bands = 1; }
-    h->mcdma = getenv("DVDSTUB_MCDMA") != 0; (void)ragegl_config(h->c, 11, h->mcdma);       /* MC / blit batches through the bus-master ring (asynchronous) */
+    h->mcdma = getenv("DVDSTUB_MCDMA") != 0; (void)ragegl_config(h->c, 11, h->mcdma);
+    h->bandlog = getenv("DVDSTUB_BANDLOG") != 0;
+    h->scatter = h->mcdma && h->bands > 1 && getenv("DVDSTUB_SCATTER") != 0; (void)ragegl_config(h->c, 13, h->scatter);       /* bands after the first: residual rows by DMA while the engine runs the previous band */       /* MC / blit batches through the bus-master ring (asynchronous) */
     sz[0] = (uint32_t)rc->pitchY * (rc->hY + 3); sz[1] = sz[2] = (uint32_t)rc->pitchC * (rc->hC + 3);
     for (i = 0; i < RC_NBUF; i++) for (p = 0; p < 3; p++)
         if (ragegl_alloc(h->c, (sz[p] + 7) & ~7u, 8, &h->off[i][p])) goto fail;     /* the kext frees everything when the client closes */
@@ -115,7 +118,7 @@ int rch_init(Recon *rc)
     h->dispphys = -1;
     h->nowrite = getenv("DVDSTUB_NOWRITEMODE") != 0; { const char *g = getenv("DVDSTUB_GAP"); h->gap = g ? atoi(g) : 64; } h->noblit = h->nowrite || getenv("DVDSTUB_NOBLIT") != 0; h->norect = h->nowrite || getenv("DVDSTUB_FULLUPLOAD") != 0;
     h->stage[0] = (rc_u8 *)malloc((size_t)rc->pitchY * (rc->hY + 3)); h->stage[1] = (rc_u8 *)malloc((size_t)rc->pitchC * (rc->hC + 3)); h->stage[2] = (rc_u8 *)malloc((size_t)rc->pitchC * (rc->hC + 3));
-    h->cap = 8192; h->cmds = (RageMcCmd *)malloc(h->cap * sizeof(RageMcCmd));
+    h->cap = 8192; h->cmds = (RageMcCmd *)malloc(h->cap * sizeof(RageMcCmd)); h->pcap = 8192; h->pcmd = (RageMcCmd *)malloc(h->pcap * sizeof(RageMcCmd));
     if (!h->stage[0] || !h->stage[1] || !h->stage[2] || !h->cmds) goto fail;
     /* grey start, like the CPU path */
     for (p = 0; p < 3; p++) memset(h->stage[p], 128, p ? (size_t)rc->pitchC * rc->hC : (size_t)rc->pitchY * rc->hY);
@@ -125,7 +128,7 @@ int rch_init(Recon *rc)
     return 0;
 fail:
     for (p = 0; p < 3; p++) free(h->stage[p]);
-    free(h->cmds); ragegl_close(h->c); free(h);
+    free(h->cmds); free(h->pcmd); free(h->pbl); ragegl_close(h->c); free(h);
     return -3;
 }
 
@@ -278,7 +281,7 @@ void rch_free(Recon *rc)
     if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
     for (p = 0; p < 3; p++) free(h->stage[p]);
-    free(h->cmds); free(h->fxbuf); free(h->fix); free(h->esc); rch_mark("closing GL client\n"); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
+    free(h->cmds); free(h->pcmd); free(h->pbl); free(h->fxbuf); free(h->fix); free(h->esc); rch_mark("closing GL client\n"); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
     rch_mark("GL client closed\n"); free(h); rc->hw = 0;
 }
 void rch_stats(Recon *rc, unsigned long *s)
@@ -491,9 +494,30 @@ static void selfcheck(Recon *rc, Hw *h, int bd, const RageMcCmd *cm, int ncm)
     }
 }
 
+/* Parked band (scatter pipeline): the MC commands and blits of the previous band wait here until the next boundary, so their kick follows the residual transfer of THAT band without the CPU waiting for it. */
+static void park(Hw *h)
+{
+    RageMcCmd *tc = h->pcmd; int tcap = h->pcap; RageBlit *tb = h->pbl; int tbcap = h->pbcap;
+    h->pcmd = h->cmds; h->pncmd = h->ncmd; h->pcap = h->cap; h->pbl = h->bl; h->pnbl = h->nbl; h->pbcap = h->capbl;
+    h->cmds = tc; h->ncmd = 0; h->cap = tcap; h->bl = tb; h->nbl = 0; h->capbl = tbcap;
+    h->nrect = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1;
+}
+static int flush_pending(Hw *h, int ptype)
+{
+    unsigned long tf = now_us();
+    RageMcCmd *tc = h->cmds; int tn = h->ncmd, tcap = h->cap; RageBlit *tb = h->bl; int tnb = h->nbl, tbcap = h->capbl; int rc;
+    if (!h->pncmd && !h->pnbl) return 0;
+    h->cmds = h->pcmd; h->ncmd = h->pncmd; h->cap = h->pcap; h->bl = h->pbl; h->nbl = h->pnbl; h->capbl = h->pbcap;
+    rc = flush(h);
+    h->pcmd = h->cmds; h->pncmd = 0; h->pcap = h->cap; h->pbl = h->bl; h->pnbl = 0; h->pbcap = h->capbl;
+    h->cmds = tc; h->ncmd = tn; h->cap = tcap; h->bl = tb; h->nbl = tnb; h->capbl = tbcap;
+    h->pt[ptype & 3].us[2] += now_us() - tf;
+    return rc;
+}
+
 /* Upload the residual / intra rectangles collected so far, then run the engine commands: the end of a pass, or of one band of MB rows (banded: the engine runs on while the caller decodes the next band;
    the next upload fences it first, so the CPU never writes the aperture under a running engine). */
-static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int banded)
+static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int banded, int doflush)
 {
     struct PT *pt = &h->pt[ptype & 3]; unsigned long t1 = now_us(), t2; int b;
     /* ---- upload the residual / intra planes, then let the engine add the predictions ---- */
@@ -510,7 +534,7 @@ static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int band
                 const struct URect *rr = &h->rect[done + ri]; int pitch = rr->plane ? rc->pitchC : rc->pitchY; uint32_t o = (uint32_t)rr->l0 * pitch + rr->x0;
                 ul[ri].dstOff = POFF(h, bd)[rr->plane] + o; ul[ri].srcAddr = (uint32_t)(uintptr_t)(h->stage[rr->plane] + o); ul[ri].dims = (uint32_t)rr->w | ((uint32_t)rr->rows << 16); ul[ri].pitch = (uint32_t)(rr->step * pitch);
             }
-            if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_VRAM_WRITE_RECTS, 2, 0, (uint32_t)(uintptr_t)ul, (uint32_t)m)) hwlog("  RECT UPLOAD FAILED\n");
+            if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_VRAM_WRITE_RECTS, 2, 0, (uint32_t)(uintptr_t)ul, (uint32_t)m | ((banded && h->scatter && h->bandno > 0) ? 0x80000000u : 0u))) hwlog("  RECT UPLOAD FAILED\n");
             h->n_upload++; done += m;
         }
     } else
@@ -526,13 +550,14 @@ static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int band
         if (chk) { ragegl_vread(h->c, POFF(h, bd)[b], chk, (uint32_t)(pitch * rows), 0); for (i = 0; i < pitch * rows; i++) if (chk[i] != h->stage[b][i]) bad++; free(chk); }
         hwlog("  VERIFY plane %d: %d of %d bytes differ after upload\n", b, bad, pitch * rows);
     }
-    { rc_u8 t[8]; for (b = 0; b < 3; b++) ragegl_vread(h->c, POFF(h, bd)[b], t, 8, 0); }      /* a read from the aperture pushes the posted upload writes out before the engine starts */
+    if (!(banded && h->scatter && h->bandno > 0)) { rc_u8 t[8]; for (b = 0; b < 3; b++) ragegl_vread(h->c, POFF(h, bd)[b], t, 8, 0); }      /* (never read the aperture while the engine may run: the scatter upload is fenced in the kernel) */      /* a read from the aperture pushes the posted upload writes out before the engine starts */
     rch_mark("upload done\n");
-    t2 = now_us(); h->us[1] += t2 - t1; pt->us[1] += t2 - t1;
+    t2 = now_us(); h->us[1] += t2 - t1; pt->us[1] += t2 - t1; h->bl_up = t2 - t1;
+    if (!doflush) { h->bl_fl = 0; return 0; }
     if (getenv("DVDSTUB_HWDBG") && st == 3) { RageMcCmd keep[16]; int nk = h->ncmd < 16 ? h->ncmd : 16; memcpy(keep, h->cmds, nk * sizeof(RageMcCmd)); if (flush(h)) return -1; selfcheck(rc, h, bd, keep, nk); }
     else if (flush(h)) return -1;
     rch_mark("flush done, fixups start (esc %d fix %d)\n", h->nesc, h->nfix);
-    pt->us[2] += now_us() - t2;
+    pt->us[2] += now_us() - t2; h->bl_fl = now_us() - t2;
     return 0;
 }
 
@@ -545,7 +570,7 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     if (ptype != 1 || h->nowrite) { memset(h->stage[0], 0, (size_t)rc->pitchY * rc->hY); memset(h->stage[1], 0, (size_t)rc->pitchC * rc->hC); memset(h->stage[2], 0, (size_t)rc->pitchC * rc->hC); }      /* an I picture writes every pixel of every plane */
     { int nrows = nmb / rc->mbw; bandrows = h->bands > 1 ? (nrows + h->bands - 1) / h->bands : nrows + 1; if (bandrows < 1) bandrows = 1; }
     if (esc_all < 0) esc_all = getenv("DVDSTUB_ESCALL") != 0;
-    h->ncmd = 0; h->nfix = 0; h->nesc = 0; h->nrect = 0; h->nbl = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1;
+    h->bandno = 0; h->pncmd = 0; h->pnbl = 0; h->ncmd = 0; h->nfix = 0; h->nesc = 0; h->nrect = 0; h->nbl = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1;
 #define FWD_BUF(par) ((ptype == 2 && second && (par) != cp) ? bd : bf)
     for (n = 0; n < nmb; n++, mb += 0x1c) {
         int type = mb[0x14], flags = mb[0x15], fieldDct = (st == 3) && (flags != 0), r;
@@ -553,8 +578,10 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
         if (h->bands > 1 && n && !(n % rc->mbw) && ptype != 1 && (n / rc->mbw) % bandrows == 0) {      /* a band of MB rows is complete: upload it and start its engine work */
             unsigned long tb1 = now_us(); int ci;
             h->us[0] += tb1 - t0; pt->us[0] += tb1 - t0; pt->cmds += h->ncmd; for (ci = 0; ci < h->ncmd; ci++) if (h->cmds[ci].flags & RAGE_MC_TWOWAY) pt->cmd2++;
-            if (band_go(rc, h, st, ptype, bd, cp, 1)) return -1;
-            h->nrect = 0; h->nbl = 0; h->ncmd = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1; pt->nbands_run++; t0 = now_us();
+            if (h->scatter) { unsigned long tfp = now_us(); if (flush_pending(h, ptype)) return -1; tfp = now_us() - tfp; if (band_go(rc, h, st, ptype, bd, cp, 1, 0)) return -1; h->bl_fl = tfp; park(h); }      /* MC of the previous band first (its residual transfer is long done), then this band's residual by DMA; its own MC waits for the next boundary */
+            else if (band_go(rc, h, st, ptype, bd, cp, 1, 1)) return -1;
+            if (h->bandlog) { hwforce = 1; hwlog("BAND t%d n%d cmds %d rects %d bl %d: host %lu upload %lu flush %lu us\n", ptype, h->bandno, h->ncmd, h->nrect, h->nbl, tb1 - t0, h->bl_up, h->bl_fl); hwforce = 0; }
+            h->nrect = 0; h->nbl = 0; h->ncmd = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1; pt->nbands_run++; h->bandno++; t0 = now_us();
         }
         rc->stat_mb++;
         { int bb2, anyres = 0, lres = 0, cres = 0; for (bb2 = 0; bb2 < 6; bb2++) if (mb[0x16 + bb2]) { anyres = 1; if (bb2 < 4) lres = 1; else cres = 1; }
@@ -666,7 +693,8 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     t1 = now_us(); h->us[0] += t1 - t0; pt->us[0] += t1 - t0;
     rch_mark("pass st=%d type=%d host done, upload start\n", st, ptype);
     t1 = now_us();
-    if (band_go(rc, h, st, ptype, bd, cp, h->bands > 1)) return -1;
+    if (h->scatter && h->bands > 1 && ptype != 1) { if (flush_pending(h, ptype) || band_go(rc, h, st, ptype, bd, cp, 1, 0)) return -1; park(h); if (flush_pending(h, ptype)) return -1; }
+    else if (band_go(rc, h, st, ptype, bd, cp, h->bands > 1, 1)) return -1;
     t1 = now_us();
     for (n = 0; n < h->nesc; n++) if (host_block(h, &h->esc[n])) return -1;
     for (n = 0; n < h->nfix; ) {                          /* residual excess fix-ups: one kernel call per batch (read-modify-write of 8x8 blocks done under the device lock) */

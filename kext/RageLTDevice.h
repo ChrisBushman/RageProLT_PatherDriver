@@ -84,6 +84,7 @@ class RageLTDevice : public ATIRagePro
     IOMemoryMap         *fDmaCmdMap, *fDmaRingMap;
     volatile uint8_t      *fDmaCmdKva, *fDmaCmdKva2, *fDmaRingKva, *fDmaRingKva0;
     uint32_t               fDmaCmdBus, fDmaCmdBus2, fDmaRingBus, fDmaNDesc, fDmaSaveBus, fDmaEnd, fDmaCur;   /* fDmaEnd = table end the walk of the stream in flight must reach; fDmaCur = buffer the next stream is built in */
+    bool                 fScatterUp, fXferOverGui; uint32_t fXferLastFb, fXferLastSt, fXferTabBytes;
     uint32_t            *fPend; uint32_t fPendN;                  /* held kernel-built stream (pairs) */
     bool                 fXferNoIdle;
     bool                 fMcDma;                                 /* RAGE_GL_CONFIG key 11: DVD MC and blit batches go through the ring (asynchronous) */
@@ -177,6 +178,11 @@ public:
     void         dmaFree(void);
     IOReturn     pendPush(const uint32_t *pr, uint32_t np, bool hold);
     IOReturn     pendKick(void);
+    IOReturn     guiWait(bool restore);
+    IOReturn     scatterBegin(uint8_t **stage, uint32_t *maxBytes, uint32_t *maxRows);
+    IOReturn     scatterKick(uint32_t owner, const uint32_t *fb, const uint32_t *ln, uint32_t nr);      /* releases the stage lock */
+    void         scatterAbort(void) { xferAbort(); }
+    bool         scatterOK(void) const { return fScatterUp && fXferOk && fEngineLive; }
     IOReturn     dmaWait(void);                      /* caller holds fLock */
     IOReturn     dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs);
     IOReturn     setTextures(uint32_t owner, const uint32_t *rec, uint32_t n, uint32_t tfmt, uint32_t tfmt2);   /* n {index,offset} records + the two texel formats under one lock (SUBMIT_EX) */

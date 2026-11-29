@@ -97,12 +97,16 @@ void RageLTDevice::xferInit(void)
         if (fXferStage && fXferStage->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fXferStage->release(); fXferStage = 0; }
         if (fXferStage) { ps = fXferStage->getPhysicalSegment(0, &seg); if (seg < sz || !ps || ps >= 0x80000000u || ((uint32_t)ps & 0xfffu)) { fXferStage->complete(kIODirectionOutIn); fXferStage->release(); fXferStage = 0; } else fXferStageBytes = sz; }
     }
-    fXferTab = IOBufferMemoryDescriptor::withOptions(o, PAGE_SIZE, PAGE_SIZE);
-    if (fXferTab && fXferTab->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fXferTab->release(); fXferTab = 0; }
+    for (fXferTabBytes = 4u * PAGE_SIZE; fXferTabBytes >= PAGE_SIZE && !fXferTab; fXferTabBytes >>= 1) {        /* 1024 descriptors for the row-scatter upload; one page (256) is enough for the plain transfer */
+        fXferTab = IOBufferMemoryDescriptor::withOptions(o, fXferTabBytes, PAGE_SIZE);
+        if (fXferTab && fXferTab->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fXferTab->release(); fXferTab = 0; }
+        if (fXferTab) { addr64_t pt0 = fXferTab->getPhysicalSegment(0, &seg); if (seg < fXferTabBytes || !pt0 || pt0 >= 0x80000000u) { fXferTab->complete(kIODirectionOutIn); fXferTab->release(); fXferTab = 0; } }
+        if (fXferTab) break;
+    }
     if (!fXferStage || !fXferTab) { LOG("upload staging not allocated: CPU uploads only\n"); return; }
     ps = fXferStage->getPhysicalSegment(0, &seg); pt = fXferTab->getPhysicalSegment(0, &seg);
     fXferStageKva = (volatile uint8_t *)fXferStage->getBytesNoCopy(); fXferTabKva = (volatile uint8_t *)fXferTab->getBytesNoCopy();
-    if (!pt || pt >= 0x80000000u || seg < PAGE_SIZE || ((uint32_t)pt & 0xfu) || !fXferStageKva || !fXferTabKva) { LOG("upload table not usable\n"); return; }
+    if (!pt || pt >= 0x80000000u || seg < fXferTabBytes || ((uint32_t)pt & 0xfu) || !fXferStageKva || !fXferTabKva) { LOG("upload table not usable\n"); return; }
     fXferStageBus = (uint32_t)ps; fXferTabBus = (uint32_t)pt;
     fXferOk = true; fXferUse = !RAGE_VRAM_WC;      /* with the write-combine upload mapping the CPU path is faster end to end (3.7 ms vs 7.6 ms for 256 KB, Nov 27): DMA upload stays available via RAGE_GL_CONFIG key 2 */
     logEvent(RAGE_EV_MARK, 0, 0xd0070000u, fXferStageBus, fXferTabBus, fXferStageBytes, 0);
@@ -143,12 +147,59 @@ IOReturn RageLTDevice::xferKick(uint32_t owner, uint32_t off, uint32_t len, uint
         OSWriteLittleInt32((void *)d, 12, 0);
     }
     dmaFlush(fXferStageKva, len); dmaFlush(fXferTabKva, 16u * nd);
-    fXferDst = off; fXferLen = len; fXferEnd = fXferTabBus + 16u * nd;
+    fXferDst = off; fXferLen = len; fXferEnd = fXferTabBus + 16u * nd; fXferLastFb = off + len - 4u; fXferLastSt = len - 4u; fXferOverGui = false;
     fXferSaveBus = eng_rd(fRegs, MACH64_BUS_CNTL);
     eng_wr(fRegs, MACH64_BUS_CNTL, (fXferSaveBus & ~MACH64_BUS_MASTER_DIS) | MACH64_BUS_EXT_REG_EN);
     fXferPending = true; fDmaPending = true;
     eng_wr(fRegs, MACH64_BM_SYSTEM_TABLE, fXferTabBus);                 /* SYSTEM_TRIGGER 0: memory -> frame buffer, starts now */
     logEvent(RAGE_EV_MARK, owner, 0xd0071000u, off, len, nd, flags);
+    IOLockUnlock(fLock);
+    IOLockUnlock(fStageLock);
+    return kIOReturnSuccess;
+}
+
+/* Row-scatter upload (DVD residual rectangles): the caller has filled the stage with the rows back to back; one descriptor per row carries its own frame-buffer offset.  No engine fence: the
+ * caller guarantees the destination rows are not touched by the GUI stream that may be running (its own band's rows only); the stream's completion is awaited before any aperture read. */
+IOReturn RageLTDevice::scatterBegin(uint8_t **stage, uint32_t *maxBytes, uint32_t *maxRows)
+{
+    IOReturn rc = kIOReturnSuccess;
+    if (!scatterOK()) return kIOReturnUnsupported;
+    if (!chipOK() || fAperEndianBad) return kIOReturnNotReady;
+    IOLockLock(fStageLock);
+    IOLockLock(fLock);
+    if (fXferPending) rc = xferWait();                                  /* the stage is rewritten only after the previous transfer has finished */
+    IOLockUnlock(fLock);
+    if (rc) { IOLockUnlock(fStageLock); return rc; }
+    *stage = (uint8_t *)fXferStageKva; *maxBytes = fXferStageBytes; *maxRows = fXferTabBytes / 16u;
+    return kIOReturnSuccess;
+}
+
+IOReturn RageLTDevice::scatterKick(uint32_t owner, const uint32_t *fb, const uint32_t *ln, uint32_t nr)
+{
+    uint32_t i, total = 0; IOReturn rc = kIOReturnSuccess;
+    if (!nr || nr > fXferTabBytes / 16u) { IOLockUnlock(fStageLock); return kIOReturnBadArgument; }
+    for (i = 0; i < nr; i++) { if ((fb[i] | ln[i]) & 3u || !ln[i] || ln[i] > XFER_DESC) { IOLockUnlock(fStageLock); return kIOReturnBadArgument; } total += ln[i]; }
+    if (total > fXferStageBytes) { IOLockUnlock(fStageLock); return kIOReturnBadArgument; }
+    IOLockLock(fLock);
+    if (!chipOK() || fAperEndianBad || !fEngineLive || fXferPending) { IOLockUnlock(fLock); IOLockUnlock(fStageLock); return kIOReturnNotReady; }
+    for (i = 0; i < nr && rc == kIOReturnSuccess; i++) if (!rage_vram_owns(&fVram, fb[i], ln[i], owner)) rc = kIOReturnBadArgument;
+    if (rc) { IOLockUnlock(fLock); IOLockUnlock(fStageLock); return rc; }
+    { uint32_t at = 0;
+      for (i = 0; i < nr; i++) {
+        volatile uint8_t *d = fXferTabKva + 16u * i;
+        OSWriteLittleInt32((void *)d, 0, fb[i]);
+        OSWriteLittleInt32((void *)d, 4, fXferStageBus + at);
+        OSWriteLittleInt32((void *)d, 8, ln[i] | ((i == nr - 1u) ? MACH64_DMA_EOL : 0u));
+        OSWriteLittleInt32((void *)d, 12, 0);
+        at += ln[i];
+      } }
+    dmaFlush(fXferStageKva, total); dmaFlush(fXferTabKva, 16u * nr);
+    fXferDst = fb[0]; fXferLen = total; fXferEnd = fXferTabBus + 16u * nr; fXferLastFb = fb[nr - 1u] + ln[nr - 1u] - 4u; fXferLastSt = total - 4u; fXferOverGui = fGuiPending;
+    fXferSaveBus = eng_rd(fRegs, MACH64_BUS_CNTL);
+    eng_wr(fRegs, MACH64_BUS_CNTL, (fXferSaveBus & ~MACH64_BUS_MASTER_DIS) | MACH64_BUS_EXT_REG_EN);
+    fXferPending = true; fDmaPending = true;
+    eng_wr(fRegs, MACH64_BM_SYSTEM_TABLE, fXferTabBus);                 /* memory -> frame buffer, starts now */
+    logEvent(RAGE_EV_MARK, owner, 0xd0074000u, fb[0], total, nr, fGuiPending ? 1u : 0u);
     IOLockUnlock(fLock);
     IOLockUnlock(fStageLock);
     return kIOReturnSuccess;
@@ -160,8 +211,10 @@ IOReturn RageLTDevice::xferWait(void)
     volatile uint8_t *vram = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t spins, last, want; bool done = false;
     if (!fXferPending) return kIOReturnSuccess;
     if (!chipLive()) return kIOReturnNotReady;
-    last = fXferDst + fXferLen - 4u;
-    want = OSReadLittleInt32((void *)fXferStageKva, fXferLen - 4u);
+    if (fGuiPending) { IOReturn gr = guiWait(false); if (gr) return gr; }       /* never read the aperture under a running engine */
+    if (!fXferPending) return kIOReturnSuccess;
+    last = fXferLastFb;
+    want = OSReadLittleInt32((void *)fXferStageKva, fXferLastSt);
     for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
         if (eng_rd(fRegs, MACH64_BM_COMMAND) == 0x80000000u && (eng_rd(fRegs, MACH64_BM_SYSTEM_TABLE) & ~0xfu) == fXferEnd) { done = true; break; }
     }
@@ -172,11 +225,12 @@ IOReturn RageLTDevice::xferWait(void)
         logEvent(RAGE_EV_ERROR, 0, 0xd0072000u, eng_rd(fRegs, MACH64_BM_SYSTEM_TABLE), eng_rd(fRegs, MACH64_BM_COMMAND), fXferDst, fXferLen);
         logEvent(RAGE_EV_ERROR, 0, 0xd0073000u, eng_rd(fRegs, MACH64_BUS_CNTL), OSReadLittleInt32((void *)vram, last), want, fPCI->configRead32(kIOPCIConfigCommand));
         eng_reset(fRegs, 1);
-        eng_wr(fRegs, MACH64_BUS_CNTL, fXferSaveBus);
+        eng_wr(fRegs, MACH64_BUS_CNTL, fXferOverGui ? fDmaSaveBus : fXferSaveBus); fXferOverGui = false;
         fFenceCompleted = fFenceSubmitted;
         return kIOReturnTimeout;
     }
-    eng_wr(fRegs, MACH64_BUS_CNTL, fXferSaveBus);                       /* bus mastering exactly as found */
+    eng_wr(fRegs, MACH64_BUS_CNTL, fXferOverGui ? fDmaSaveBus : fXferSaveBus);      /* bus mastering exactly as found (before the GUI stream this transfer overlapped, if any) */
+    fXferOverGui = false;
     return kIOReturnSuccess;
 }
 
@@ -204,20 +258,15 @@ IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
     return hold ? kIOReturnSuccess : pendKick();
 }
 
-IOReturn RageLTDevice::dmaWait(void)
+/* Wait for the GUI stream in flight.  restore: put BUS_CNTL back (not while a transfer still needs bus mastering). */
+IOReturn RageLTDevice::guiWait(bool restore)
 {
-    uint32_t spins, idle = 0, end;
-    if (fPendN) { IOReturn pr_ = pendKick(); if (pr_) return pr_; }      /* a held MC / blit stream goes out before anything waits for the engine */
-    if (!fDmaPending) return kIOReturnSuccess;
-    if (!chipLive()) return kIOReturnNotReady;
-    if (fXferPending) { IOReturn xr = xferWait(); if (xr) { fDmaPending = fGuiPending; return xr; } }   /* a texture/pixel upload in flight is always finished first */
-    if (!fGuiPending) { fDmaPending = false; return kIOReturnSuccess; }
-    end = fDmaEnd;                                                     /* table end of the stream in flight (set at its kick) */
+    uint32_t spins, idle = 0, end = fDmaEnd;                           /* table end of the stream in flight (set at its kick) */
     for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
         uint32_t tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;
         if (tbl == end && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) { if (++idle >= 8) break; } else idle = 0;
     }
-    fDmaPending = false; fGuiPending = false;
+    fGuiPending = false; fDmaPending = fXferPending;
     if (idle < 8) {
         pf_err++;
         logEvent(RAGE_EV_ERROR, 0, 0xd0020000u, eng_rd(fRegs, MACH64_BM_GUI_TABLE), eng_rd(fRegs, MACH64_GUI_STAT), eng_rd(fRegs, MACH64_FIFO_STAT), fDmaNDesc);
@@ -225,11 +274,23 @@ IOReturn RageLTDevice::dmaWait(void)
         logEvent(RAGE_EV_ERROR, 0, 0xd0022000u, OSReadLittleInt32((void *)fDmaRingKva, 0), OSReadLittleInt32((void *)fDmaRingKva, 4), OSReadLittleInt32((void *)fDmaRingKva, 8), OSReadLittleInt32((void *)fDmaCmdKva, 0));
         eng_reset(fRegs, 1);
         eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);
+        fXferPending = false; fXferOverGui = false; fDmaPending = false;      /* the reset killed a transfer in flight too */
         fFenceCompleted = fFenceSubmitted;
         return kIOReturnTimeout;
     }
-    eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);                       /* bus mastering off again between batches */
+    if (restore) eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);          /* bus mastering off again between batches */
     fFenceCompleted = fFenceSubmitted;
+    return kIOReturnSuccess;
+}
+
+IOReturn RageLTDevice::dmaWait(void)
+{
+    if (fPendN) { IOReturn pr_ = pendKick(); if (pr_) return pr_; }      /* a held MC / blit stream goes out before anything waits for the engine */
+    if (!fDmaPending) return kIOReturnSuccess;
+    if (!chipLive()) return kIOReturnNotReady;
+    if (fGuiPending) { IOReturn gr = guiWait(!fXferPending); if (gr) return gr; }       /* the GUI stream first: the transfer's read-back below must never touch the aperture under a running engine */
+    if (fXferPending) { IOReturn xr = xferWait(); if (xr) { fDmaPending = fGuiPending; return xr; } }   /* a texture/pixel upload in flight is always finished first */
+    fDmaPending = false;
     return kIOReturnSuccess;
 }
 
@@ -331,6 +392,9 @@ uint32_t RageLTDevice::dmaMinimalTest(uint32_t variant)
 bool RageLTDevice::dmaInit(void) { fDmaOk = false; fDmaUse = false; fDmaPending = false; fGuiPending = false; fXferOk = false; fXferUse = false; fXferPending = false; return false; }
 void RageLTDevice::dmaFree(void) {}
 IOReturn RageLTDevice::pendKick(void) { return kIOReturnSuccess; }
+IOReturn RageLTDevice::guiWait(bool) { return kIOReturnSuccess; }
+IOReturn RageLTDevice::scatterBegin(uint8_t **, uint32_t *, uint32_t *) { return kIOReturnUnsupported; }
+IOReturn RageLTDevice::scatterKick(uint32_t, const uint32_t *, const uint32_t *, uint32_t) { IOLockUnlock(fStageLock); return kIOReturnUnsupported; }
 IOReturn RageLTDevice::pendPush(const uint32_t *, uint32_t, bool) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::dmaWait(void) { return kIOReturnSuccess; }
 IOReturn RageLTDevice::xferReserve(uint8_t **, uint32_t *) { return kIOReturnUnsupported; }
@@ -359,6 +423,7 @@ void RageLTDevice::dmaConfig(uint32_t key, uint32_t value)
 {
     IOLockLock(fLock);
     if (key == 1) { (void)dmaWait(); fDmaUse = fDmaOk && value; }
+    if (key == 13) { (void)dmaWait(); fScatterUp = fXferOk && value != 0; }  /* DVD residual upload by row-scatter transfer, concurrent with the engine */
     if (key == 12) { (void)dmaWait(); fXferNoIdle = value != 0; }           /* experiment E4: system transfer without waiting for a running GUI stream */
     if (key == 11) { (void)dmaWait(); fMcDma = value != 0; }                /* DVD MC / blit streams through the GUI-master ring (default off) */
     if (key == 2) { (void)dmaWait(); fXferUse = fXferOk && value; }       /* texture/pixel upload by system transfer on/off */
