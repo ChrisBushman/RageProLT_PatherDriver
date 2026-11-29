@@ -57,7 +57,9 @@ enum {
     RAGE_GL_MC_FIX = 31,       /* RAGE_FEAT_DVD: in 2 {user address of RageMcFix[], count 1..RAGE_MC_MAX_FIX}: for every entry add ex[] (clipped to 0..255) to the 8x8 block of VRAM bytes at off (lines step bytes apart); owner VRAM only */
     RAGE_GL_COPY_PLANE = 32,   /* RAGE_FEAT_DVD: in 4 {source offset, destination offset, pitch (bytes, both), width bytes | rows << 16}: engine copy of an 8 bit plane between two blocks of the owner's VRAM (snapshot for the overlay) */
     RAGE_GL_SP_BLEND = 33,     /* RAGE_FEAT_DVD: in 4 {user address of RageSpSpan[], count 1..RAGE_SP_MAX_SPANS, plane base offset, plane byte size}: blend a constant into runs of bytes of an 8 bit plane of the owner's VRAM: out = (old * (16 - alpha) + val * alpha) >> 4 (sub-picture composite) */
-    RAGE_GL_SEL_COUNT = 34
+    RAGE_GL_VRAM_WRITE_RECTS = 34, /* RAGE_FEAT_DVD: in 2 {user address of RageRectUp[], count 1..RAGE_RECT_MAX}: for every entry copy rows of width bytes (rows lines, srcPitch/dstPitch apart) from user memory to VRAM; owner VRAM only */
+    RAGE_GL_BLIT_RECTS = 35,   /* RAGE_FEAT_DVD: in 2 {user address of RageBlit[], count 1..RAGE_BLIT_MAX}: 8 bit engine copies between two owner planes (one idle wait at the end); no overlap between source and destination allowed */
+    RAGE_GL_SEL_COUNT = 36
 };
 #define RAGE_XFER_SWAP16 1u      /* VRAM_WRITE/READ flag: swap bytes inside every 16-bit unit */
 #define RAGE_XFER_SWAP32 2u      /* ... inside every 32-bit unit */
@@ -65,6 +67,7 @@ enum {
 /* one block of RAGE_GL_MC_BATCH (32 bytes) */
 #define RAGE_MC_MAX_CMDS 4096
 #define RAGE_MC_TWOWAY   1u              /* flags: second reference srcOff2/mv2 averaged with the first */
+#define RAGE_MC_WRITE    2u              /* flags: the destination holds no residual (nothing to add): write the prediction (SCALE_3D_CNTL 0x8240, Win98's intra setting) instead of adding to the destination */
 typedef struct {
     uint32_t srcOff;        /* VRAM byte offset of line 0 of the reference plane in the coordinate system used (a field: first line of that parity) */
     uint32_t srcOff2;       /* second reference (RAGE_MC_TWOWAY), same stride/rows */
@@ -82,6 +85,10 @@ typedef struct {
 #define RAGE_SP_MAX_SPANS 2048
 typedef struct { uint32_t off; uint16_t len; uint8_t alpha, val; } RageSpSpan;      /* 8 bytes: off relative to the plane base, len bytes, alpha 1..16 */
 #define RAGE_MC_MAX_FIX 512
+#define RAGE_RECT_MAX 1024
+#define RAGE_BLIT_MAX 2048
+typedef struct { uint32_t srcOff, dstOff; uint16_t pitch, sx, sy, dx, dy, w, h, pad; } RageBlit;   /* planes at srcOff/dstOff (multiples of 8) with the same pitch (multiple of 8); copy w x h from (sx,sy) to (dx,dy) */
+typedef struct { uint32_t dstOff, srcAddr, dims, pitch; } RageRectUp;   /* dims = width bytes (multiple of 4) | rows << 16; pitch = line distance in both source and destination */
 typedef struct { uint32_t off, step; int16_t ex[64]; } RageMcFix;     /* 136 bytes; ex row-major 8x8 */
 
 /* RAGE_GL_INFO flags (4th output) */

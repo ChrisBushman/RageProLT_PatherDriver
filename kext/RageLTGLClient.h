@@ -52,6 +52,8 @@ public:
     IOReturn selApertureBench(uint32_t off, uint32_t len, uint32_t mode, uint32_t *wns, uint32_t *rns);   /* RAGE_DEBUG_ENGTEST only */
     IOReturn selCopyPlane(uint32_t src, uint32_t dst, uint32_t pitch, uint32_t dims);                  /* RAGE_FEAT_DVD */
     IOReturn selSpBlend(uint32_t addr, uint32_t n, uint32_t base, uint32_t size);                       /* RAGE_FEAT_DVD */
+    IOReturn selBlitRects(uint32_t addr, uint32_t n);
+    IOReturn selVramWriteRects(uint32_t addr, uint32_t n);
     IOReturn selMcFix(uint32_t addr, uint32_t n);                                                      /* RAGE_FEAT_DVD */
     IOReturn selMcBatch(uint32_t addr, uint32_t n);                                                    /* RAGE_FEAT_DVD */
     IOReturn selMcExp(uint32_t src, uint32_t dst, uint32_t ph, uint32_t xy, uint32_t mv, uint32_t *out);   /* RAGE_DEBUG_ENGTEST only */

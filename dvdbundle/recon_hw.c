@@ -49,6 +49,11 @@ typedef struct {
     int dispphys;                        /* physical set on display (-1: none or a private snapshot) */
     unsigned long gone_us[NPHYS];        /* when the overlay stopped showing the set (0 = never shown, ~0 = on display now) */
     unsigned char isB[RC_NBUF], blended[RC_NBUF];   /* picture in the logical buffer is B-only (never a reference) / already has the sub-picture blended in */
+    struct PT { unsigned long n_bl, n_bl0, n_blruns, passes, us[4], cmds, cmd2, mbs, mb_res, mb_skip, mb_intra, bands, bands_dirty, units[3], units_res[3]; } pt[4];   /* DVDSTUB_TRACE: per picture type (1 I, 2 P, 3 B): passes, us host/upload/engine/fixups, commands, two-way commands, MBs, MBs with residual / skipped / intra, MB-row bands, bands with residual, per-plane units and units with residual */
+    struct URect { int plane, x0, w, l0, rows, step; } *rect; int nrect, caprect, norect;   /* residual-bearing MB rectangles of the pass (DVDSTUB_FULLUPLOAD uploads whole planes instead) */
+    RageBlit *bl; int nbl, capbl, noblit; int lastbl[3];   /* integer-pel copies of unchanged areas go to the 2D blit engine (DVDSTUB_NOBLIT disables); lastbl = index of the latest blit of each plane for run merging */
+    unsigned long n_blit_units;
+    int nowrite;                         /* DVDSTUB_NOWRITEMODE: always add (the pre-Nov-28 behaviour) */
     unsigned long n_acq_wait, us_acq_wait;
     unsigned long ms_cmds, ms_runs, ms_vruns;     /* DVDSTUB_MERGESTAT: commands, and commands left after merging x-adjacent / x- and y-adjacent identical-vector blocks */
     rc_u8 *stage[3];
@@ -102,6 +107,7 @@ int rch_init(Recon *rc)
     }
     for (i = 0; i < RC_NBUF; i++) h->map[i] = i;
     h->dispphys = -1;
+    h->nowrite = getenv("DVDSTUB_NOWRITEMODE") != 0; h->noblit = h->nowrite || getenv("DVDSTUB_NOBLIT") != 0; h->norect = h->nowrite || getenv("DVDSTUB_FULLUPLOAD") != 0;
     h->stage[0] = (rc_u8 *)malloc((size_t)rc->pitchY * (rc->hY + 3)); h->stage[1] = (rc_u8 *)malloc((size_t)rc->pitchC * (rc->hC + 3)); h->stage[2] = (rc_u8 *)malloc((size_t)rc->pitchC * (rc->hC + 3));
     h->cap = 8192; h->cmds = (RageMcCmd *)malloc(h->cap * sizeof(RageMcCmd));
     if (!h->stage[0] || !h->stage[1] || !h->stage[2] || !h->cmds) goto fail;
@@ -253,6 +259,15 @@ void rch_free(Recon *rc)
     Ov *o = (Ov *)rc->ov; Hw *h = (Hw *)rc->hw; int p;
     rch_mark("rch_free start (overlay %d)\n", o ? o->on : -1);
     if (o && o->n_show && getenv("DVDSTUB_TRACE")) { int pi; hwforce = 1; for (pi = 0; pi < o->npath; pi += 100) { char ln[104]; int k = o->npath - pi > 100 ? 100 : o->npath - pi; memcpy(ln, o->path + pi, k); ln[k] = 0; hwlog("SHOWPATH %d %s\n", pi, ln); } for (pi = 0; pi < o->nhs; pi++) hwlog("SNAPHASH %d %c src=%08lx shown=%08lx\n", pi, (char)o->hs[pi][0], o->hs[pi][1], o->hs[pi][2]); hwlog("ShowMPBuffer work: %lu shows (%lu direct, %lu snapshot, %lu decode waits for a free set (%lu us total)), total %lu ms (copy %lu, sub-picture %lu, flip/on %lu ms)\n", o->n_show, o->n_direct, o->n_snap, h ? h->n_acq_wait : 0UL, h ? h->us_acq_wait : 0UL, o->us / 1000, o->ph[0] / 1000, o->ph[1] / 1000, o->ph[2] / 1000); for (pi = 0; pi < o->nsb; pi++) hwlog("SPBLEND %d plane %d spans %d kr 0x%02x\n", pi, o->sbp[pi], o->sbn[pi], o->sbk[pi]); hwforce = 0; }
+    if (h && getenv("DVDSTUB_TRACE")) {
+        int ty; hwforce = 1;
+        for (ty = 1; ty <= 3; ty++) { struct PT *q = &h->pt[ty]; if (!q->passes) continue;
+            hwlog("PTYPE %d: blittable cmds/pass %lu (mv 0: %lu, runs %lu); ", ty, q->n_bl / q->passes, q->n_bl0 / q->passes, q->n_blruns / q->passes); hwlog("PTYPE %d: %lu passes; ms per pass: host %lu.%02lu upload %lu.%02lu engine %lu.%02lu fixups %lu.%02lu; cmds/pass %lu (two-way %lu%%); MBs/pass %lu: coded %lu%% skipped %lu%% intra %lu%%; bands with residual %lu%%; units with residual Y %lu%% Cb %lu%% Cr %lu%%\n", ty, q->passes,
+                q->us[0] / q->passes / 1000, q->us[0] / q->passes / 10 % 100, q->us[1] / q->passes / 1000, q->us[1] / q->passes / 10 % 100, q->us[2] / q->passes / 1000, q->us[2] / q->passes / 10 % 100, q->us[3] / q->passes / 1000, q->us[3] / q->passes / 10 % 100,
+                q->cmds / q->passes, q->cmds ? 100 * q->cmd2 / q->cmds : 0UL, q->mbs / q->passes, q->mbs ? 100 * q->mb_res / q->mbs : 0UL, q->mbs ? 100 * q->mb_skip / q->mbs : 0UL, q->mbs ? 100 * q->mb_intra / q->mbs : 0UL,
+                q->bands ? 100 * q->bands_dirty / q->bands : 0UL, q->units[0] ? 100 * q->units_res[0] / q->units[0] : 0UL, q->units[1] ? 100 * q->units_res[1] / q->units[1] : 0UL, q->units[2] ? 100 * q->units_res[2] / q->units[2] : 0UL); }
+        hwforce = 0;
+    }
     if (h && h->ms_cmds) { hwforce = 1; hwlog("MERGESTAT: %lu commands, %lu after x-merging, %lu after y-merging runs of equal shape\n", h->ms_cmds, h->ms_runs, h->ms_vruns); hwforce = 0; }
     if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
@@ -332,6 +347,12 @@ static int flush(Hw *h)
         h->n_batches++; h->n_cmds += n; done += n;
         if (kr) { rc = -1; break; }
     }
+    for (done = 0; rc == 0 && done < h->nbl; ) {                       /* the unchanged areas: engine copies, merged into runs along the MB row */
+        int n = h->nbl - done > RAGE_BLIT_MAX ? RAGE_BLIT_MAX : h->nbl - done;
+        if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_BLIT_RECTS, 2, 0, (uint32_t)(uintptr_t)(h->bl + done), (uint32_t)n)) { hwlog("  BLIT_RECTS FAILED n=%d\n", n); rc = -1; }
+        done += n;
+    }
+    h->nbl = 0;
     h->ncmd = 0; h->us[2] += now_us() - t0;
     return rc;
 }
@@ -381,10 +402,10 @@ static int host_block(Hw *h, const RageMcCmd *c)
     }
     for (y = 0; y < bh; y++) {
         uint32_t o = c->dstOff + (uint32_t)(c->y + y) * c->stride + (uint32_t)c->x; rc_u8 t[16];
-        if (ragegl_vread(h->c, o, t, (uint32_t)bw, 0)) return -1;
+        if (!(c->flags & RAGE_MC_WRITE) && ragegl_vread(h->c, o, t, (uint32_t)bw, 0)) return -1;
         for (x = 0; x < bw; x++) {
             int p = nref == 2 ? (pred[0][y * 16 + x] + pred[1][y * 16 + x] + 1) >> 1 : pred[0][y * 16 + x];
-            res[x] = (signed char)t[x]; t[x] = (rc_u8)clip8(p + res[x]);
+            res[x] = (c->flags & RAGE_MC_WRITE) ? 0 : (signed char)t[x]; t[x] = (rc_u8)clip8(p + res[x]);
         }
         if (ragegl_vwrite(h->c, o, t, (uint32_t)bw, 0)) return -1;
     }
@@ -393,7 +414,7 @@ static int host_block(Hw *h, const RageMcCmd *c)
 
 /* One prediction unit: luma block (16 wide, bh = 16 or 8 lines) at x, ylum of the system, and its chroma blocks.
  * dpar < 0: frame system; dpar >= 0: field system of that parity (references then carry their own parity). */
-static void emit_unit(Recon *rc, Hw *h, int bd, int nref, const Ref *r, int dpar, int x, int ylum, int bh)
+static void emit_unit(Recon *rc, Hw *h, int bd, int nref, const Ref *r, int dpar, int x, int ylum, int bh, int wmask)
 {
     int pl, k;
     for (pl = 0; pl < 3; pl++) {
@@ -417,12 +438,24 @@ static void emit_unit(Recon *rc, Hw *h, int bd, int nref, const Ref *r, int dpar
             else { c->srcOff2 = so; c->mv2x = (int16_t)mx; c->mv2y = (int16_t)my; c->flags |= RAGE_MC_TWOWAY; }
         }
         if (nref == 1) c->srcOff2 = c->srcOff;
+        if ((wmask >> pl) & 1) c->flags |= RAGE_MC_WRITE;
         k = cmd_ok(c);
         if (k == 1 && esc_all) k = 2;                 /* DVDSTUB_ESCALL: test hook, route every block through the host path */
         if (!k) { h->n_badvec++; continue; }
         if (k == 2) {
             if (h->nesc == h->capesc) { h->capesc = h->capesc ? h->capesc * 2 : 64; h->esc = (RageMcCmd *)realloc(h->esc, h->capesc * sizeof *h->esc); if (!h->esc) { h->capesc = h->nesc = 0; continue; } }
             h->esc[h->nesc++] = *c; h->n_esc++; continue;
+        }
+        if (!h->noblit && k == 1 && (c->flags & RAGE_MC_WRITE) && !(c->flags & RAGE_MC_TWOWAY) && !(c->mvx & 1) && !(c->mvy & 1) && !((c->srcOff | c->dstOff | c->stride) & 7u)) {
+            static const int bwT[4] = { 16, 16, 8, 8 }, bhT[4] = { 16, 8, 8, 4 };
+            int bwc = bwT[c->size], bhc = bhT[c->size], sx = c->x + (c->mvx >> 1), sy = c->y + (c->mvy >> 1);
+            if (sx >= 0 && sy >= 0 && sx + bwc <= c->width && sy + bhc <= c->rows && c->srcOff != c->dstOff) {
+                RageBlit *lb = h->lastbl[pl] >= 0 ? &h->bl[h->lastbl[pl]] : 0;
+                if (lb && lb->srcOff == c->srcOff && lb->dstOff == c->dstOff && lb->pitch == c->stride && lb->h == bhc && lb->dy == c->y && lb->sy == sy && lb->dx + lb->w == c->x && lb->sx + lb->w == sx && lb->w + bwc <= 2048) { lb->w += (uint16_t)bwc; h->n_blit_units++; continue; }
+                if (h->nbl == h->capbl) { h->capbl = h->capbl ? h->capbl * 2 : 1024; h->bl = (RageBlit *)realloc(h->bl, h->capbl * sizeof *h->bl); if (!h->bl) { h->capbl = h->nbl = 0; continue; } }
+                lb = &h->bl[h->nbl]; memset(lb, 0, sizeof *lb); lb->srcOff = c->srcOff; lb->dstOff = c->dstOff; lb->pitch = c->stride; lb->sx = (uint16_t)sx; lb->sy = (uint16_t)sy; lb->dx = (uint16_t)c->x; lb->dy = (uint16_t)c->y; lb->w = (uint16_t)bwc; lb->h = (uint16_t)bhc;
+                h->lastbl[pl] = h->nbl++; h->n_blit_units++; continue;
+            }
         }
         h->ncmd++;
     }
@@ -456,51 +489,68 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
 {
     int nmb = rc->mbw * rc->mbh, n, x = 0, y = 0, cp = st == 2 ? 1 : 0, b;
     const rc_u8 *mb = *mbp, *co = *cop;
-    rc_s16 blk[64]; unsigned long t0 = now_us(), t1;
+    rc_s16 blk[64]; unsigned long t0 = now_us(), t1, t2; struct PT *pt = &h->pt[ptype & 3]; int bandres = 0, bandrow = -1;
     if (st != 3) nmb >>= 1;
     memset(h->stage[0], 0, (size_t)rc->pitchY * rc->hY); memset(h->stage[1], 0, (size_t)rc->pitchC * rc->hC); memset(h->stage[2], 0, (size_t)rc->pitchC * rc->hC);
     if (esc_all < 0) esc_all = getenv("DVDSTUB_ESCALL") != 0;
-    h->ncmd = 0; h->nfix = 0; h->nesc = 0;
+    h->ncmd = 0; h->nfix = 0; h->nesc = 0; h->nrect = 0; h->nbl = 0; h->lastbl[0] = h->lastbl[1] = h->lastbl[2] = -1;
 #define FWD_BUF(par) ((ptype == 2 && second && (par) != cp) ? bd : bf)
     for (n = 0; n < nmb; n++, mb += 0x1c) {
         int type = mb[0x14], flags = mb[0x15], fieldDct = (st == 3) && (flags != 0), r;
-        Ref rf[2];
+        Ref rf[2]; int wmask;
         rc->stat_mb++;
+        { int bb2, anyres = 0, lres = 0, cres = 0; for (bb2 = 0; bb2 < 6; bb2++) if (mb[0x16 + bb2]) { anyres = 1; if (bb2 < 4) lres = 1; else cres = 1; }
+          pt->mbs++; if (type == 0) pt->mb_intra++; else if (anyres) pt->mb_res++; else pt->mb_skip++;
+          pt->units[0]++; pt->units[1]++; pt->units[2]++; if (type == 0 || lres) pt->units_res[0]++; { int c1 = type == 0, c2 = type == 0; for (bb2 = 4; bb2 < 6; bb2++) if (mb[0x16 + bb2]) { if (bb2 == 4) c1 = 1; else c2 = 1; } pt->units_res[1] += c1; pt->units_res[2] += c2; }
+          { int row = y >> 4; if (row != bandrow) { if (bandrow >= 0) { pt->bands++; pt->bands_dirty += bandres; } bandrow = row; bandres = 0; } if (anyres || type == 0) bandres = 1; (void)cres; } }
         if (type < 8) rc->stat_type[type]++;
         if (st == 3 && flags) rc->stat_fielddct++;
+        /* planes of this MB with no coded block have a zero residual: their prediction is written, not added (DVDSTUB_NOWRITEMODE disables) */
+        wmask = (!mb[0x16] && !mb[0x17] && !mb[0x18] && !mb[0x19] ? 1 : 0) | (!mb[0x1a] ? 2 : 0) | (!mb[0x1b] ? 4 : 0);
+        if (type == 0 || h->nowrite) wmask = 0;
+        if (st == 3 || 1) { int q;                                 /* record the planes of this MB that carry a residual / intra pixels, merging with the MB to the left */
+            for (q = 0; q < 3; q++) if (!((wmask >> q) & 1)) {
+                int mw2 = q ? 8 : 16, mx = q ? x >> 1 : x, my = q ? y >> 1 : y, l0 = st == 3 ? my : 2 * my + cp, step = st == 3 ? 1 : 2, nrows = q ? 8 : 16;
+                struct URect *lr = h->nrect ? &h->rect[h->nrect - 1] : 0; int qq;
+                for (qq = h->nrect - 1; qq >= 0 && qq >= h->nrect - 3; qq--) if (h->rect[qq].plane == q) { lr = &h->rect[qq]; break; }
+                if (qq >= 0 && qq >= h->nrect - 3 && lr->l0 == l0 && lr->x0 + lr->w == mx) { lr->w += mw2; continue; }
+                if (h->nrect == h->caprect) { h->caprect = h->caprect ? h->caprect * 2 : 1024; h->rect = (struct URect *)realloc(h->rect, h->caprect * sizeof *h->rect); if (!h->rect) { h->caprect = h->nrect = 0; return -1; } }
+                lr = &h->rect[h->nrect++]; lr->plane = q; lr->x0 = mx; lr->w = mw2; lr->l0 = l0; lr->rows = nrows; lr->step = step;
+            }
+        }
         /* ---- prediction commands ---- */
         if (st == 3) {
             if (type == 1 || type == 2) {
                 int s = type - 1;
                 rf[0].buf = s ? bb : bf; rf[0].par = -1; rf[0].mvx = be16s(mb + 4 * s); rf[0].mvy = be16s(mb + 4 * s + 2);
-                emit_unit(rc, h, bd, 1, rf, -1, x, y, 16);
+                emit_unit(rc, h, bd, 1, rf, -1, x, y, 16, wmask);
             } else if (type == 3) {
                 rf[0].buf = bf; rf[0].par = -1; rf[0].mvx = be16s(mb); rf[0].mvy = be16s(mb + 2);
                 rf[1].buf = bb; rf[1].par = -1; rf[1].mvx = be16s(mb + 4); rf[1].mvy = be16s(mb + 6);
-                emit_unit(rc, h, bd, 2, rf, -1, x, y, 16);
+                emit_unit(rc, h, bd, 2, rf, -1, x, y, 16, wmask);
             } else if (type == 5 || type == 6 || type == 7) {
                 for (r = 0; r < 2; r++) {
                     int k = 0;
                     if (type != 6) { rf[k].buf = bf; rf[k].par = mb[0x10 + 2 * r]; rf[k].mvx = be16s(mb + 8 * r); rf[k].mvy = be16s(mb + 8 * r + 2); k++; }
                     if (type >= 6) { rf[k].buf = bb; rf[k].par = mb[0x10 + 2 * r + 1]; rf[k].mvx = be16s(mb + 8 * r + 4); rf[k].mvy = be16s(mb + 8 * r + 6); k++; }
-                    emit_unit(rc, h, bd, k, rf, r, x, y >> 1, 8);
+                    emit_unit(rc, h, bd, k, rf, r, x, y >> 1, 8, wmask);
                 }
             } else if (type != 0) { rc->stat_unknown_type++; h->n_unsup++; }
         } else {
             if (type == 1 || type == 2) {
                 int s = type - 1, par = mb[0x10 + s];
                 rf[0].buf = s ? bb : FWD_BUF(par); rf[0].par = par; rf[0].mvx = be16s(mb + 4 * s); rf[0].mvy = be16s(mb + 4 * s + 2);
-                emit_unit(rc, h, bd, 1, rf, cp, x, y, 16);
+                emit_unit(rc, h, bd, 1, rf, cp, x, y, 16, wmask);
             } else if (type == 3) {
                 rf[0].buf = FWD_BUF(mb[0x10]); rf[0].par = mb[0x10]; rf[0].mvx = be16s(mb); rf[0].mvy = be16s(mb + 2);
                 rf[1].buf = bb; rf[1].par = mb[0x11]; rf[1].mvx = be16s(mb + 4); rf[1].mvy = be16s(mb + 6);
-                emit_unit(rc, h, bd, 2, rf, cp, x, y, 16);
+                emit_unit(rc, h, bd, 2, rf, cp, x, y, 16, wmask);
             } else if (type == 5 || type == 6 || type == 7) {
                 for (r = 0; r < 2; r++) {
                     int k = 0;
                     if (type != 6) { rf[k].buf = FWD_BUF(mb[0x10 + 2 * r]); rf[k].par = mb[0x10 + 2 * r]; rf[k].mvx = be16s(mb + 8 * r); rf[k].mvy = be16s(mb + 8 * r + 2); k++; }
                     if (type >= 6) { rf[k].buf = bb; rf[k].par = mb[0x10 + 2 * r + 1]; rf[k].mvx = be16s(mb + 8 * r + 4); rf[k].mvy = be16s(mb + 8 * r + 6); k++; }
-                    emit_unit(rc, h, bd, k, rf, cp, x, y + 8 * r, 8);
+                    emit_unit(rc, h, bd, k, rf, cp, x, y + 8 * r, 8, wmask);
                 }
             } else if (type != 0) { rc->stat_unknown_type++; h->n_unsup++; }
         }
@@ -542,10 +592,30 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
         }
         x += 16; if (x >= rc->w) { x = 0; y += 16; }
     }
+    if (bandrow >= 0) { pt->bands++; pt->bands_dirty += bandres; }
+    { int ci, lastk = -1; for (ci = 0; ci < h->ncmd; ci++) { const RageMcCmd *q = &h->cmds[ci];
+        if ((q->flags & RAGE_MC_WRITE) && !(q->flags & RAGE_MC_TWOWAY) && !(q->mvx & 1) && !(q->mvy & 1) && q->srcOff != q->dstOff) {
+            int bwq = q->size < 2 ? 16 : 8, bhq = (q->size & 1) ? (q->size < 2 ? 8 : 4) : (q->size < 2 ? 16 : 8);
+            int sx = q->x + (q->mvx >> 1), sy = q->y + (q->mvy >> 1);
+            if (sx >= 0 && sy >= 0 && sx + bwq <= q->width && sy + bhq <= q->rows) { pt->n_bl++; if (!q->mvx && !q->mvy) pt->n_bl0++; if (lastk >= 0 && h->cmds[lastk].srcOff == q->srcOff && h->cmds[lastk].mvx == q->mvx && h->cmds[lastk].mvy == q->mvy && h->cmds[lastk].size == q->size && h->cmds[lastk].y == q->y && h->cmds[lastk].x + bwq == q->x) {} else pt->n_blruns++; lastk = ci; }
+        } } }
+    pt->passes++; pt->cmds += h->ncmd; { int ci; for (ci = 0; ci < h->ncmd; ci++) if (h->cmds[ci].flags & RAGE_MC_TWOWAY) pt->cmd2++; }
     *mbp = mb; *cop = co;
-    t1 = now_us(); h->us[0] += t1 - t0;
+    t1 = now_us(); h->us[0] += t1 - t0; pt->us[0] += t1 - t0;
     rch_mark("pass st=%d type=%d host done, upload start\n", st, ptype);
     /* ---- upload the residual / intra planes, then let the engine add the predictions ---- */
+    if (!h->norect) {
+        int ri, done = 0; static RageRectUp ul[RAGE_RECT_MAX];
+        while (done < h->nrect) {                              /* only the MBs that carry a residual (the rest are written by the engine, never read); one kernel call per 1024 rectangles */
+            int m = h->nrect - done > RAGE_RECT_MAX ? RAGE_RECT_MAX : h->nrect - done;
+            for (ri = 0; ri < m; ri++) {
+                const struct URect *rr = &h->rect[done + ri]; int pitch = rr->plane ? rc->pitchC : rc->pitchY; uint32_t o = (uint32_t)rr->l0 * pitch + rr->x0;
+                ul[ri].dstOff = POFF(h, bd)[rr->plane] + o; ul[ri].srcAddr = (uint32_t)(uintptr_t)(h->stage[rr->plane] + o); ul[ri].dims = (uint32_t)rr->w | ((uint32_t)rr->rows << 16); ul[ri].pitch = (uint32_t)(rr->step * pitch);
+            }
+            if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_VRAM_WRITE_RECTS, 2, 0, (uint32_t)(uintptr_t)ul, (uint32_t)m)) hwlog("  RECT UPLOAD FAILED\n");
+            h->n_upload++; done += m;
+        }
+    } else
     for (b = 0; b < 3; b++) {
         int pitch = b ? rc->pitchC : rc->pitchY, rows = b ? rc->hC : rc->hY;
         if (st == 3) { kern_return_t ur = ragegl_vwrite(h->c, POFF(h, bd)[b], h->stage[b], (uint32_t)(pitch * rows), 0); if (ur) hwlog("  UPLOAD plane %d len %d FAILED 0x%x\n", b, pitch * rows, (unsigned)ur); }
@@ -560,11 +630,11 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     }
     { rc_u8 t[8]; for (b = 0; b < 3; b++) ragegl_vread(h->c, POFF(h, bd)[b], t, 8, 0); }      /* a read from the aperture pushes the posted upload writes out before the engine starts */
     rch_mark("upload done\n");
-    h->us[1] += now_us() - t1;
+    t2 = now_us(); h->us[1] += t2 - t1; pt->us[1] += t2 - t1;
     if (getenv("DVDSTUB_HWDBG") && st == 3) { RageMcCmd keep[16]; int nk = h->ncmd < 16 ? h->ncmd : 16; memcpy(keep, h->cmds, nk * sizeof(RageMcCmd)); if (flush(h)) return -1; selfcheck(rc, h, bd, keep, nk); }
     else if (flush(h)) return -1;
     rch_mark("flush done, fixups start (esc %d fix %d)\n", h->nesc, h->nfix);
-    t1 = now_us();
+    t1 = now_us(); pt->us[2] += t1 - t2;
     for (n = 0; n < h->nesc; n++) if (host_block(h, &h->esc[n])) return -1;
     for (n = 0; n < h->nfix; ) {                          /* residual excess fix-ups: one kernel call per batch (read-modify-write of 8x8 blocks done under the device lock) */
         int m = h->nfix - n > 256 ? 256 : h->nfix - n, i; RageMcFix *fx = h->fxbuf;
@@ -577,7 +647,7 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
         if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_FIX, 2, 0, (uint32_t)(uintptr_t)fx, (uint32_t)m)) return -1;
         h->n_fix += m; n += m;
     }
-    h->us[3] += now_us() - t1;
+    h->us[3] += now_us() - t1; pt->us[3] += now_us() - t1;
     rch_mark("pass done\n");
     return 0;
 }

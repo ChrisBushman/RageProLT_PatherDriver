@@ -140,6 +140,7 @@ public:
     IOReturn     ovlDisableLocked(void);                                                                          /* KEY_CNTL hidden, then SCALE_CNTL 0 (fLock held) */
     bool         ovlActive(void) const { return fOvlOwner != 0; }
     uint32_t     fOvlOwner, fOvlPitch, fOvlH, fOvlBpp, fOvlOff, fOvlU, fOvlV, fOvlYuv;                                                            /* owner of the enabled overlay (0 = none) and its source geometry */
+    IOReturn     blitRects(uint32_t owner, const RageBlit *b, uint32_t n);   /* RAGE_GL_BLIT_RECTS */
     IOReturn     copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uint32_t pitch, uint32_t width, uint32_t rows);   /* RAGE_GL_COPY_PLANE */
     IOReturn     spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n, uint32_t base, uint32_t size);   /* RAGE_GL_SP_BLEND */
     IOReturn     mcFix(uint32_t owner, const RageMcFix *fx, uint32_t n);                               /* RAGE_GL_MC_FIX */

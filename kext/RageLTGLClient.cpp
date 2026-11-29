@@ -66,6 +66,8 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_COPY_PLANE,  selCopyPlane,  kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_SP_BLEND,    selSpBlend,    kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_MC_FIX,      selMcFix,      kIOUCScalarIScalarO, 2, 0);
+    M(RAGE_GL_BLIT_RECTS, selBlitRects, kIOUCScalarIScalarO, 2, 0);
+    M(RAGE_GL_VRAM_WRITE_RECTS, selVramWriteRects, kIOUCScalarIScalarO, 2, 0);
 #endif
 #undef M
     fDev->logEvent(RAGE_EV_CLIENT_OPEN, fOwner, RAGE_CLIENT_GL, 0, 0, 0, 0);
@@ -350,6 +352,47 @@ IOReturn RageLTGLClient::selSpBlend(uint32_t addr, uint32_t n, uint32_t base, ui
     rc = userIn(addr, (uint8_t *)buf, bytes);
     if (rc == kIOReturnSuccess) rc = fDev->spBlend(fOwner, buf, n, base, size);
     IOFree(buf, bytes);
+    return rc;
+}
+
+IOReturn RageLTGLClient::selBlitRects(uint32_t addr, uint32_t n)
+{
+    RageBlit *lst; uint32_t bytes; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    if (!n || n > RAGE_BLIT_MAX) return kIOReturnBadArgument;
+    bytes = n * (uint32_t)sizeof(RageBlit);
+    lst = (RageBlit *)IOMalloc(bytes);
+    if (!lst) return kIOReturnNoMemory;
+    rc = userIn(addr, (uint8_t *)lst, bytes);
+    if (rc == kIOReturnSuccess) rc = fDev->blitRects(fOwner, lst, n);
+    IOFree(lst, bytes);
+    return rc;
+}
+
+IOReturn RageLTGLClient::selVramWriteRects(uint32_t addr, uint32_t n)
+{
+    RageRectUp *lst; uint32_t bytes, i; IOReturn rc; uint8_t *buf; const uint32_t BUFBYTES = 32768u;
+    if (!fDev) return kIOReturnNotAttached;
+    if (fDev->modeGen() & 1u) return kIOReturnNotReady;
+    if (!n || n > RAGE_RECT_MAX) return kIOReturnBadArgument;
+    bytes = n * (uint32_t)sizeof(RageRectUp);
+    lst = (RageRectUp *)IOMalloc(bytes);
+    if (!lst) return kIOReturnNoMemory;
+    buf = (uint8_t *)IOMalloc(BUFBYTES);
+    if (!buf) { IOFree(lst, bytes); return kIOReturnNoMemory; }
+    rc = userIn(addr, (uint8_t *)lst, bytes);
+    for (i = 0; i < n && rc == kIOReturnSuccess; i++) {
+        uint32_t w = lst[i].dims & 0xffffu, nrows = lst[i].dims >> 16, per, r = 0;
+        if (!w || (w & 3u) || w > 4096u || !nrows || nrows > 1024u || (lst[i].dstOff & 3u) || (lst[i].pitch & 3u) || lst[i].pitch < w || lst[i].pitch > 0x100000u) { rc = kIOReturnBadArgument; break; }
+        per = BUFBYTES / w;
+        while (r < nrows && rc == kIOReturnSuccess) {
+            uint32_t j, batch = nrows - r > per ? per : nrows - r;
+            for (j = 0; j < batch && rc == kIOReturnSuccess; j++) rc = userIn(lst[i].srcAddr + (r + j) * lst[i].pitch, buf + j * w, w);
+            if (rc == kIOReturnSuccess) rc = fDev->vramCopyRows(fOwner, lst[i].dstOff + r * lst[i].pitch, buf, w, batch, lst[i].pitch, 0);
+            r += batch;
+        }
+    }
+    IOFree(buf, BUFBYTES); IOFree(lst, bytes);
     return rc;
 }
 

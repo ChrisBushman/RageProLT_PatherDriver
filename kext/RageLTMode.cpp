@@ -574,6 +574,43 @@ IOReturn RageLTDevice::copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uin
     return rc;
 }
 
+/* RAGE_GL_BLIT_RECTS: many 8 bit engine copies in one go (static parts of a predicted picture).  State is set up once; only offsets that change and the coordinates are written per copy. */
+IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n)
+{
+    IOReturn rc = kIOReturnSuccess; uint32_t i, curS = 0xffffffffu, curD = 0xffffffffu, curP = 0;
+    if (!owner || !n || n > RAGE_BLIT_MAX) return kIOReturnBadArgument;
+    for (i = 0; i < n; i++) {
+        const RageBlit *q = &b[i];
+        if (((q->srcOff | q->dstOff | q->pitch) & 7u) || !q->pitch || q->pitch > 8184u || !q->w || !q->h || q->w > 2048u || q->h > 2048u || (uint32_t)q->sx + q->w > q->pitch || (uint32_t)q->dx + q->w > q->pitch) return kIOReturnBadArgument;
+    }
+    IOLockLock(fLock);
+    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    for (i = 0; i < n && rc == kIOReturnSuccess; i++) {
+        const RageBlit *q = &b[i];
+        if (!rage_vram_owns(&fVram, q->srcOff, (uint64_t)q->pitch * ((uint32_t)q->sy + q->h), owner) || !rage_vram_owns(&fVram, q->dstOff, (uint64_t)q->pitch * ((uint32_t)q->dy + q->h), owner)) rc = kIOReturnNotPermitted;
+    }
+    if (rc == kIOReturnSuccess && idleWait()) rc = kIOReturnTimeout;
+    if (rc == kIOReturnSuccess) {
+        eng_wq(fRegs, 0x0304, 0); eng_wq(fRegs, MACH64_Z_CNTL, 0); eng_wq(fRegs, MACH64_SCALE_3D_CNTL, 0);
+        eng_wq(fRegs, RAGE_R_DST_CNTL, (1u << 0) | (1u << 1)); eng_wq(fRegs, MACH64_DP_PIX_WIDTH, 0x60020262u);
+        eng_wq(fRegs, MACH64_DP_WRITE_MASK, 0xffffffffu); eng_wq(fRegs, MACH64_DP_MIX, MACH64_DP_MIX_DS); eng_wq(fRegs, MACH64_DP_SRC, MACH64_DP_SRC_BLIT);
+        eng_wq(fRegs, MACH64_SC_LEFT_RIGHT, 0x1fff0000u); eng_wq(fRegs, MACH64_SC_TOP_BOTTOM, 0x1fff0000u); eng_wq(fRegs, MACH64_CLR_CMP_CNTL, 0);
+        for (i = 0; i < n; i++) {
+            const RageBlit *q = &b[i];
+            if (q->pitch != curP || q->srcOff != curS) { eng_wq(fRegs, MACH64_SRC_OFF_PITCH, ((q->pitch / 8u) << 22) | (q->srcOff >> 3)); curS = q->srcOff; }
+            if (q->pitch != curP || q->dstOff != curD) { eng_wq(fRegs, MACH64_DST_OFF_PITCH, ((q->pitch / 8u) << 22) | (q->dstOff >> 3)); curD = q->dstOff; }
+            curP = q->pitch;
+            eng_wq(fRegs, MACH64_SRC_WIDTH1, q->w);
+            eng_wq(fRegs, MACH64_SRC_Y_X, ((uint32_t)q->sx << 16) | q->sy);
+            eng_wq(fRegs, MACH64_DST_Y_X, ((uint32_t)q->dx << 16) | q->dy);
+            eng_wq(fRegs, MACH64_DST_WIDTH_HEIGHT, ((uint32_t)q->h << 16) | q->w);
+        }
+        if (eng_wait_idle(fRegs)) rc = kIOReturnTimeout;
+    }
+    IOLockUnlock(fLock);
+    return rc;
+}
+
 /* RAGE_GL_SP_BLEND: sub-picture composite into a plane of the owner's VRAM, spans only (reads cost: the aperture is slow, so only covered bytes are touched). */
 IOReturn RageLTDevice::spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n, uint32_t base, uint32_t size)
 {
@@ -663,7 +700,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
     for (i = 0; i < n; i++) {                                           /* validate everything first: no register is touched for a bad batch */
         const RageMcCmd *c = &cmds[i];
         uint32_t szc = c->size, bw, bh, stride = c->stride, width = c->width, rows = c->rows, k, nref = (c->flags & RAGE_MC_TWOWAY) ? 2u : 1u;
-        if (szc > 3 || (c->flags & ~RAGE_MC_TWOWAY)) return kIOReturnBadArgument;
+        if (szc > 3 || (c->flags & ~(RAGE_MC_TWOWAY | RAGE_MC_WRITE))) return kIOReturnBadArgument;
         bw = bwT[szc]; bh = bhT[szc];
         if ((stride & 7u) || stride < 8 || stride > 4096 || width < bw || width > stride || rows < bh || rows > 2048 || (c->dstOff & 7u)) return kIOReturnBadArgument;
         if (c->x < 0 || c->y < 0 || (uint32_t)c->x + bw > width || (uint32_t)c->y + bh > rows) return kIOReturnBadArgument;
@@ -690,9 +727,11 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
     eng_wq(fRegs, 0x5f0, 0x10000u); eng_wq(fRegs, 0x5f4, 0x10000u); eng_wq(fRegs, 0x79c, 0x10000u); eng_wq(fRegs, 0x7d0, 0x10000u);
     eng_wq(fRegs, 0x6d8, 0x505u); eng_wq(fRegs, 0x6d4, 0x70003u);
     eng_wq(fRegs, 0x6a8, 0x1fffu << 16); eng_wq(fRegs, 0x6b4, 0x1fffu << 16);                       /* scissor wide open: every block was validated above */
+    uint32_t curMode = 0x98a40u;                                         /* SCALE_3D_CNTL as set above: blend ONE/ONE (add to the residual in the destination) */
     for (i = 0; i < n; i++) {
         const RageMcCmd *c = &cmds[i];
         uint32_t sx = (uint32_t)(c->mvx + 2 * (int32_t)c->x), sy = (uint32_t)(c->mvy + 2 * (int32_t)c->y);
+        { uint32_t want = (c->flags & RAGE_MC_WRITE) ? 0x8240u : 0x98a40u; if (want != curMode) { eng_wq(fRegs, 0x5fc, want); curMode = want; } }   /* write mode for blocks without residual */
         eng_wq(fRegs, 0x780, ((uint32_t)c->stride << 16) | c->stride);                                 /* SCALE_PITCH_BOTH */
         eng_wq(fRegs, 0x500, ((uint32_t)c->stride << 19) | (c->dstOff >> 3));                          /* DST_OFF_PITCH */
         if (c->flags & RAGE_MC_TWOWAY) {
