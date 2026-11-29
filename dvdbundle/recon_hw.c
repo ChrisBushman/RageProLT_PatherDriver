@@ -157,6 +157,13 @@ static unsigned long fnv_planes(Recon *rc, Hw *h, uint32_t off[3], unsigned char
     return hsh & 0xffffffffUL;
 }
 
+int rch_show_again(Recon *rc, int idx)      /* re-present a shown picture after a sub-picture / button change; non-zero = not done */
+{
+    Hw *h = (Hw *)rc->hw;
+    if (idx < 0 || idx >= RC_NBUF) return -1;
+    if (h && h->blended[idx]) return -2;        /* an older sub-picture is already in the buffer */
+    return rch_show(rc, idx);
+}
 int rch_show(Recon *rc, int idx)
 {
     rch_mark("show idx %d\n", idx);
@@ -188,6 +195,8 @@ int rch_show(Recon *rc, int idx)
     /* Steady state shows the decode buffer itself (no copy).  A private snapshot is used only (a) when a sub-picture must be blended in (a reference frame is never modified) and
      * (b) by rch_decode's rescue when a decode is about to overwrite the buffer on display.  The CPU path (no h) always uploads its host picture to a private set. */
     int usesp = (rc->sp && !(h && o->nosnap)) ? sp_build((Sp *)rc->sp, rc->w, rc->h, rc->pitchY, rc->pitchC) : 0;
+    if (rc->sp && getenv("DVDSTUB_SPSTATE")) { Sp *q = (Sp *)rc->sp; static unsigned long lastsig; unsigned long sig = (unsigned long)(q->enabled | q->display << 1 | q->btn_on << 2 | usesp << 3) ^ (q->btn_rect[0] * 31UL + q->btn_rect[1] * 7UL + q->btn_rect[2] * 131UL + q->btn_param) ^ ((unsigned long)q->lst[0].n << 12) ^ (unsigned long)q->cur << 28;
+        if (sig != lastsig) { lastsig = sig; hwforce = 1; hwlog("SPSTATE show#%lu usesp %d enabled %d display %d btn_on %d btn %u,%u,%u,%u param %08x area %u,%u,%u,%u colors %08x contr %04x cur %d spans Y %d\n", o->n_show, usesp, q->enabled, q->display, q->btn_on, q->btn_rect[0], q->btn_rect[1], q->btn_rect[2], q->btn_rect[3], q->btn_param, q->top, q->left, q->bottom, q->right, q->colors, q->contr, q->cur, q->lst[0].n); hwforce = 0; } }
     /* B pictures are never references: a sub-picture can be blended into their buffer in place (no snapshot copy); I / P pictures need a snapshot */
     int inplace = usesp && h && !o->nosnap && h->nphys > RC_NBUF && h->isB[idx] && !getenv("DVDSTUB_FORCESNAP") && !getenv("DVDSTUB_NOINPLACE");
     int direct = h && (o->nosnap || inplace || (!usesp && h->nphys > RC_NBUF && !getenv("DVDSTUB_FORCESNAP")));      /* FORCESNAP: A/B test, always copy (the pre-Nov-28 behaviour) */
