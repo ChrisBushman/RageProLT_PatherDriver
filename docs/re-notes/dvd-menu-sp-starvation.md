@@ -15,5 +15,19 @@ Apple's DVD framework calls `ptrace(PT_DENY_ATTACH)` (process exits with code 45
 | 6264.357 | FIRST SPImage constructor (slot allocation, ClearSP) = 114 s after menu entry |
 | 6264.48 | SPU_Pause, StartPlaying (loop-jump flush) - after the first parse, not before |
 
+(CORRECTED below - the 'non-yielding bundle call' explanation was an inference and is not what the later probes show.)
+
 The SP data reaches the decoder on time; the SPU decoder fiber (lowest priority, cooperative scheduler, one OS thread) does not run until the video pump stops at the loop jump.  Around the menu the bundle log shows the video fiber inside Decode (~26 ms) plus ShowMPBuffer (~3 ms) of a ~36 ms frame period, i.e. >85% of the time inside non-yielding bundle calls, leaving only ~3 ms windows that the demux/audio fibers take.  The earlier disc16 measurement (docs/re-notes/dvd-framework-sp.md section 9: all SP calls at end of title with the overlay on, on time with NOSHOW) is the same mechanism.  In software mode decode runs in VSP worker threads and the fiber waits, so the SPU fiber gets CPU.
 Ruled out: Open handshake ([dev+0x7c] set synchronously), flags/exports (identical to Apple's R128), deferred start (Resume fires at entry), stream selection, data delivery.
+
+## Update (later Nov 29): measured scheduler state, HW-assist vs stock
+Fibers (priority): IdleFiber 0, SPUStreamDecoder 1, SPUDisplay 1, MPEGVideoStreamDecoder 2, AC3StreamDecoder 2, DVDStreamDecoder (demux, dynamic 1-3), supervisors/GenericPictureDisplay 3-4.  Cooperative scheduler: runs the highest non-empty queue; the SPU fiber needs queues 2/3 empty.
+The demux fiber (loop at 0x8a723eb0, mode 2) sets its own priority after reading two values (probe bps 0x8a723f44 = FUN_8a738c5c free space of the video stream buffer in bits, 0x8a723f5c = queued duration ms):
+prio 3 if free > 0x300000 or dur <= 599; prio 2 if free <= 0x300000 and dur >= 600; prio 1 if free <= 0x200000 and dur >= 1000.
+| | free (bits) | dur (ms) | demux prio |
+|---|---|---|---|
+| HW-assist (our bundle), unperturbed | 3.28M..5.21M | 1365..2422 | 3 (228/228) |
+| Stock Apple bundle | 0.41M..2.43M | 2680..3076 | 1 (268), 2 (33) |
+Stock: SPImage ctor fires at the first SP ring write (8278.270 vs ring write 8278.205), i.e. highlight at first load.  HW-assist: first SPImage ctor 114 s later.  Both runs are mode 2.
+Logs: dvd-menu-sp-probe-stock.log, dvd-menu-sp-probe-hw-light.log; scripts tools/dvd/{dpbp.gdb,gdbrun_remote.sh,stock_gdbrun_remote.sh}.
+OPEN: what makes the stream-buffer free space / queued duration differ (what populates the pointer read by FUN_8a738c5c).
