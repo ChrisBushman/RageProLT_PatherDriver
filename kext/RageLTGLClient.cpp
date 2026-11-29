@@ -358,14 +358,15 @@ IOReturn RageLTGLClient::selSpBlend(uint32_t addr, uint32_t n, uint32_t base, ui
 
 IOReturn RageLTGLClient::selBlitRects(uint32_t addr, uint32_t n)
 {
-    RageBlit *lst; uint32_t bytes; IOReturn rc;
+    RageBlit *lst; uint32_t bytes; IOReturn rc; bool hold = (n & 0x80000000u) != 0;       /* bit 31: more blits follow, keep the stream held (not kicked) */
+    n &= 0x7fffffffu;
     if (!fDev) return kIOReturnNotAttached;
     if (!n || n > RAGE_BLIT_MAX) return kIOReturnBadArgument;
     bytes = n * (uint32_t)sizeof(RageBlit);
     lst = (RageBlit *)IOMalloc(bytes);
     if (!lst) return kIOReturnNoMemory;
     rc = userIn(addr, (uint8_t *)lst, bytes);
-    if (rc == kIOReturnSuccess) rc = fDev->blitRects(fOwner, lst, n);
+    if (rc == kIOReturnSuccess) rc = fDev->blitRects(fOwner, lst, n, hold);
     IOFree(lst, bytes);
     return rc;
 }

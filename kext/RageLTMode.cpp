@@ -575,7 +575,7 @@ IOReturn RageLTDevice::copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uin
 }
 
 /* RAGE_GL_BLIT_RECTS: many 8 bit engine copies in one go (static parts of a predicted picture).  State is set up once; only offsets that change and the coordinates are written per copy. */
-IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n)
+IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n, bool hold)
 {
     IOReturn rc = kIOReturnSuccess; uint32_t i, curS = 0xffffffffu, curD = 0xffffffffu, curP = 0;
     if (!owner || !n || n > RAGE_BLIT_MAX) return kIOReturnBadArgument;
@@ -608,7 +608,7 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n)
                 PR(MACH64_DST_WIDTH_HEIGHT, ((uint32_t)q->h << 16) | q->w);
             }
 #undef PR
-            rc = pendPush(pr, np, false);                                /* appends to a held MC stream (one ring stream per band), then kicks */
+            rc = pendPush(pr, np, hold || done + m < n);                 /* appends to the held MC stream; the call that is not held kicks it */
             done += m;
         }
         if (pr) IOFree(pr, MAXP * 8u);
@@ -741,7 +741,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
     }
     IOLockLock(fLock);
     if (!chipOK() || (fModeGen & 1u) || !fEngineLive) { IOLockUnlock(fLock); return kIOReturnNotReady; }
-    if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    if (!(fPendN && !fGuiPending && !fXferPending) && idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }      /* a stream still held (not kicked) with nothing running: the engine is idle and its registers are the ones this stream's first call saved */
     for (i = 0; i < sizeof kSave / sizeof kSave[0]; i++) sv[i] = eng_rd(fRegs, kSave[i]);
     if (mcViaDma()) {                                                    /* the same register writes as a bus-master stream: the CPU only builds it, the engine runs while the caller continues (every other engine / aperture user fences with idleWait) */
         const uint32_t CH = 1000u, SETUP = 24u, MAXP = CH * 7u + SETUP + 32u + (uint32_t)(sizeof kSave / sizeof kSave[0]);
@@ -776,7 +776,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
             }
             if (done + m >= n) for (j = 0; j < sizeof kSave / sizeof kSave[0]; j++) PR(kSave[j], sv[j]);     /* the registers as found, in the same stream */
 #undef PR
-            dr = pendPush(pr, np, hold && done + m >= n);
+            dr = pendPush(pr, np, hold || done + m < n);                  /* every chunk of the call joins the same stream; only the last call of a picture (no hold) kicks */
             done += m;
         }
         IOFree(pr, MAXP * 8u);

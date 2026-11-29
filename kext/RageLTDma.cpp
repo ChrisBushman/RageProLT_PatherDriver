@@ -14,13 +14,33 @@
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
-#define PEND_PAIRS      8000u
-#define DMA_CMD_BYTES   0x12000u         /* 8192 pairs * 8 + prologue + terminator, rounded */
+#define PEND_PAIRS_SMALL    8000u
+#define DMA_CMD_BYTES_SMALL 0x12000u     /* 8192 pairs * 8 + prologue + terminator, rounded */
+#define PEND_PAIRS_BIG      40000u       /* one whole P/B picture's MC + blit stream (about 3000-4000 blocks x 7 pairs + blits), so a picture is ONE ring stream and the CPU never waits between its parts */
+#define DMA_CMD_BYTES_BIG   0x50000u     /* 40000 pairs * 8 + prologue + terminator, rounded up to pages (each of the two buffers) */
+static uint32_t dmaCmdBytes = DMA_CMD_BYTES_SMALL, pendCap = PEND_PAIRS_SMALL, pendAlloc = 0;    /* the size actually obtained: big streams when two contiguous 320 KB blocks exist, else the old small ones */
 #define DMA_RING_BYTES  0xc000u          /* two 16 KB-aligned tables picked inside (physical alignment of the request is not honoured, measured earlier: up to 16 KB lost to alignment) */
 #define DMA_TABLE_STRIDE 0x4000u         /* table b = ring base + b * stride */
 #define DMA_CHUNK       4092u
 
 #if RAGE_FEAT_DMA
+/* two command buffers of `bytes` each, prepared, physically contiguous and below 2 GB (all or nothing: on any failure both are released and 0 is returned) */
+static bool cmdPair(IOOptionBits o, uint32_t bytes, IOBufferMemoryDescriptor **pa, IOBufferMemoryDescriptor **pb)
+{
+    IOBufferMemoryDescriptor *a = IOBufferMemoryDescriptor::withOptions(o, bytes, PAGE_SIZE), *b = IOBufferMemoryDescriptor::withOptions(o, bytes, PAGE_SIZE);
+    IOByteCount sa = 0, sb = 0; IOPhysicalAddress qa = 0, qb = 0; bool pa_ = false, pb_ = false;
+    if (a && b) {
+        pa_ = a->prepare(kIODirectionOutIn) == kIOReturnSuccess; pb_ = pa_ && b->prepare(kIODirectionOutIn) == kIOReturnSuccess;
+        if (pa_ && pb_) { qa = a->getPhysicalSegment(0, &sa); qb = b->getPhysicalSegment(0, &sb); }
+        if (pa_ && pb_ && sa >= bytes && sb >= bytes && qa && qb && qa < 0x80000000u && qb < 0x80000000u && a->getBytesNoCopy() && b->getBytesNoCopy()) { *pa = a; *pb = b; return true; }
+    }
+    if (pb_) b->complete(kIODirectionOutIn);
+    if (pa_) a->complete(kIODirectionOutIn);
+    if (a) a->release();
+    if (b) b->release();
+    return false;
+}
+
 /* write back + invalidate every cache line of [p, p+len), then order it before the register writes that start the engine */
 static void dmaFlush(volatile uint8_t *p, uint32_t len)
 {
@@ -35,14 +55,20 @@ bool RageLTDevice::dmaInit(void)
     IOByteCount seg; IOPhysicalAddress pc, pr;
     fDmaOk = false; fDmaUse = false; fDmaPending = false; fGuiPending = false;
     fXferOk = false; fXferUse = false; fXferPending = false; fXferStage = 0; fXferTab = 0; fStageLock = 0;
-    fDmaCmd = IOBufferMemoryDescriptor::withOptions(o, DMA_CMD_BYTES, PAGE_SIZE);
-    fDmaCmd2 = IOBufferMemoryDescriptor::withOptions(o, DMA_CMD_BYTES, PAGE_SIZE);        /* optional: without it submits stay strictly serial */
+    bool cmdsReady = false;
+    fDmaCmd = fDmaCmd2 = 0; dmaCmdBytes = DMA_CMD_BYTES_SMALL; pendCap = PEND_PAIRS_SMALL;
+    if (cmdPair(o, DMA_CMD_BYTES_BIG, &fDmaCmd, &fDmaCmd2)) { dmaCmdBytes = DMA_CMD_BYTES_BIG; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("big DMA streams: 2 x %u KB, %u pairs\n", (unsigned)(dmaCmdBytes >> 10), (unsigned)pendCap); }
+    else {
+        LOG("big DMA streams not available: small streams (%u pairs)\n", (unsigned)pendCap);
+        fDmaCmd = IOBufferMemoryDescriptor::withOptions(o, dmaCmdBytes, PAGE_SIZE);
+        fDmaCmd2 = IOBufferMemoryDescriptor::withOptions(o, dmaCmdBytes, PAGE_SIZE);        /* optional: without it submits stay strictly serial */
+    }
     fDmaRing = IOBufferMemoryDescriptor::withOptions(o, DMA_RING_BYTES, 0x4000);
     if (!fDmaCmd || !fDmaRing) { LOG("DMA buffers not allocated: PIO only\n"); dmaFree(); return false; }
-    if (fDmaCmd2 && fDmaCmd2->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fDmaCmd2->release(); fDmaCmd2 = 0; }
-    if (fDmaCmd->prepare(kIODirectionOutIn) != kIOReturnSuccess || fDmaRing->prepare(kIODirectionOutIn) != kIOReturnSuccess) { dmaFree(); return false; }
+    if (!cmdsReady && fDmaCmd2 && fDmaCmd2->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fDmaCmd2->release(); fDmaCmd2 = 0; }
+    if ((!cmdsReady && fDmaCmd->prepare(kIODirectionOutIn) != kIOReturnSuccess) || fDmaRing->prepare(kIODirectionOutIn) != kIOReturnSuccess) { dmaFree(); return false; }
     pc = fDmaCmd->getPhysicalSegment(0, &seg);
-    if (seg < DMA_CMD_BYTES) { LOG("command buffer not contiguous\n"); dmaFree(); return false; }
+    if (seg < dmaCmdBytes) { LOG("command buffer not contiguous\n"); dmaFree(); return false; }
     pr = fDmaRing->getPhysicalSegment(0, &seg);
     if (seg < DMA_RING_BYTES) { LOG("ring not contiguous\n"); dmaFree(); return false; }
     if (!pc || !pr || pc >= 0x80000000u || pr >= 0x80000000u) { LOG("implausible bus addresses 0x%x 0x%x\n", (unsigned)pc, (unsigned)pr); dmaFree(); return false; }
@@ -54,7 +80,7 @@ bool RageLTDevice::dmaInit(void)
     if (fDmaCmd2) {
         IOPhysicalAddress p2 = fDmaCmd2->getPhysicalSegment(0, &seg);
         fDmaCmdKva2 = (volatile uint8_t *)fDmaCmd2->getBytesNoCopy();
-        if (seg < DMA_CMD_BYTES || !p2 || p2 >= 0x80000000u || !fDmaCmdKva2) { fDmaCmd2->complete(kIODirectionOutIn); fDmaCmd2->release(); fDmaCmd2 = 0; }
+        if (seg < dmaCmdBytes || !p2 || p2 >= 0x80000000u || !fDmaCmdKva2) { fDmaCmd2->complete(kIODirectionOutIn); fDmaCmd2->release(); fDmaCmd2 = 0; }
         else fDmaCmdBus2 = (uint32_t)p2;
     }
     fDmaCmdBus = (uint32_t)pc;
@@ -70,7 +96,7 @@ bool RageLTDevice::dmaInit(void)
 
 void RageLTDevice::dmaFree(void)
 {
-    fPendN = 0; if (fPend) { IOFree(fPend, PEND_PAIRS * 8u); fPend = 0; }
+    fPendN = 0; if (fPend) { IOFree(fPend, pendAlloc); fPend = 0; pendAlloc = 0; }
     fDmaOk = false; fXferOk = false;
     if (fXferStage) { fXferStage->complete(kIODirectionOutIn); fXferStage->release(); fXferStage = 0; }
     if (fXferTab) { fXferTab->complete(kIODirectionOutIn); fXferTab->release(); fXferTab = 0; }
@@ -251,9 +277,9 @@ IOReturn RageLTDevice::pendKick(void)
 IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
 {
     IOReturn rc;
-    if (np > PEND_PAIRS) return kIOReturnBadArgument;
-    if (!fPend) { fPend = (uint32_t *)IOMalloc(PEND_PAIRS * 8u); if (!fPend) return kIOReturnNoMemory; fPendN = 0; }
-    if (fPendN + np > PEND_PAIRS) { rc = pendKick(); if (rc) return rc; }
+    if (np > pendCap) return kIOReturnBadArgument;
+    if (!fPend) { fPend = (uint32_t *)IOMalloc(pendCap * 8u); if (!fPend) return kIOReturnNoMemory; pendAlloc = pendCap * 8u; fPendN = 0; }
+    if (fPendN + np > pendCap) { rc = pendKick(); if (rc) return rc; }
     bcopy(pr, fPend + 2u * fPendN, np * 8u); fPendN += np;
     return hold ? kIOReturnSuccess : pendKick();
 }

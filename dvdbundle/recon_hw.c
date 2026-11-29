@@ -66,6 +66,9 @@ typedef struct {
     unsigned long us[5];                    /* microseconds: host (IDCT + staging + commands), upload, engine batches, fix-ups, sync */
     RageMcCmd *esc; int nesc, capesc; unsigned long n_esc;   /* blocks whose vectors leave the picture: predicted on the host with edge clamping */
     RageMcFix *fxbuf;
+    int pipe;                           /* default on with the ring (DVDSTUB_NOPIPE=1: the banded pipeline of Nov 29): a pass is host decode, then residual upload, then ONE MC+blit stream that is kicked and NOT waited for; the excess fix-ups of the stream are applied lazily (fence_engine) */
+    RageMcFix *dfix; int ndfix, capdfix;    /* fix-ups of the last kicked pass, applied after its stream finished */
+    int inflight, kickphys;             /* a stream of the last pass may still run / the physical set it writes */
     struct Fix *fix; int nfix, capfix;      /* blocks whose residual exceeded the signed byte: corrected after the engine pass (see pass()) */
 } Hw;
 
@@ -105,6 +108,7 @@ int rch_init(Recon *rc)
     h->mcdma = getenv("DVDSTUB_NOMCDMA") == 0; (void)ragegl_config(h->c, 11, h->mcdma);
     h->bandlog = getenv("DVDSTUB_BANDLOG") != 0; h->prof = getenv("DVDSTUB_TRACE") != 0; h->stagecheck = getenv("DVDSTUB_STAGECHECK") != 0; h->stage_dirty = 1;
     h->scatter = h->mcdma && h->bands > 1 && getenv("DVDSTUB_NOUPLOADDMA") == 0;      /* default on: residual rows by bus-master transfer (DVDSTUB_NOUPLOADDMA=1: CPU stores) */ (void)ragegl_config(h->c, 13, h->scatter);       /* bands after the first: residual rows by DMA while the engine runs the previous band */       /* MC / blit batches through the bus-master ring (asynchronous) */
+    h->pipe = h->mcdma && getenv("DVDSTUB_NOPIPE") == 0; h->kickphys = -1;
     sz[0] = (uint32_t)rc->pitchY * (rc->hY + 3); sz[1] = sz[2] = (uint32_t)rc->pitchC * (rc->hC + 3);
     for (i = 0; i < RC_NBUF; i++) for (p = 0; p < 3; p++)
         if (ragegl_alloc(h->c, (sz[p] + 7) & ~7u, 8, &h->off[i][p])) goto fail;     /* the kext frees everything when the client closes */
@@ -149,6 +153,30 @@ static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 }
 
 
+/* ---- lazy fence (pipe mode): the engine stream of the last pass runs after rch_decode returned.  Everything that reads a picture on the CPU or shows it first calls sync_pic();
+ * the next pass calls fence_engine() before it uploads (the stream is the only one in flight, and the excess fix-ups of the picture it wrote are applied exactly once, after it) */
+static int apply_fix(Hw *h)
+{
+    int n = 0; unsigned long t1 = now_us();
+    while (n < h->ndfix) {
+        int m = h->ndfix - n > 256 ? 256 : h->ndfix - n;
+        if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_FIX, 2, 0, (uint32_t)(uintptr_t)(h->dfix + n), (uint32_t)m)) { h->ndfix = 0; h->inflight = 0; return -1; }      /* the kernel drains the engine before it touches the aperture */
+        h->n_fix += m; n += m;
+    }
+    h->ndfix = 0; h->inflight = 0; h->us[3] += now_us() - t1;
+    return 0;
+}
+static int fence_engine(Hw *h)
+{
+    if (h->ndfix) return apply_fix(h);
+    if (h->inflight) { rc_u8 t[8]; unsigned long t1 = now_us(); ragegl_vread(h->c, h->off[0][0], t, 8, 0); h->inflight = 0; h->us[3] += now_us() - t1; }      /* any aperture read drains the engine in the kernel */
+    return 0;
+}
+static void sync_pic(Hw *h, int idx)        /* picture idx (logical buffer) is about to be read / shown: finish what the engine and the deferred fix-ups still owe it */
+{
+    if (h && h->pipe && (h->inflight || h->ndfix) && h->map[idx] == h->kickphys) fence_engine(h);
+}
+
 static unsigned long fnv_planes(Recon *rc, Hw *h, uint32_t off[3], unsigned char *buf)    /* test: FNV-1a of one caption rectangle of the luma plane (rows 56..116, cols 36..364) read back from VRAM */
 {
     unsigned long hsh = 2166136261UL; int xx, yy; size_t n = (size_t)rc->pitchY * rc->hY;
@@ -170,6 +198,7 @@ int rch_show(Recon *rc, int idx)
     Hw *h = (Hw *)rc->hw; Ov *o = (Ov *)rc->ov; const uint32_t *off; unsigned long t0 = now_us(), t1, t2; int p;
     kern_return_t kr;
     if (idx < 0 || idx >= RC_NBUF) return -1;
+    sync_pic(h, idx);                                                   /* the picture may still be rendered by the engine (and its fix-ups pending): never present it before */
     if (!o) {
         o = (Ov *)calloc(1, sizeof *o); if (!o) return -1;
         o->shown = -1;
@@ -291,7 +320,7 @@ void rch_free(Recon *rc)
     if (o) { if (o->on) { kern_return_t k = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_OFF, 0, 0); rch_mark("OVL_OFF done kr=0x%x\n", (unsigned)k); } if (o->owns_client) ragegl_close(o->c); free(o); rc->ov = 0; }
     if (!h) return;
     for (p = 0; p < 3; p++) free(h->stage[p]);
-    free(h->cmds); free(h->pcmd); free(h->pbl); free(h->fxbuf); free(h->fix); free(h->esc); rch_mark("closing GL client\n"); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
+    free(h->cmds); free(h->pcmd); free(h->pbl); free(h->fxbuf); free(h->dfix); free(h->fix); free(h->esc); rch_mark("closing GL client\n"); ragegl_close(h->c);                  /* closing the client releases its VRAM blocks */
     rch_mark("GL client closed\n"); free(h); rc->hw = 0;
 }
 void rch_stats(Recon *rc, unsigned long *s)
@@ -306,6 +335,7 @@ void rch_sync(Recon *rc, int idx)
     Hw *h = (Hw *)rc->hw; int p;
     unsigned long t0;
     if (!h || idx < 0 || idx >= RC_NBUF) return;
+    sync_pic(h, idx);
     t0 = now_us();
     for (p = 0; p < 3; p++) ragegl_vread(h->c, POFF(h, idx)[p], rc->pl[idx][p], (uint32_t)((p ? (size_t)rc->pitchC * rc->hC : (size_t)rc->pitchY * rc->hY) & ~3u), 0);
     h->us[4] += now_us() - t0;
@@ -315,6 +345,7 @@ void rch_read(Recon *rc, int idx, rc_u8 *dst[3])
 {
     Hw *h = (Hw *)rc->hw; int p;
     if (!h || idx < 0 || idx >= RC_NBUF) return;
+    sync_pic(h, idx);
     for (p = 0; p < 3; p++) ragegl_vread(h->c, POFF(h, idx)[p], dst[p], (uint32_t)((p ? (size_t)rc->pitchC * rc->hC : (size_t)rc->pitchY * rc->hY) & ~3u), 0);
 }
 
@@ -360,7 +391,7 @@ static int flush(Hw *h)
     while (done < h->ncmd) {
         int n = h->ncmd - done > RAGE_MC_MAX_CMDS ? RAGE_MC_MAX_CMDS : h->ncmd - done;
         kern_return_t kr; rch_mark("MC_BATCH start n=%d\n", n);
-        kr = IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_BATCH, 2, 0, (uint32_t)(uintptr_t)(h->cmds + done), (uint32_t)n | ((h->mcdma && h->nbl > 0 && done + n >= h->ncmd) ? 0x80000000u : 0u));      /* bit 31: the blits that follow join the same ring stream */
+        kr = IOConnectMethodScalarIScalarO(h->c, RAGE_GL_MC_BATCH, 2, 0, (uint32_t)(uintptr_t)(h->cmds + done), (uint32_t)n | ((h->mcdma && (h->nbl > 0 || done + n < h->ncmd)) ? 0x80000000u : 0u));      /* bit 31: the blits that follow join the same ring stream */
         rch_mark("MC_BATCH done kr=0x%x\n", (unsigned)kr);
         hwlog("  MC_BATCH n=%d kr=0x%x\n", n, (unsigned)kr);
         h->n_batches++; h->n_cmds += n; done += n;
@@ -368,7 +399,7 @@ static int flush(Hw *h)
     }
     for (done = 0; rc == 0 && done < h->nbl; ) {                       /* the unchanged areas: engine copies, merged into runs along the MB row */
         int n = h->nbl - done > RAGE_BLIT_MAX ? RAGE_BLIT_MAX : h->nbl - done;
-        if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_BLIT_RECTS, 2, 0, (uint32_t)(uintptr_t)(h->bl + done), (uint32_t)n)) { hwlog("  BLIT_RECTS FAILED n=%d\n", n); rc = -1; }
+        if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_BLIT_RECTS, 2, 0, (uint32_t)(uintptr_t)(h->bl + done), (uint32_t)n | ((h->mcdma && done + n < h->nbl) ? 0x80000000u : 0u))) { hwlog("  BLIT_RECTS FAILED n=%d\n", n); rc = -1; }
         done += n;
     }
     h->nbl = 0;
@@ -530,6 +561,7 @@ static int flush_pending(Hw *h, int ptype)
 static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int banded, int doflush)
 {
     struct PT *pt = &h->pt[ptype & 3]; unsigned long t1 = now_us(), t2; int b;
+    int sc = (banded && h->scatter && h->bandno > 0) || (h->pipe && h->scatter && ptype != 1);      /* residual rows by bus-master transfer (the engine is idle or running disjoint rows) */
     /* ---- upload the residual / intra planes, then let the engine add the predictions ---- */
     if (!h->norect && !banded) {                                       /* mostly-covered pictures go as whole planes (fewer, longer copies); sparse ones as the rectangles that carry a residual */
         unsigned long rb = 0, tb = (unsigned long)rc->pitchY * rc->hY + 2UL * rc->pitchC * rc->hC; int ri2;
@@ -544,7 +576,7 @@ static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int band
                 const struct URect *rr = &h->rect[done + ri]; int pitch = rr->plane ? rc->pitchC : rc->pitchY; uint32_t o = (uint32_t)rr->l0 * pitch + rr->x0;
                 ul[ri].dstOff = POFF(h, bd)[rr->plane] + o; ul[ri].srcAddr = (uint32_t)(uintptr_t)(h->stage[rr->plane] + o); ul[ri].dims = (uint32_t)rr->w | ((uint32_t)rr->rows << 16); ul[ri].pitch = (uint32_t)(rr->step * pitch);
             }
-            if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_VRAM_WRITE_RECTS, 2, 0, (uint32_t)(uintptr_t)ul, (uint32_t)m | ((banded && h->scatter && h->bandno > 0) ? 0x80000000u : 0u))) hwlog("  RECT UPLOAD FAILED\n");
+            if (IOConnectMethodScalarIScalarO(h->c, RAGE_GL_VRAM_WRITE_RECTS, 2, 0, (uint32_t)(uintptr_t)ul, (uint32_t)m | (sc ? 0x80000000u : 0u))) hwlog("  RECT UPLOAD FAILED\n");
             h->n_upload++; done += m;
         }
     } else
@@ -560,7 +592,7 @@ static int band_go(Recon *rc, Hw *h, int st, int ptype, int bd, int cp, int band
         if (chk) { ragegl_vread(h->c, POFF(h, bd)[b], chk, (uint32_t)(pitch * rows), 0); for (i = 0; i < pitch * rows; i++) if (chk[i] != h->stage[b][i]) bad++; free(chk); }
         hwlog("  VERIFY plane %d: %d of %d bytes differ after upload\n", b, bad, pitch * rows);
     }
-    if (!(banded && h->scatter && h->bandno > 0)) { rc_u8 t[8]; for (b = 0; b < 3; b++) ragegl_vread(h->c, POFF(h, bd)[b], t, 8, 0); }      /* (never read the aperture while the engine may run: the scatter upload is fenced in the kernel) */      /* a read from the aperture pushes the posted upload writes out before the engine starts */
+    if (!sc) { rc_u8 t[8]; for (b = 0; b < 3; b++) ragegl_vread(h->c, POFF(h, bd)[b], t, 8, 0); }      /* (never read the aperture while the engine may run: the scatter upload is fenced in the kernel) */      /* a read from the aperture pushes the posted upload writes out before the engine starts */
     rch_mark("upload done\n");
     if (ptype != 1 && !h->nowrite && !h->norect) {            /* the uploads have copied their data: zero what this band's store loop wrote (only the recorded rectangles) so the next pass needs no full clear */
         int ri3;
@@ -600,7 +632,7 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     for (n = 0; n < nmb; n++, mb += 0x1c) {
         int type = mb[0x14], flags = mb[0x15], fieldDct = (st == 3) && (flags != 0), r;
         Ref rf[2]; int wmask;
-        if (h->bands > 1 && n && !(n % rc->mbw) && ptype != 1 && (n / rc->mbw) % bandrows == 0) {      /* a band of MB rows is complete: upload it and start its engine work */
+        if (h->bands > 1 && !h->pipe && n && !(n % rc->mbw) && ptype != 1 && (n / rc->mbw) % bandrows == 0) {      /* a band of MB rows is complete: upload it and start its engine work */
             unsigned long tb1 = now_us(), tbb0 = PTT(); int ci;
             h->us[0] += tb1 - t0; pt->us[0] += tb1 - t0; pt->cmds += h->ncmd; for (ci = 0; ci < h->ncmd; ci++) if (h->cmds[ci].flags & RAGE_MC_TWOWAY) pt->cmd2++;
             if (h->scatter) { unsigned long tfp = now_us(); if (flush_pending(h, ptype)) return -1; tfp = now_us() - tfp; if (band_go(rc, h, st, ptype, bd, cp, 1, 0)) return -1; h->bl_fl = tfp; park(h); }      /* MC of the previous band first (its residual transfer is long done), then this band's residual by DMA; its own MC waits for the next boundary */
@@ -733,6 +765,33 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     t1 = now_us(); h->us[0] += t1 - t0; pt->us[0] += t1 - t0;
     rch_mark("pass st=%d type=%d host done, upload start\n", st, ptype);
     t1 = now_us();
+    if (h->pipe) {
+        int had = h->ncmd > 0 || h->nbl > 0; unsigned long tf;
+        if (fence_engine(h)) return -1;                                             /* the previous pass's stream is finished and its fix-ups are in: refs, host reads and the upload below see final pictures */
+        if (ptype == 1) { if (band_go(rc, h, st, ptype, bd, cp, h->bands > 1, 1)) return -1; }
+        else {
+            if (band_go(rc, h, st, ptype, bd, cp, 1, 0)) return -1;                   /* residual rows (scatter or CPU), no flush yet */
+            if (ptype != 1 && !h->nowrite && !h->norect) h->stage_dirty = 0;
+            t1 = now_us();
+            for (n = 0; n < h->nesc; n++) if (host_block(h, &h->esc[n])) return -1;   /* the blocks whose vectors leave the picture: host prediction while the engine has not started */
+            if (h->nesc) { rc_u8 tq[8]; ragegl_vread(h->c, POFF(h, bd)[0], tq, 8, 0); }   /* push the host stores out before the engine starts */
+            h->us[3] += now_us() - t1; pt->us[3] += now_us() - t1;
+            tf = now_us(); if (flush(h)) return -1; pt->us[2] += now_us() - tf;      /* ONE stream for the whole pass: kicked here, not waited for */
+            rch_mark("flush done (pipe), fixups deferred (esc %d fix %d)\n", h->nesc, h->nfix);
+            if (had) { h->inflight = 1; h->kickphys = h->map[bd]; }
+            if (h->nfix) {                                                                 /* deferred: the stream must finish before an excess is added to its blocks */
+                if (h->ndfix + h->nfix > h->capdfix) { h->capdfix = (h->ndfix + h->nfix) * 2; h->dfix = (RageMcFix *)realloc(h->dfix, (size_t)h->capdfix * sizeof *h->dfix); if (!h->dfix) { h->capdfix = h->ndfix = 0; return -1; } }
+                for (n = 0; n < h->nfix; n++) {
+                    const struct Fix *f = &h->fix[n]; RageMcFix *d = &h->dfix[h->ndfix++]; int q;
+                    d->off = POFF(h, bd)[f->plane] + f->off; d->step = f->step;
+                    for (q = 0; q < 64; q++) d->ex[q] = (int16_t)f->ex[q];
+                }
+                h->nfix = 0;
+            }
+        }
+        rch_mark("pass done (pipe)\n");
+        return 0;
+    }
     if (h->scatter && h->bands > 1 && ptype != 1) { if (flush_pending(h, ptype) || band_go(rc, h, st, ptype, bd, cp, 1, 0)) return -1; park(h); if (flush_pending(h, ptype)) return -1; }
     else if (band_go(rc, h, st, ptype, bd, cp, h->bands > 1, 1)) return -1;
     if (ptype != 1 && !h->nowrite && !h->norect) h->stage_dirty = 0;               /* every rectangle of the pass has been uploaded and cleared */
