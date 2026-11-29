@@ -85,14 +85,18 @@ static int sp_px(const Sp *s, int x, int y, unsigned *col)
 
 int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC)
 {
-    int i, x, y;
+    int i, x, y, *xm = 0;
     if (!s) return 0;
     if (!s->dirty && s->b_w == vw && s->b_h == vh && s->b_py == pitchY && s->b_pc == pitchC) return s->any;
     for (i = 0; i < 3; i++) s->lst[i].n = 0;
     s->dirty = 0; s->b_w = vw; s->b_h = vh; s->b_py = pitchY; s->b_pc = pitchC; s->any = 0;
     if (!s->enabled || !s->display || s->right <= s->left || s->bottom <= s->top) return 0;
     {   /* video -> SP coordinates: the SP grid is 720 wide; half-height formats (240 / 288 lines) double the line number */
-#define SPX(vx) ((vw) >= 704 ? (vx) : (int)(((long)(vx) * 720) / (vw)))
+/* column map computed once per build (no per-pixel divide on a CPU without a fast divider) */
+    xm = (int *)malloc(sizeof(int) * ((size_t)vw + 2));
+    if (!xm) return 0;
+    for (x = 0; x < vw + 2; x++) xm[x] = vw >= 704 ? x : (int)(((long)x * 720) / vw);
+#define SPX(vx) (xm[(vx)])
 #define SPY(vy) ((vh) <= 288 ? (vy) * 2 : (vy))
         for (y = 0; y < vh; y++) {
             int sy = SPY(y);
@@ -115,6 +119,7 @@ int sp_build(Sp *s, int vw, int vh, int pitchY, int pitchC)
             }
         }
     }
+    free(xm);
     s->any = s->lst[0].n > 0;
     return s->any;
 }

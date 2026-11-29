@@ -84,3 +84,27 @@ Implemented and verified on the MDD (details/numbers: docs/re-notes/mc-experimen
 - Test hooks: `DVDSTUB_BOTH=1` (HW vs CPU compare per decode), `DVDSTUB_ESCALL`, `DVDSTUB_HWDBG`, `DVDSTUB_TS`.
 
 Not in M2 (needs a plan agreed first): displaying frames. The kext overlay (RAGE_GL_OVL_ON) takes RGB 16/32 bpp sources only; ShowMPBuffer currently only dumps. Options: YUV->RGB via 3D engine textured quad, or extending the overlay to the scaler's planar YUV 4:2:0 input.
+
+## M5 summary (Nov 29)
+**Dual prime**: settled statically and by test (disc6, see M1 extension): the framework's MbRec cannot carry it, so nothing to implement; DVD-Video content does not use it (it needs a stream without B pictures).
+
+**G3 cost review (static, built bundle, `-O2 -mcpu=750`, gcc 3.3 on the MDD; `otool -tv` of the whole __text, 11.6 K lines, 90 distinct mnemonics):**
+* 0 floating-point instructions (no lfs/lfd/stf*/f*), 0 AltiVec (v*, dst*, mfvscr), 0 64-bit-only instructions (ld/std/mulld/divd/extsw/rld*): every instruction is valid on a 750. Only libSystem, CoreFoundation, ApplicationServices and IOKit are linked (no libm, no vecLib); no threads (only pthread_self for logging).
+* Integer multiply: mullw/mulli/mulhwu (a few cycles on the 750), no divides in the decode loops. All 34 divw/divwu are per-picture setup (band split, overlay fit) or the DVDSTUB_TRACE statistics. One per-pixel divide existed in sp_build (column map for video narrower than 704): replaced by a per-build table (same formula, same result).
+* Host work that scales with CPU speed (MDD 1.25 GHz G4 numbers, per pass): block decode (I 70% of host, P 50-60%, B 22-45%), residual store (~20%), B command emission (20-32% of B host), staging handling now ~1-2%. PIO upload (or DMA upload, default) and engine time are properties of the Rage, not of the CPU.
+* Not testable without a Lombard: absolute G3 frame rate; DMA-upload benefit vs PIO on the G3 (the user's decision: DMA stays the default, DVDSTUB_NOUPLOADDMA=1 turns it off); adaptive choice remains an option once G3 numbers exist.
+
+**Coverage summary (what was verified, how):**
+| area | evidence | status |
+|---|---|---|
+| frame pictures I/P/B, intra/fwd/bwd/bi, skip | M1 discs 8-14 vs ffmpeg, PSNR >= 70 / maxdiff <= 3 | pass |
+| field-structured frames, field DCT, field MC | discs 9, 11, 13 | pass |
+| field pictures incl. B fields | disc15 (mpeg2enc) | pass (last single-field Decode call is an end-of-title artifact) |
+| 16x8 MC | disc15/7; lower-half 16x8 in B fields undecidable from the AltiVec oracle (deinterlace on its display path) | passes vs ffmpeg, no second oracle |
+| dual prime | disc6 | not representable by the framework record (see above) |
+| hardware path (Rage MC, residual, blits, DMA ring, banding) | BOTH-mode HW vs CPU on discs 16-18 (synthetic + two real films): worst diff 3-4, none > 8 | pass |
+| real content, visual | disc18 (film) and disc16 (subtitles) watched on the MDD | pass |
+| sub-pictures | subtitle runs, SP commands on disc time | pass |
+| buttons, CHG_COLCON | unit tests only (tools/dvd/sp_unittest.c); no menu disc available | unit-tested, not exercised on a real disc |
+| soak | 14 default-pipeline runs, 0 freezes | pass |
+| G3 speed, G3 DMA behaviour | no Lombard | open |
