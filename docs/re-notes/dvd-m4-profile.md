@@ -32,3 +32,8 @@ Not done / ideas: I pictures (host 18 ms + upload 7 ms, 7% of frames); two-way a
 ## M5: buttons and CHG_COLCON (Nov 28)
 - Buttons (PrepareButton rect/param + EnableButton) were already stored and applied in sp_px (inside the rect, colours/contrast = the button word); unit test (tools/dvd/sp_unittest.c): 180-pixel-wide highlight on two lines with palette 7, off restores normal.  Not exercised on a real disc (none of the test discs has a menu).
 - CHG_COLCON: the bundle filled B but never read it, and only the first LN_CTLI group was parsed.  Now all groups (until 0x0f) are stored and sp_px applies, per line, the latest PX_CTLI entry whose start pixel (from the display-area left) is reached.  Unit-tested; the existing subtitle run is unchanged (589 shows, 100 snapshot, SP commands on time).
+
+## I pictures (Nov 28)
+I pass: host 18.4 ms (block decode 59%, store loop + staging memset the rest), upload 7.1 ms.  Changes (all bit-exact: BOTH fingerprint unchanged; IDCT paths unit-tested on 2-3 M random blocks against the old code, tools/dvd/idct_unittest.c): zero-column IDCT shortcut, DC-only blocks as a constant fill (odd coefficient sum, so mismatch control leaves F[7][7] alone), mismatch parity taken from the coefficient scatter instead of a 64-entry sum, pointer-based store loop, no staging memset for I pictures (every pixel is written).  Host 18.4 -> 14.2 ms.
+Upload stays at 7.1 ms: a plain 32-bit unrolled aperture copy (instead of byte-assembled words) gave no change (reverted), so the limit is aperture write bandwidth (~72 MB/s); only DMA could beat it and that is unproven-safe with the engine running.
+Per-frame cost now (MDD, disc16, 704x480): I ~21 ms + show, P ~13 ms, B ~13 ms (+ ~2 ms blend with subtitles).
