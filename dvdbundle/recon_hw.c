@@ -53,6 +53,8 @@ typedef struct {
     struct URect { int plane, x0, w, l0, rows, step; } *rect; int nrect, caprect, norect;   /* residual-bearing MB rectangles of the pass (DVDSTUB_FULLUPLOAD uploads whole planes instead) */
     RageBlit *bl; int nbl, capbl, noblit; int lastbl[3];   /* integer-pel copies of unchanged areas go to the 2D blit engine (DVDSTUB_NOBLIT disables); lastbl = index of the latest blit of each plane for run merging */
     unsigned long n_blit_units;
+    int fullup;
+    int gap;                                                /* DVDSTUB_GAP: MBs of gap bridged inside one upload rectangle (default 64 = whole MB-row bands) */
     int nowrite;                         /* DVDSTUB_NOWRITEMODE: always add (the pre-Nov-28 behaviour) */
     unsigned long n_acq_wait, us_acq_wait;
     unsigned long ms_cmds, ms_runs, ms_vruns;     /* DVDSTUB_MERGESTAT: commands, and commands left after merging x-adjacent / x- and y-adjacent identical-vector blocks */
@@ -108,7 +110,7 @@ int rch_init(Recon *rc)
     }
     for (i = 0; i < RC_NBUF; i++) h->map[i] = i;
     h->dispphys = -1;
-    h->nowrite = getenv("DVDSTUB_NOWRITEMODE") != 0; h->noblit = h->nowrite || getenv("DVDSTUB_NOBLIT") != 0; h->norect = h->nowrite || getenv("DVDSTUB_FULLUPLOAD") != 0;
+    h->nowrite = getenv("DVDSTUB_NOWRITEMODE") != 0; { const char *g = getenv("DVDSTUB_GAP"); h->gap = g ? atoi(g) : 64; } h->noblit = h->nowrite || getenv("DVDSTUB_NOBLIT") != 0; h->norect = h->nowrite || getenv("DVDSTUB_FULLUPLOAD") != 0;
     h->stage[0] = (rc_u8 *)malloc((size_t)rc->pitchY * (rc->hY + 3)); h->stage[1] = (rc_u8 *)malloc((size_t)rc->pitchC * (rc->hC + 3)); h->stage[2] = (rc_u8 *)malloc((size_t)rc->pitchC * (rc->hC + 3));
     h->cap = 8192; h->cmds = (RageMcCmd *)malloc(h->cap * sizeof(RageMcCmd));
     if (!h->stage[0] || !h->stage[1] || !h->stage[2] || !h->cmds) goto fail;
@@ -514,7 +516,7 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
                 int mw2 = q ? 8 : 16, mx = q ? x >> 1 : x, my = q ? y >> 1 : y, l0 = st == 3 ? my : 2 * my + cp, step = st == 3 ? 1 : 2, nrows = q ? 8 : 16;
                 struct URect *lr = h->nrect ? &h->rect[h->nrect - 1] : 0; int qq;
                 for (qq = h->nrect - 1; qq >= 0 && qq >= h->nrect - 3; qq--) if (h->rect[qq].plane == q) { lr = &h->rect[qq]; break; }
-                if (qq >= 0 && qq >= h->nrect - 3 && lr->l0 == l0 && lr->x0 + lr->w == mx) { lr->w += mw2; continue; }
+                if (qq >= 0 && qq >= h->nrect - 3 && lr->l0 == l0 && mx >= lr->x0 + lr->w && mx - (lr->x0 + lr->w) <= h->gap * mw2) { lr->w = mx + mw2 - lr->x0; continue; }      /* adjacent, or a small gap of residual-free MBs (zeros in the staging, rewritten by the engine afterwards) */
                 if (h->nrect == h->caprect) { h->caprect = h->caprect ? h->caprect * 2 : 1024; h->rect = (struct URect *)realloc(h->rect, h->caprect * sizeof *h->rect); if (!h->rect) { h->caprect = h->nrect = 0; return -1; } }
                 lr = &h->rect[h->nrect++]; lr->plane = q; lr->x0 = mx; lr->w = mw2; lr->l0 = l0; lr->rows = nrows; lr->step = step;
             }
@@ -609,7 +611,12 @@ static int pass(Recon *rc, Hw *h, int st, int ptype, int second, int bd, int bf,
     t1 = now_us(); h->us[0] += t1 - t0; pt->us[0] += t1 - t0;
     rch_mark("pass st=%d type=%d host done, upload start\n", st, ptype);
     /* ---- upload the residual / intra planes, then let the engine add the predictions ---- */
-    if (!h->norect) {
+    if (!h->norect) {                                       /* mostly-covered pictures go as whole planes (fewer, longer copies); sparse ones as the rectangles that carry a residual */
+        unsigned long rb = 0, tb = (unsigned long)rc->pitchY * rc->hY + 2UL * rc->pitchC * rc->hC; int ri2;
+        for (ri2 = 0; ri2 < h->nrect; ri2++) rb += (unsigned long)h->rect[ri2].w * h->rect[ri2].rows;
+        h->fullup = rb * 100 >= tb * 85 && st == 3;
+    } else h->fullup = 1;
+    if (!h->fullup) {
         int ri, done = 0; static RageRectUp ul[RAGE_RECT_MAX];
         while (done < h->nrect) {                              /* only the MBs that carry a residual (the rest are written by the engine, never read); one kernel call per 1024 rectangles */
             int m = h->nrect - done > RAGE_RECT_MAX ? RAGE_RECT_MAX : h->nrect - done;

@@ -371,7 +371,7 @@ IOReturn RageLTGLClient::selBlitRects(uint32_t addr, uint32_t n)
 
 IOReturn RageLTGLClient::selVramWriteRects(uint32_t addr, uint32_t n)
 {
-    RageRectUp *lst; uint32_t bytes, i; IOReturn rc; uint8_t *buf; const uint32_t BUFBYTES = 32768u;
+    RageRectUp *lst; uint32_t bytes, i; IOReturn rc; uint8_t *buf, *buf2; const uint32_t BUFBYTES = 32768u, BUFBYTES2 = 32768u;
     if (!fDev) return kIOReturnNotAttached;
     if (fDev->modeGen() & 1u) return kIOReturnNotReady;
     if (!n || n > RAGE_RECT_MAX) return kIOReturnBadArgument;
@@ -379,7 +379,8 @@ IOReturn RageLTGLClient::selVramWriteRects(uint32_t addr, uint32_t n)
     lst = (RageRectUp *)IOMalloc(bytes);
     if (!lst) return kIOReturnNoMemory;
     buf = (uint8_t *)IOMalloc(BUFBYTES);
-    if (!buf) { IOFree(lst, bytes); return kIOReturnNoMemory; }
+    buf2 = (uint8_t *)IOMalloc(BUFBYTES2);
+    if (!buf || !buf2) { if (buf) IOFree(buf, BUFBYTES); if (buf2) IOFree(buf2, BUFBYTES2); IOFree(lst, bytes); return kIOReturnNoMemory; }
     rc = userIn(addr, (uint8_t *)lst, bytes);
     for (i = 0; i < n && rc == kIOReturnSuccess; i++) {
         uint32_t w = lst[i].dims & 0xffffu, nrows = lst[i].dims >> 16, per, r = 0;
@@ -387,12 +388,17 @@ IOReturn RageLTGLClient::selVramWriteRects(uint32_t addr, uint32_t n)
         per = BUFBYTES / w;
         while (r < nrows && rc == kIOReturnSuccess) {
             uint32_t j, batch = nrows - r > per ? per : nrows - r;
+            uint32_t span = (batch - 1u) * lst[i].pitch + w;
+            if (batch > 1 && span <= BUFBYTES2) {                      /* one copy-in for the whole strided block, then compact the rows inside the kernel (a user copy per 16-byte row dominates otherwise) */
+                rc = userIn(lst[i].srcAddr + r * lst[i].pitch, buf2, span);
+                for (j = 0; j < batch && rc == kIOReturnSuccess; j++) bcopy(buf2 + j * lst[i].pitch, buf + j * w, w);
+            } else
             for (j = 0; j < batch && rc == kIOReturnSuccess; j++) rc = userIn(lst[i].srcAddr + (r + j) * lst[i].pitch, buf + j * w, w);
             if (rc == kIOReturnSuccess) rc = fDev->vramCopyRows(fOwner, lst[i].dstOff + r * lst[i].pitch, buf, w, batch, lst[i].pitch, 0);
             r += batch;
         }
     }
-    IOFree(buf, BUFBYTES); IOFree(lst, bytes);
+    IOFree(buf2, BUFBYTES2); IOFree(buf, BUFBYTES); IOFree(lst, bytes);
     return rc;
 }
 
