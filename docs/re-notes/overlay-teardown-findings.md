@@ -21,3 +21,6 @@ Open (not established): who/what actually hangs; the LT Pro meaning of LCD index
 ## Validation (Nov 28 10:20-10:35, MDD, kext 3bd3835 teardown: KEY 0x110, idle, SCALE_CNTL=0, IOSleep(10), no zeroing)
 Fresh boot, kext loaded manually.  Freezes: 0 in 46 overlay lifecycles - 30 bare ovl_yuv on/off cycles; 6 framework stops mid-play (12 s); 4 end-of-title closes (40 s); 6 kill -9 of the player with the overlay up (2 + 4 runs, each confirmed to have a live process).  Before the change: ~3 freezes in ~15 lifecycles of the DVD kinds.
 Not proof of cause (the old failure was intermittent, ~1 in 5); 0/46 is strong but not conclusive evidence.  Keep counting during later DVD runs; if a freeze recurs, add kernel-side evidence capture before changing anything else.
+
+## Re-validation after the M4 round 2 kext (Nov 28, mcfix16: write mode, blit runs, buffer pool)
+14 cycles, 0 freezes: 6 framework stops mid-play (12 s), 4 end-of-title closes (40 s), 4 kill -9 of the player with the overlay up (each with a live process).  Cumulative with the earlier 46: 0 freezes in 60 lifecycles of the new teardown.
