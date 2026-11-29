@@ -29,6 +29,7 @@ static inline int eng_is_idle(volatile uint8_t *regs)
 /* Idle means: FIFO empty AND GUI_ACTIVE low AND it stays that way.  GUI_ACTIVE takes ~1 us to rise after a trigger write, and the CPU must never
  * touch the VRAM aperture while the engine is starting or running (found Nov 24: a premature idle let the CPU read VRAM mid-fill and wedged the
  * engine).  So: ride out the lag with dummy reads, then require 8 consecutive idle observations.  Bounded: returns -1 if it never settles. */
+extern uint32_t pf2[20];   /* PROFILE of the DVD MC / blit calls (ticks >> 2 = 96 ns): 0 mc calls, 1 mc total, 2 mc validate, 3 mc entry (lock, idle, regs, alloc), 4 mc build, 5 mc push; 6/7 client alloc/copyin (mc); 8 bl calls, 9 bl total, 10 bl validate, 11 bl entry, 12 bl build, 13 bl push; 14/15 client alloc/copyin (bl); 16 pendPush bcopy, 17 pendKick (dmaSubmit) */
 static inline uint32_t tbl32(void) { uint32_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }   /* PROFILE: raw timebase ticks (41.66 MHz on the MDD) */
 extern uint32_t pf_user, pf_valid, pf_tex, pf_err;
 

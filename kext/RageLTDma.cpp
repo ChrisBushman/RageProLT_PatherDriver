@@ -262,6 +262,7 @@ IOReturn RageLTDevice::xferWait(void)
 
 /* PROFILE (always compiled, a few mftb reads per submit): ticks spent building the stream, waiting for the previous stream, waiting for engine idle before the kick, and in idleWait() from
  * every other path (clear/fill/present/readback...: dma part and engine-idle part).  Logged as marks 0xd0060000 / 0xd0061000 every 256 submits (raw mftb ticks). */
+uint32_t pf2[20];
 uint32_t pf_user, pf_valid, pf_tex, pf_err;   /* pf_err: cumulative engine timeouts/resets (dmaWait, idle before kick, waitFence) */
 uint32_t pf_dummy_;                       /* GL client: userIn of the pairs, rage_batch_ok, tex-record handling (ticks) */
 static uint32_t pf_starved, pf_have, pf_build, pf_prev, pf_idle, pf_oth_dma, pf_oth_idle, pf_n, pf_oth_n, pf_total;   /* cumulative since load, in units of 4 mftb ticks (96 ns): the event log drops records, so the last surviving mark holds the totals */
@@ -270,9 +271,10 @@ static uint32_t pf_starved, pf_have, pf_build, pf_prev, pf_idle, pf_oth_dma, pf_
 /* A kernel-built MC / blit stream may be held until the next call appends to it, so one ring stream carries a whole band (a second stream would wait for the first to finish before it could be kicked). */
 IOReturn RageLTDevice::pendKick(void)
 {
-    uint32_t n = fPendN; if (!n) return kIOReturnSuccess;
+    uint32_t n = fPendN, t0 = tbl32(); IOReturn r_; if (!n) return kIOReturnSuccess;
     fPendN = 0;                                                        /* before dmaSubmit: it calls dmaWait */
-    return dmaSubmit(0, fPend, n);
+    r_ = dmaSubmit(0, fPend, n); pf2[17] += (tbl32() - t0) >> 2;
+    return r_;
 }
 IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
 {
@@ -280,7 +282,7 @@ IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
     if (np > pendCap) return kIOReturnBadArgument;
     if (!fPend) { fPend = (uint32_t *)IOMalloc(pendCap * 8u); if (!fPend) return kIOReturnNoMemory; pendAlloc = pendCap * 8u; fPendN = 0; }
     if (fPendN + np > pendCap) { rc = pendKick(); if (rc) return rc; }
-    bcopy(pr, fPend + 2u * fPendN, np * 8u); fPendN += np;
+    { uint32_t tc = tbl32(); bcopy(pr, fPend + 2u * fPendN, np * 8u); fPendN += np; pf2[16] += (tbl32() - tc) >> 2; }
     return hold ? kIOReturnSuccess : pendKick();
 }
 
@@ -364,7 +366,7 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
     t_c = tbl32();
     if (eng_wait_idle(fRegs)) { pf_err++; return kIOReturnTimeout; }
     pf_build += (t_b - t_a) >> 2; pf_prev += (t_c - t_b) >> 2; pf_idle += (tbl32() - t_c) >> 2; pf_total++;
-    if (++pf_n >= 256u) { logEvent(RAGE_EV_MARK, 0, 0xd0060000u, pf_build, pf_prev, pf_idle, pf_total); logEvent(RAGE_EV_MARK, 0, 0xd0061000u, pf_oth_dma, pf_oth_idle, pf_oth_n, 0); logEvent(RAGE_EV_MARK, 0, 0xd0062000u, pf_user, pf_valid, pf_tex, 0); { uint32_t vi, used = 0; for (vi = 0; vi < fVram.n; vi++) used += fVram.e[vi].len; logEvent(RAGE_EV_MARK, 0, 0xd0063000u, pf_starved, pf_have, pf_err, used); }  pf_n = 0; }
+    if (++pf_n >= 256u) { logEvent(RAGE_EV_MARK, 0, 0xd0060000u, pf_build, pf_prev, pf_idle, pf_total); logEvent(RAGE_EV_MARK, 0, 0xd0061000u, pf_oth_dma, pf_oth_idle, pf_oth_n, 0); logEvent(RAGE_EV_MARK, 0, 0xd0062000u, pf_user, pf_valid, pf_tex, 0); logEvent(RAGE_EV_MARK, 0, 0xd0064000u, pf2[0], pf2[1], pf2[2], pf2[3]); logEvent(RAGE_EV_MARK, 0, 0xd0065000u, pf2[4], pf2[5], pf2[6], pf2[7]); logEvent(RAGE_EV_MARK, 0, 0xd0066000u, pf2[8], pf2[9], pf2[10], pf2[11]); logEvent(RAGE_EV_MARK, 0, 0xd0067000u, pf2[12], pf2[13], pf2[14], pf2[15]); logEvent(RAGE_EV_MARK, 0, 0xd0068000u, pf2[16], pf2[17], 0, 0); { uint32_t vi, used = 0; for (vi = 0; vi < fVram.n; vi++) used += fVram.e[vi].len; logEvent(RAGE_EV_MARK, 0, 0xd0063000u, pf_starved, pf_have, pf_err, used); }  pf_n = 0; }
     fDmaNDesc = nd; fDmaEnd = ringBus + 16u * nd;
     fDmaSaveBus = eng_rd(fRegs, MACH64_BUS_CNTL);
     eng_wr(fRegs, MACH64_BUS_CNTL, (fDmaSaveBus & ~MACH64_BUS_MASTER_DIS) | MACH64_BUS_EXT_REG_EN);

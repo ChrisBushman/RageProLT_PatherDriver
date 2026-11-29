@@ -577,7 +577,7 @@ IOReturn RageLTDevice::copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uin
 /* RAGE_GL_BLIT_RECTS: many 8 bit engine copies in one go (static parts of a predicted picture).  State is set up once; only offsets that change and the coordinates are written per copy. */
 IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n, bool hold)
 {
-    IOReturn rc = kIOReturnSuccess; uint32_t i, curS = 0xffffffffu, curD = 0xffffffffu, curP = 0;
+    IOReturn rc = kIOReturnSuccess; uint32_t i, curS = 0xffffffffu, curD = 0xffffffffu, curP = 0, p_t0 = tbl32(), p_t1, p_t2;
     if (!owner || !n || n > RAGE_BLIT_MAX) return kIOReturnBadArgument;
     for (i = 0; i < n; i++) {
         const RageBlit *q = &b[i];
@@ -589,12 +589,14 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n, 
         const RageBlit *q = &b[i];
         if (!rage_vram_owns(&fVram, q->srcOff, (uint64_t)q->pitch * ((uint32_t)q->sy + q->h), owner) || !rage_vram_owns(&fVram, q->dstOff, (uint64_t)q->pitch * ((uint32_t)q->dy + q->h), owner)) rc = kIOReturnNotPermitted;
     }
+    p_t1 = tbl32(); pf2[10] += (p_t1 - p_t0) >> 2;
     if (rc == kIOReturnSuccess && !mcViaDma() && idleWait()) rc = kIOReturnTimeout;      /* a ring stream needs no fence: dmaSubmit orders it after the stream already running */
     if (rc == kIOReturnSuccess && mcViaDma()) {                          /* the same writes as a bus-master stream (see mcBatch) */
         const uint32_t CH = 900u, MAXP = CH * 8u + 32u; uint32_t *pr = (uint32_t *)IOMalloc(MAXP * 8u), done = 0;
         if (!pr) rc = kIOReturnNoMemory;
+        p_t2 = tbl32(); pf2[11] += (p_t2 - p_t1) >> 2;
         while (rc == kIOReturnSuccess && done < n) {
-            uint32_t m = n - done > CH ? CH : n - done, np = 0, j; curS = curD = 0xffffffffu; curP = 0;
+            uint32_t m = n - done > CH ? CH : n - done, np = 0, j, tb0 = tbl32(), tb1; curS = curD = 0xffffffffu; curP = 0;
 #define PR(r, v) do { pr[2 * np] = (r); pr[2 * np + 1] = (v); np++; } while (0)
             PR(0x0304, 0); PR(MACH64_Z_CNTL, 0); PR(MACH64_SCALE_3D_CNTL, 0); PR(RAGE_R_DST_CNTL, (1u << 0) | (1u << 1)); PR(MACH64_DP_PIX_WIDTH, 0x60020262u);
             PR(MACH64_DP_WRITE_MASK, 0xffffffffu); PR(MACH64_DP_MIX, MACH64_DP_MIX_DS); PR(MACH64_DP_SRC, MACH64_DP_SRC_BLIT);
@@ -608,11 +610,14 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n, 
                 PR(MACH64_DST_WIDTH_HEIGHT, ((uint32_t)q->h << 16) | q->w);
             }
 #undef PR
+            tb1 = tbl32(); pf2[12] += (tb1 - tb0) >> 2;
             rc = pendPush(pr, np, hold || done + m < n);                 /* appends to the held MC stream; the call that is not held kicks it */
+            pf2[13] += (tbl32() - tb1) >> 2;
             done += m;
         }
         if (pr) IOFree(pr, MAXP * 8u);
         IOLockUnlock(fLock);
+        pf2[8]++; pf2[9] += (tbl32() - p_t0) >> 2;
         return rc;
     }
     if (rc == kIOReturnSuccess) {
@@ -720,7 +725,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
     static const uint32_t bwT[4] = { 16, 16, 8, 8 }, bhT[4] = { 16, 8, 8, 4 }, trigT[4] = { 0x100010u, 0x100008u, 0x80008u, 0x80004u };
     static const uint16_t kSave[] = { 0x5c0, 0x778, 0x5fc, 0x550, 0x6d0, 0x530, 0x774, 0x708, 0x6c4, 0x5dc, 0x5e0, 0x5f0, 0x5f4, 0x79c, 0x7d0, 0x6a8, 0x6b4, 0x6d8, 0x6d4, 0x500,
                                        0x780, 0x784, 0x788, 0x78c, 0x304, 0x54c, 0x6c8, 0x6cc };
-    uint32_t sv[sizeof kSave / sizeof kSave[0]], i; IOReturn rc = kIOReturnSuccess;
+    uint32_t sv[sizeof kSave / sizeof kSave[0]], i, p_t0 = tbl32(), p_t1, p_t2; IOReturn rc = kIOReturnSuccess;
     if (!n || n > RAGE_MC_MAX_CMDS) return kIOReturnBadArgument;
     for (i = 0; i < n; i++) {                                           /* validate everything first: no register is touched for a bad batch */
         const RageMcCmd *c = &cmds[i];
@@ -739,6 +744,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
             if (!mcLinesDisjoint(off, c->dstOff, stride, width, rows + 1)) return kIOReturnBadArgument;   /* never read what is being written */
         }
     }
+    p_t1 = tbl32(); pf2[2] += (p_t1 - p_t0) >> 2;
     IOLockLock(fLock);
     if (!chipOK() || (fModeGen & 1u) || !fEngineLive) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     if (!(fPendN && !fGuiPending && !fXferPending) && idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }      /* a stream still held (not kicked) with nothing running: the engine is idle and its registers are the ones this stream's first call saved */
@@ -747,8 +753,9 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
         const uint32_t CH = 1000u, SETUP = 24u, MAXP = CH * 7u + SETUP + 32u + (uint32_t)(sizeof kSave / sizeof kSave[0]);
         uint32_t *pr = (uint32_t *)IOMalloc(MAXP * 8u), done = 0; IOReturn dr = kIOReturnSuccess;
         if (!pr) { IOLockUnlock(fLock); return kIOReturnNoMemory; }
+        p_t2 = tbl32(); pf2[3] += (p_t2 - p_t1) >> 2;
         while (done < n && dr == kIOReturnSuccess) {
-            uint32_t m = n - done > CH ? CH : n - done, np = 0, curMode = 0x98a40u, j;
+            uint32_t m = n - done > CH ? CH : n - done, np = 0, curMode = 0x98a40u, j, tb0 = tbl32(), tb1;
 #define PR(r, v) do { pr[2 * np] = (r); pr[2 * np + 1] = (v); np++; } while (0)
             PR(0x304, 0); PR(MACH64_Z_CNTL, 0); PR(0x6cc, 0xffffffffu); PR(0x6c8, 0xffffffffu);
             PR(0x5c0, 0); PR(0x778, 0);
@@ -776,11 +783,14 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
             }
             if (done + m >= n) for (j = 0; j < sizeof kSave / sizeof kSave[0]; j++) PR(kSave[j], sv[j]);     /* the registers as found, in the same stream */
 #undef PR
+            tb1 = tbl32(); pf2[4] += (tb1 - tb0) >> 2;
             dr = pendPush(pr, np, hold || done + m < n);                  /* every chunk of the call joins the same stream; only the last call of a picture (no hold) kicks */
+            pf2[5] += (tbl32() - tb1) >> 2;
             done += m;
         }
         IOFree(pr, MAXP * 8u);
         IOLockUnlock(fLock);
+        pf2[0]++; pf2[1] += (tbl32() - p_t0) >> 2;
         return dr;
     }
     /* common state (Win98 init stream FUN_b0103f60 + what the kernel's own operations set): DP_WRITE_MASK must be written: the 3D driver leaves it at a partial value. */

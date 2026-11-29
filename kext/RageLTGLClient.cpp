@@ -328,11 +328,16 @@ IOReturn RageLTGLClient::selMcBatch(uint32_t addr, uint32_t n)
     if (!fDev) return kIOReturnNotAttached;
     if (!n || n > RAGE_MC_MAX_CMDS) return kIOReturnBadArgument;
     bytes = n * (uint32_t)sizeof(RageMcCmd);
+    uint32_t pa = tbl32(), pb, pc, pd;
     buf = (RageMcCmd *)IOMalloc(bytes);
     if (!buf) return kIOReturnNoMemory;
+    pb = tbl32();
     rc = userIn(addr, (uint8_t *)buf, bytes);
+    pc = tbl32();
     if (rc == kIOReturnSuccess) rc = fDev->mcBatch(fOwner, buf, n, hold);
+    pd = tbl32();
     IOFree(buf, bytes);
+    pf2[6] += ((pb - pa) + (tbl32() - pd)) >> 2; pf2[7] += (pc - pb) >> 2;
     return rc;
 }
 
@@ -363,11 +368,16 @@ IOReturn RageLTGLClient::selBlitRects(uint32_t addr, uint32_t n)
     if (!fDev) return kIOReturnNotAttached;
     if (!n || n > RAGE_BLIT_MAX) return kIOReturnBadArgument;
     bytes = n * (uint32_t)sizeof(RageBlit);
+    uint32_t pa = tbl32(), pb, pc, pd;
     lst = (RageBlit *)IOMalloc(bytes);
     if (!lst) return kIOReturnNoMemory;
+    pb = tbl32();
     rc = userIn(addr, (uint8_t *)lst, bytes);
+    pc = tbl32();
     if (rc == kIOReturnSuccess) rc = fDev->blitRects(fOwner, lst, n, hold);
+    pd = tbl32();
     IOFree(lst, bytes);
+    pf2[14] += ((pb - pa) + (tbl32() - pd)) >> 2; pf2[15] += (pc - pb) >> 2;
     return rc;
 }
 
