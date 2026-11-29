@@ -39,14 +39,16 @@ int sp_dcsq(Sp *s, int idx, unsigned off, unsigned size)
         unsigned sy = ((unsigned)d[off + 4] << 4 & 0x3f0) | (d[off + 5] >> 4), ey = ((unsigned)(d[off + 5] & 3) << 8) | d[off + 6];
         s->left = sx; s->right = ex + 1; s->top = sy; s->bottom = ey + 1; } break;
     case 6: break;                                                              /* SET_DSPXA: the framework has already decoded the bitmap into A */
-    case 7: {                                                                   /* CHG_COLCON: first LN_CTLI group into B (spec 6.3) */
+    case 7: {                                                                   /* CHG_COLCON: every LN_CTLI group (lines csln..ctln, ncon PX_CTLI entries) into B (spec 6.3) */
         unsigned p = off + 3; unsigned char *B = s->B[idx];
-        if (p + 4 <= end && d[p] != 0x0f) {
+        while (p + 4 <= end && d[p] != 0x0f) {
             unsigned csln = ((unsigned)(d[p] & 3) << 8) | d[p + 1], ncon = d[p + 2] >> 4, ctln = ((unsigned)(d[p + 2] & 3) << 8) | d[p + 3], k, ln;
-            for (k = 0; k < ncon && k < 8 && p + 4 + 6 * (k + 1) <= end; k++) {
+            if (p + 4 + 6 * ncon > end) break;
+            for (k = 0; k < ncon && k < 8; k++) {
                 const unsigned char *px = d + p + 4 + 6 * k; unsigned col = ((unsigned)px[0] << 8 | px[1]) & 0x3ff;
                 for (ln = csln; ln <= ctln && ln < 576; ln++) { unsigned char *e = B + ((size_t)ln * 8 + k) * 8; memcpy(e, px + 2, 4); e[4] = (unsigned char)(col >> 8); e[5] = (unsigned char)col; e[6] = e[7] = 0; }
             }
+            p += 4 + 6 * ncon;
         }
         } break;
     default: break;
@@ -72,6 +74,10 @@ static int sp_px(const Sp *s, int x, int y, unsigned *col)
     v = (w[3 - ((c & 15) >> 2)] >> (2 * (c & 3))) & 3;
     colors = s->colors; contr = s->contr;
     if (s->btn_on && x >= (int)s->btn_rect[1] && x < (int)s->btn_rect[3] && y >= (int)s->btn_rect[0] && y < (int)s->btn_rect[2]) { colors = s->btn_param & 0xffff0000u; contr = s->btn_param & 0xffffu; }
+    {   /* CHG_COLCON: from the start pixel of the latest entry of this line on, that entry's colours / contrasts apply (start pixels count from the left edge of the display area) */
+        const unsigned char *e = s->B[s->cur] + (size_t)row * 64; int k, px = x - (int)s->left;
+        for (k = 0; k < 8; k++) { unsigned st = ((unsigned)e[k * 8 + 4] << 8) | e[k * 8 + 5]; if (st == 0xffffu) break; if ((int)st <= px) { colors = (((unsigned)e[k * 8] << 8) | e[k * 8 + 1]) << 16; contr = ((unsigned)e[k * 8 + 2] << 8) | e[k * 8 + 3]; } }
+    }
     a = (contr >> (4 * v)) & 15u; if (!a) return 0;
     ci = (colors >> (16 + 4 * v)) & 15u; *col = s->pal[ci];
     return a == 15 ? 16 : (int)a;

@@ -28,3 +28,7 @@ Per-picture-type profile (DVDSTUB_TRACE, PTYPE lines): P 3.8 K MC commands/pass,
 3. Integer-pel residual-free blocks go to the 2D blit engine (RAGE_GL_BLIT_RECTS), merged into runs along the MB row: engine 14-15 ms -> 4.6 (P) / 5.6 (B) ms per pass; engine batches over the 20 s run 2714 -> 930 ms.
 Result with subtitles on (SUB=1, 25 s): mean show interval 33.9 ms (was 36.3), stdev 8.7 (was 37), 5 late frames (was 23); sub-picture commands arrive at 2.0 / 5.0 / 12.0 / 16.0 s = exactly the disc times.
 Not done / ideas: I pictures (host 18 ms + upload 7 ms, 7% of frames); two-way and half-pel copies could also be merged into wider runs; MC commands for coded MBs remain ~530/pass.
+
+## M5: buttons and CHG_COLCON (Nov 28)
+- Buttons (PrepareButton rect/param + EnableButton) were already stored and applied in sp_px (inside the rect, colours/contrast = the button word); unit test (tools/dvd/sp_unittest.c): 180-pixel-wide highlight on two lines with palette 7, off restores normal.  Not exercised on a real disc (none of the test discs has a menu).
+- CHG_COLCON: the bundle filled B but never read it, and only the first LN_CTLI group was parsed.  Now all groups (until 0x0f) are stored and sp_px applies, per line, the latest PX_CTLI entry whose start pixel (from the display-area left) is reached.  Unit-tested; the existing subtitle run is unchanged (589 shows, 100 snapshot, SP commands on time).
