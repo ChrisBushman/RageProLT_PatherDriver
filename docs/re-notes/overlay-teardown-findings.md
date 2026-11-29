@@ -23,4 +23,4 @@ Fresh boot, kext loaded manually.  Freezes: 0 in 46 overlay lifecycles - 30 bare
 Not proof of cause (the old failure was intermittent, ~1 in 5); 0/46 is strong but not conclusive evidence.  Keep counting during later DVD runs; if a freeze recurs, add kernel-side evidence capture before changing anything else.
 
 ## Re-validation after the M4 round 2 kext (Nov 28, mcfix16: write mode, blit runs, buffer pool)
-14 cycles, 0 freezes: 6 framework stops mid-play (12 s), 4 end-of-title closes (40 s), 4 kill -9 of the player with the overlay up (each with a live process).  Cumulative with the earlier 46: 0 freezes in 60 lifecycles of the new teardown.
+14 cycles, 0 freezes: 6 framework stops mid-play (12 s), 4 end-of-title closes (40 s), 4 kill -9 of the player with the overlay up (the first attempt of the kill cycles hit wrapper shells, not the player, so it was discarded and redone with the player PID matched exactly; 4/4 killed the live player, process gone afterwards, machine alive).  Cumulative with the earlier 46: 0 freezes in 60 lifecycles of the new teardown.
