@@ -4,7 +4,7 @@
 #include "recon.h"
 extern void rc_idct_ref(rc_s16*); extern void rc_mismatch_ref(rc_s16*);
 int main(void){ int t,i; unsigned long bad=0,dcs=0; srand(11); Recon rc; memset(&rc,0,sizeof rc);
- for(t=0;t<3000000;t++){ unsigned char co[40*4]; int cnt=(t%7==0)?1:rand()%8, pos=-1; rc_s16 ref[64],got[64]; int type=rand()&1?0:1, nonintra=type;
+ for(t=0;t<3000000;t++){ unsigned char co[40*4]; int cnt=(t%7==0)?1:(t%5==0)?rand()%40:rand()%8, pos=-1; rc_s16 ref[64],got[64]; int type=rand()&1?0:1, nonintra=type;
   memset(ref,0,sizeof ref); rc.alt_scan=rand()&1;
   const rc_u8 *scan=rc.alt_scan?rc_altscan:rc_zigzag;
   for(i=0;i<cnt;i++){ int run=(i==0&&(t%3==0))?0:rand()%12; int val=(rand()%4096)-2048; co[4*i]=run; co[4*i+1]=0; co[4*i+2]=(unsigned char)(val>>8); co[4*i+3]=(unsigned char)val; pos+=run+1; if(pos<=63) ref[scan[pos]]=(rc_s16)val; }

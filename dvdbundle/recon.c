@@ -59,6 +59,48 @@ static void idct_col(rc_s16 *b)
     b[32] = (rc_s16)clip256((x8 - x6) >> 14); b[40] = (rc_s16)clip256((x0 - x4) >> 14);
     b[48] = (rc_s16)clip256((x3 - x2) >> 14); b[56] = (rc_s16)clip256((x7 - x1) >> 14);
 }
+/* Sparse variants.  Zero input rows are literal zeros in the butterfly, so the results are bit-identical to idct_col (gcc folds the zero terms). */
+static inline __attribute__((always_inline)) void col_core(rc_s16 *b, int b0, int x1, int x2, int x3, int x4, int x5, int x6, int x7)
+{
+    int x0, x8;
+    x1 <<= 8;
+    x0 = (b0 << 8) + 8192;
+    x8 = W7 * (x4 + x5) + 4; x4 = (x8 + (W1 - W7) * x4) >> 3; x5 = (x8 - (W1 + W7) * x5) >> 3;
+    x8 = W3 * (x6 + x7) + 4; x6 = (x8 - (W3 - W5) * x6) >> 3; x7 = (x8 - (W3 + W5) * x7) >> 3;
+    x8 = x0 + x1; x0 -= x1;
+    x1 = W6 * (x3 + x2) + 4; x2 = (x1 - (W2 + W6) * x2) >> 3; x3 = (x1 + (W2 - W6) * x3) >> 3;
+    x1 = x4 + x6; x4 -= x6; x6 = x5 + x7; x5 -= x7;
+    x7 = x8 + x3; x8 -= x3; x3 = x0 + x2; x0 -= x2;
+    x2 = (181 * (x4 + x5) + 128) >> 8; x4 = (181 * (x4 - x5) + 128) >> 8;
+    b[0]  = (rc_s16)clip256((x7 + x1) >> 14); b[8]  = (rc_s16)clip256((x3 + x2) >> 14);
+    b[16] = (rc_s16)clip256((x0 + x4) >> 14); b[24] = (rc_s16)clip256((x8 + x6) >> 14);
+    b[32] = (rc_s16)clip256((x8 - x6) >> 14); b[40] = (rc_s16)clip256((x0 - x4) >> 14);
+    b[48] = (rc_s16)clip256((x3 - x2) >> 14); b[56] = (rc_s16)clip256((x7 - x1) >> 14);
+}
+static inline __attribute__((always_inline)) void col_dc(rc_s16 *b)
+{
+    int v = clip256(((b[0] << 8) + 8192) >> 14);
+    b[0] = b[8] = b[16] = b[24] = b[32] = b[40] = b[48] = b[56] = (rc_s16)v;
+}
+/* rows: bit r set = row r of the coefficient block may be non-zero (row 7 included when mismatch control touched F[7][7]) */
+static void idct_sparse(rc_s16 *blk, unsigned rows)
+{
+    int i; unsigned hi;
+    for (i = 0; i < 8; i++) if (rows & (1u << i)) idct_row(blk + 8 * i);
+    if (rows & 0x70u) hi = 7u;                                  /* anything in rows 4..6: full butterfly */
+    else if (rows & 0x80u) hi = 8u;                             /* rows 0..3 and row 7 (mismatch control) */
+    else if (rows & 0x0cu) hi = 3u;
+    else if (rows & 0x02u) hi = 1u;
+    else hi = 0u;
+    switch (hi) {
+    case 0:  for (i = 0; i < 8; i++) col_dc(blk + i); break;
+    case 1:  for (i = 0; i < 8; i++) { rc_s16 *b = blk + i; if (!b[8]) col_dc(b); else col_core(b, b[0], 0, 0, 0, b[8], 0, 0, 0); } break;
+    case 3:  for (i = 0; i < 8; i++) { rc_s16 *b = blk + i; if (!(b[8] | b[16] | b[24])) col_dc(b); else col_core(b, b[0], 0, 0, b[16], b[8], 0, 0, b[24]); } break;
+    case 8:  for (i = 0; i < 8; i++) { rc_s16 *b = blk + i; if (!(b[8] | b[16] | b[24] | b[56])) col_dc(b); else col_core(b, b[0], 0, 0, b[16], b[8], b[56], 0, b[24]); } break;
+    default: for (i = 0; i < 8; i++) idct_col(blk + i); break;
+    }
+}
+
 void rc_idct8x8(rc_s16 blk[64])
 {
     int i;
@@ -170,17 +212,17 @@ static void seg(Recon *rc, Pred *dst, int avg, int src_buf, int par, int mbx, in
 const rc_u8 *rc_decode_block(Recon *rc, const rc_u8 *co, int cnt, int type, rc_s16 *bl)
 {
     const rc_u8 *scan = rc->alt_scan ? rc_altscan : rc_zigzag;
-    int e, pos = -1; unsigned par = 0;
+    int e, pos = -1; unsigned par = 0, rows = 0;
     memset(bl, 0, 64 * sizeof(rc_s16));
     for (e = 0; e < cnt; e++, co += 4) {
         pos += co[0] + 1;
-        if (pos <= 63) { bl[scan[pos]] = (rc_s16)((co[2] << 8) | co[3]); par ^= co[3]; }
+        if (pos <= 63) { int ix = scan[pos]; bl[ix] = (rc_s16)((co[2] << 8) | co[3]); par ^= co[3]; rows |= 1u << (ix >> 3); }
     }
     /* The framework tracks intra DC differentially from 0 (predictor reset value 0, dvdpb 0x8a742038 etc.), i.e.
      * without ISO 13818-2's reset value 128<<3 = 1024 in dequantised units: add it back (== +128 per pixel).  (1024 is even: the parity is unchanged.) */
-    if (type == 0) bl[0] = (rc_s16)(bl[0] + 1024);
+    if (type == 0) { bl[0] = (rc_s16)(bl[0] + 1024); rows |= 1u; }
     /* mismatch control (rc_mismatch): even coefficient sum -> toggle the LSB of F[7][7]; the parity of the sum is the XOR of the low bits */
-    if (!(par & 1u)) bl[63] ^= 1;
+    if (!(par & 1u)) { bl[63] ^= 1; rows |= 0x80u; }
     {   /* DC only (odd sum, so F[7][7] stayed 0): the whole block is one constant */
         int dc_only = (cnt == 1 && pos == 0 && (par & 1u));
         if (dc_only) {
@@ -189,7 +231,7 @@ const rc_u8 *rc_decode_block(Recon *rc, const rc_u8 *co, int cnt, int type, rc_s
             return co;
         }
     }
-    rc_idct8x8(bl);
+    idct_sparse(bl, rows);
     return co;
 }
 
