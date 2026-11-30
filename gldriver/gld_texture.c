@@ -185,7 +185,7 @@ void mach64_texture_bound(void *texobj) { (void)texobj; }   /* no bind hook; see
 static void cube_cache_drop(uint32_t state);
 static void vol_cache_drop(uint32_t state);
 
-static void cpu_free(mach64_tex_slot *s) { int k; g_tex_epoch++; free(s->cpu); s->cpu = 0; for (k = 0; k < 12; k++) { free(s->cpul[k]); s->cpul[k] = 0; } }
+static void cpu_free(mach64_tex_slot *s) { int k; g_tex_epoch++; rage_freelog("cpu", s->cpu); free(s->cpu); s->cpu = 0; for (k = 0; k < 12; k++) { free(s->cpul[k]); s->cpul[k] = 0; } }
 void mach64_texture_deleted(gld_context *ctx, void *texobj)
 {
     pending_purge(texobj);
@@ -725,7 +725,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
 
     p->dirty |= MACH64_DIRTY_STATE;      /* new texels -> re-emit tex state       */
     slot->h1 = tex_new_h1; slot->h2 = tex_new_h2; slot->hlen = tex_new_hl;
-    { int k; for (k = 0; k < 12; k++) { free(mir_bufs[k]); free(dec_bufs[k]); } }
+    { int k; for (k = 0; k < 12; k++) { if (mir_bufs[k]) rage_freelog("mir", mir_bufs[k]); if (dec_bufs[k]) rage_freelog("dec", dec_bufs[k]); free(mir_bufs[k]); free(dec_bufs[k]); } }
     return 1;
 }
 

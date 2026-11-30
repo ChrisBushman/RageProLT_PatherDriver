@@ -31,6 +31,11 @@ static inline float gld_flt(uint32_t u) { float f; __builtin_memcpy(&f, &u, 4); 
  * gldChoosePixelFormat jump table (see docs/re-notes/gld-layer.md). */
 #define GLD_PF_DOUBLEBUFFER  0x1
 #define GLD_PF_STEREO        0x2
+
+#include <stdio.h>
+#include <stdlib.h>
+/* debug: RAGE_FREELOG=1 logs the call sites that free() memory (tag + pointer) to stderr, so a "Deallocation of a pointer not malloced" can be tied to its call site */
+static inline void rage_freelog(const char *tag, const void *p) { static int en = -1; if (en < 0) en = getenv("RAGE_FREELOG") ? 1 : 0; if (en) fprintf(stderr, "RAGEFREE %s %p\n", tag, p); }
 typedef struct {
     /* Framework-owned header: GLEngine treats offset 0 as a linked-list "next"
      * pointer (0 = single format; it derefs it if non-zero -> our old layout put

@@ -111,9 +111,9 @@ int gldDestroyContext(gld_context *ctx)
         rgb_release(&p->rb);
         rgb_close(&p->rb);
         mach64_zs_free(p); mach64_accum_free(p);
-        free(p);
+        rage_freelog("priv", p); free(p);
         ctx->backend = 0;
     }
-    free(ctx);
+    rage_freelog("ctx", ctx); free(ctx);
     return 0;
 }

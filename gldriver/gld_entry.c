@@ -310,7 +310,7 @@ int gldCreateFence(gld_context *ctx, void **out)
     if (!f) { if (out) *out = 0; return 0x2720; }
     f->done = 1; if (out) *out = f; return 0;
 }
-int gldDestroyFence(gld_context *ctx, void *f) { (void)ctx; free(f); return 0; }
+int gldDestroyFence(gld_context *ctx, void *f) { (void)ctx; rage_freelog("fence", f); free(f); return 0; }
 void mach64_signal_fence(gld_context *ctx, void *fence)
 {
     mach64_priv *p = MACH64_PRIV(ctx); gld_fence *f = (gld_fence *)fence;
@@ -339,7 +339,7 @@ int gldDestroyQuery(gld_context *ctx, void *q)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (p && p->query == q) { p->query = 0; mach64_sync_depth_from_gli(ctx); }
-    free(q); return 0;
+    rage_freelog("query", q); free(q); return 0;
 }
 int gldGetQueryInfo(gld_context *ctx, void *query, uint32_t pname, int *out)
 {
@@ -384,7 +384,7 @@ int gldCreateShared(void **out)
 int gldDestroyShared(void *shared)
 {
     if (!shared) { return 0x2714; }  /* ref: error on NULL */
-    free(shared);
+    rage_freelog("shared", shared); free(shared);
     return 0;
 }
 /* ---- Texture path -------------------------------------------------------
@@ -405,7 +405,7 @@ void gldCreateTexture(void *ctx, void **out, void *shared)
     if (out) *out = t;
 }
 int gldDeleteTexture(void *ctx, void *t)
-{ if (t) { mach64_texture_deleted((gld_context *)ctx, t); free(t); } return 0; }
+{ if (t) { mach64_texture_deleted((gld_context *)ctx, t); rage_freelog("texobj", t); free(t); } return 0; }
 int gldCreateTextureLevel(void *ctx, void *t, uint32_t a3, uint32_t lvl, uint32_t a5, uint32_t a6, uint32_t a7)
 { (void)ctx; return 0; }
 int gldDeleteTextureLevel(void *ctx, void *t, uint32_t lvl)
