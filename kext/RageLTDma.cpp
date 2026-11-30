@@ -11,6 +11,7 @@
 #include <ppc/proc_reg.h>
 #include "rage_guard.h"
 #include "RageLTEngine.h"
+#include "RageLTPhase.h"
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -289,7 +290,7 @@ IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
 /* Wait for the GUI stream in flight.  restore: put BUS_CNTL back (not while a transfer still needs bus mastering). */
 IOReturn RageLTDevice::guiWait(bool restore)
 {
-    uint32_t spins, idle = 0, end = fDmaEnd;                           /* table end of the stream in flight (set at its kick) */
+    RAGE_PHASE(3); uint32_t spins, idle = 0, end = fDmaEnd;                           /* table end of the stream in flight (set at its kick) */
     for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
         uint32_t tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;
         if (tbl == end && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) { if (++idle >= 8) break; } else idle = 0;
@@ -326,7 +327,7 @@ IOReturn RageLTDevice::dmaWait(void)
  * Order (the established double-buffer engine): build into the buffer the engine is NOT reading -> wait for the stream in flight -> engine idle -> kick. */
 IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
 {
-    uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
+    RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
     volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
     if (!chipOK()) return kIOReturnNotReady;
     cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
@@ -436,13 +437,13 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *, const uint32_t *, uint
 /* Everything that touches the engine or the aperture from the CPU first calls this (caller holds fLock). */
 IOReturn RageLTDevice::idleWait(void)
 {
-    uint32_t t0, t1; IOReturn rc;
+    uint32_t t0, t1; IOReturn rc; RAGE_PHASE(1);
     if (!chipLive()) return kIOReturnNotReady;    /* asleep: never read a suspended chip (sleep/wake plan, risk 1) */
     __asm__ volatile("sync" ::: "memory");        /* B1g-5: drain any write-combined CPU stores into VRAM (e.g. WindowServer's) before the engine reads or overwrites it */
     t0 = tbl32(); rc = dmaWait();
     t1 = tbl32(); pf_oth_dma += (t1 - t0) >> 2; pf_oth_n++;
     if (rc) return rc;
-    rc = eng_wait_idle(fRegs) ? kIOReturnTimeout : kIOReturnSuccess;
+    { RAGE_PHASE(2); rc = eng_wait_idle(fRegs) ? kIOReturnTimeout : kIOReturnSuccess; }
     pf_oth_idle += (tbl32() - t1) >> 2;
     return rc;
 }

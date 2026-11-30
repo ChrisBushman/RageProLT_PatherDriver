@@ -25,7 +25,7 @@ static struct {                         /* mirrors Apple's G (spec C 1.2) */
     int (*cb4)(u32, u32, u32, u32, CGDirectDisplayID);
 } G;
 
-typedef struct { CGDirectDisplayID disp; u32 a4, a5, a6, flags, w, pitch, h; Recon rc; int last_idx, last_valid, dec_since_show; unsigned long last_show_us; int rc_ok, cpu_mode, both; unsigned long cmp_n, cmp_exact, cmp_le1, cmp_le3, cmp_big, cmp_worst; rc_u8 *cmpbuf; unsigned long ndec, nshow, ndump; Sp *sp; } Ctx;
+typedef struct { CGDirectDisplayID disp; u32 a4, a5, a6, flags, w, pitch, h; Recon rc; int last_idx, last_valid, dec_since_show; unsigned long last_show_us; int rc_ok, cpu_mode, both; unsigned long cmp_n, cmp_exact, cmp_le1, cmp_le3, cmp_big, cmp_worst; rc_u8 *cmpbuf; unsigned long ndec, nshow, ndump; Sp *sp; int geom_dirty; unsigned long geom_last; int g[4]; } Ctx;
 
 /* Reconstruction path: default = Rage LT Pro motion compensation (docs/re-notes/mc-experiment-plan.md); the CPU path (recon.c) is bit-exact with MPEG-2.
  * The hardware rounds diagonal half-pel blocks twice (+1 in ~35% of their samples), so exactness-critical use selects the CPU path:
@@ -97,6 +97,29 @@ int DVDDriverGetVersion(int *a, int *b)
     return 0;
 }
 
+
+/* Overlay destination = the viewer's video surface (window rect origin + surface bounds, display pixels).  Event driven: SetMPRects (called by the framework at every viewer size change and full-screen toggle)
+ * marks the geometry dirty, and the next frames re-read it until it has settled; a window MOVE produces no call into the driver, so an idle check (4 Hz, two WindowServer calls) covers it. */
+extern int CGSGetScreenRectForWindow(int cid, int wid, CGRect *r);
+extern int CGSGetSurfaceBounds(int cid, int wid, int sid, CGRect *b);
+static void geom_update(Ctx *c)
+{
+    struct timeval tv; unsigned long now; CGRect w, sb, db; int sx, sy, sw, sh;
+    if (!c || !c->rc_ok) return;
+    gettimeofday(&tv, 0); now = (unsigned long)tv.tv_sec * 1000ul + tv.tv_usec / 1000u;
+    if (!c->geom_dirty && now - c->geom_last < 250ul) return;
+    c->geom_last = now; if (c->geom_dirty) c->geom_dirty--;
+    w.origin.x = w.origin.y = w.size.width = w.size.height = 0; sb = w;
+    if (CGSGetScreenRectForWindow((int)c->a4, (int)c->a5, &w) || CGSGetSurfaceBounds((int)c->a4, (int)c->a5, (int)c->a6, &sb)) return;
+    db = CGDisplayBounds(c->disp);
+    sx = (int)(w.origin.x + sb.origin.x - db.origin.x); sy = (int)(w.origin.y + sb.origin.y - db.origin.y); sw = (int)sb.size.width; sh = (int)sb.size.height;
+    if (sx < 0) { sw += sx; sx = 0; }
+    if (sy < 0) { sh += sy; sy = 0; }
+    if (sw <= 0 || sh <= 0) return;
+    if (sx != c->g[0] || sy != c->g[1] || sw != c->g[2] || sh != c->g[3]) { c->g[0] = sx; c->g[1] = sy; c->g[2] = sw; c->g[3] = sh; LOG("GEOM video surface on display: %d,%d %dx%d (dirty %d)\n", sx, sy, sw, sh, c->geom_dirty); }
+    rch_set_target(&c->rc, (unsigned)sx, (unsigned)sy, (unsigned)sw, (unsigned)sh);
+}
+
 int DVDDriverOpenDevice(Ctx **out, u32 *maxSize, CGDirectDisplayID disp, u32 a4, u32 a5, u32 a6,
                         u32 *flagsOut, u32 unused, short *nMP, short *nSP)
 {
@@ -143,6 +166,7 @@ int DVDDriverGetKeyColor(Ctx *c, u32 *key)
 int DVDDriverSetMPRects(Ctx *c, short *r)
 {
     LOG("SetMPRects %lx rect=%d,%d,%d,%d\n", (u32)c, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0);
+    if (c) c->geom_dirty = 12;
     if (c && r) { c->w = r[3] - r[1]; c->pitch = (c->w + 63) & ~63UL; c->h = r[2] - r[0]; }
     return 0;
 }
@@ -175,6 +199,7 @@ static void sp_refresh_still(Ctx *c)
 }
 static int impl_ShowMPBuffer(Ctx *c, int idx, unsigned short *mode)
 {
+    geom_update(c);
     LOG("ShowMPBuffer idx=%d mode=%d\n", idx, mode ? *mode : 2); rch_mark("ShowMPBuffer idx=%d\n", idx);
     if (c) {
         c->nshow++; c->last_idx = idx; c->last_valid = 1; c->dec_since_show = 0; c->last_show_us = us_now();

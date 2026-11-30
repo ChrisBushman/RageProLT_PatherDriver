@@ -100,6 +100,11 @@ class RageLTDevice : public ATIRagePro
     IOSimpleLock        *fLogLock;     /* short spin lock: logging must be safe from any context, including an interrupt filter */
 
 public:
+    /* hang watchdog (debug): a kernel thread try-locks fLock every 0.5 s; a lock held across 6 polls with no phase change is logged (and panics at 12 s).  fPhase = the coarse code of what the lock holder is doing. */
+    volatile uint32_t fPhase, fPhaseSeq; volatile bool fWdStop, fWdDone;
+    void           wdRun(void);
+    static void    wdThunk(void *p);
+    void           phaseSet(uint32_t p) { fPhase = p; fPhaseSeq++; }
     virtual bool start(IOService *provider);
     virtual void stop(IOService *provider);
     virtual void free(void);
@@ -139,11 +144,13 @@ public:
     IOReturn     ovlOn(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t sw, uint32_t sh, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t bpp, uint32_t flags);   /* RAGE_FEAT_OVERLAY; flags: bit0 = SCALE_HORZ_MODE, bit1 = SCALE_VERT_MODE (debug builds only, hypothesis test) */
     IOReturn     ovlOnYuv(uint32_t owner, const RageOvlYuv *a);                                                     /* planar YUV 4:2:0 source (docs/re-notes/overlay-yuv-plan.md) */
     IOReturn     ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV);
+    IOReturn     ovlSetDst(uint32_t owner, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh);   /* move/resize the running YUV overlay */
     IOReturn     ovlOff(uint32_t owner);
     IOReturn     ovlFlip(uint32_t owner, uint32_t off);
     IOReturn     ovlDisableLocked(void);                                                                          /* KEY_CNTL hidden, then SCALE_CNTL 0 (fLock held) */
     bool         ovlActive(void) const { return fOvlOwner != 0; }
     uint32_t     fOvlOwner, fOvlPitch, fOvlH, fOvlBpp, fOvlOff, fOvlU, fOvlV, fOvlYuv;                                                            /* owner of the enabled overlay (0 = none) and its source geometry */
+    uint32_t               fOvlSrcW, fOvlSrcH;          /* YUV overlay source size (for the scale increments of ovlSetDst) */
     IOReturn     blitRects(uint32_t owner, const RageBlit *b, uint32_t n, bool hold = false);   /* RAGE_GL_BLIT_RECTS */
     IOReturn     copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uint32_t pitch, uint32_t width, uint32_t rows);   /* RAGE_GL_COPY_PLANE */
     IOReturn     spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n, uint32_t base, uint32_t size);   /* RAGE_GL_SP_BLEND */

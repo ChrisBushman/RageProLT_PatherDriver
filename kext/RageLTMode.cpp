@@ -12,6 +12,7 @@
 #include <libkern/OSAtomic.h>
 #include "rage_guard.h"
 #include "RageLTEngine.h"
+#include "RageLTPhase.h"
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -151,6 +152,7 @@ void RageLTDevice::vsyncWait(void)
 {
     AbsoluteTime t0, t1; uint64_t n0, n1; uint32_t vd, line, spins = 0, entryLine, nsl = 0; bool inVbl, timedOut = false;
     if (!fVsync) return;
+    RAGE_PHASE(5);
     if (fVsync == 2) {      /* granularity probe for a sleep-then-spin wait: how long does IOSleep(1) really take on this kernel?  (no vblank wait in this mode) */
         uint32_t k; uint64_t tot = 0, mx = 0;
         for (k = 0; k < 20; k++) { AbsoluteTime a, b; uint64_t na, nb; clock_get_uptime(&a); absolutetime_to_nanoseconds(a, &na); IOSleep(1); clock_get_uptime(&b); absolutetime_to_nanoseconds(b, &nb); tot += nb - na; if (nb - na > mx) mx = nb - na; }
@@ -301,6 +303,7 @@ IOReturn RageLTDevice::vramCopyIn(uint32_t owner, uint32_t off, const uint8_t *s
     volatile uint8_t *vram = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t i; IOReturn rc = kIOReturnBadArgument;
     if ((off | len) & 3u || !len || len > 0x100000u || (flags & ~3u)) return kIOReturnBadArgument;
     IOLockLock(fLock);
+    RAGE_PHASE(6);
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, len, owner)) {
         rc = kIOReturnSuccess;
@@ -322,6 +325,7 @@ IOReturn RageLTDevice::vramCopyRows(uint32_t owner, uint32_t off, const uint8_t 
     volatile uint8_t *vram = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t i, r; IOReturn rc = kIOReturnBadArgument;
     if ((off | rowBytes | dstPitch) & 3u || !rowBytes || !nrows || nrows > 1024u || rowBytes > 4112u || dstPitch < rowBytes || (flags & ~3u)) return kIOReturnBadArgument;
     IOLockLock(fLock);
+    RAGE_PHASE(7);
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, (uint64_t)(nrows - 1u) * dstPitch + rowBytes, owner)) {
         rc = kIOReturnSuccess;
@@ -344,6 +348,7 @@ IOReturn RageLTDevice::vramCopyOut(uint32_t owner, uint32_t off, uint8_t *dst, u
     volatile uint8_t *vram = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t i; IOReturn rc = kIOReturnBadArgument;
     if ((off | len) & 3u || !len || len > 0x100000u || (flags & ~3u)) return kIOReturnBadArgument;
     IOLockLock(fLock);
+    RAGE_PHASE(8);
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, len, owner)) {
         rc = kIOReturnSuccess;
@@ -471,7 +476,7 @@ IOReturn RageLTDevice::ovlOnYuv(uint32_t owner, const RageOvlYuv *a)
             ovlw(fRegs, 0x154, 0x00002000u); ovlw(fRegs, 0x158, 0x0d06200du); ovlw(fRegs, 0x15c, 0x0d0a1c0du); ovlw(fRegs, 0x160, 0x0c0e1a0cu); ovlw(fRegs, 0x164, 0x0c14140cu);
             ovlw(fRegs, 0x018, 0x011u);
             ovlw(fRegs, 0x024, 0xc0000000u);
-            fOvlOwner = owner; fOvlPitch = a->pitchY; fOvlH = sh; fOvlBpp = 1; fOvlOff = a->offY; fOvlU = a->offU; fOvlV = a->offV; fOvlYuv = 1; rc = kIOReturnSuccess;
+            fOvlOwner = owner; fOvlPitch = a->pitchY; fOvlH = sh; fOvlBpp = 1; fOvlOff = a->offY; fOvlU = a->offU; fOvlV = a->offV; fOvlYuv = 1; fOvlSrcW = sw; fOvlSrcH = sh; rc = kIOReturnSuccess;
         }
     }
     IOLockUnlock(fLock);
@@ -490,6 +495,26 @@ IOReturn RageLTDevice::ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, 
         else {
             ovlw(fRegs, 0x034, offY); ovlw(fRegs, 0x038, offY); ovlw(fRegs, 0x1d4, offU); ovlw(fRegs, 0x1d8, offV); ovlw(fRegs, 0x1dc, offU); ovlw(fRegs, 0x1e0, offV);
             fOvlOff = offY; fOvlU = offU; fOvlV = offV; rc = kIOReturnSuccess;
+        }
+    }
+    IOLockUnlock(fLock);
+    return rc;
+}
+
+IOReturn RageLTDevice::ovlSetDst(uint32_t owner, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh)
+{
+    IOReturn rc = kIOReturnNotPermitted; uint32_t hinc, vinc;
+    if (!dw || !dh || dx > 0xffffu || dy > 0xffffu || dw > 0xffffu || dh > 0xffffu) return kIOReturnBadArgument;
+    IOLockLock(fLock);
+    if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (fOvlOwner && fOvlOwner == owner && fOvlYuv && fOvlSrcW && fOvlSrcH) {
+        hinc = (fOvlSrcW << 12) / dw; vinc = (fOvlSrcH << 12) / dh;
+        if (!fDispReserved || dx + dw > fDisp.w || dy + dh > fDisp.h || hinc == 0 || vinc == 0 || hinc > 0xffffu || vinc > 0xffffu) rc = kIOReturnBadArgument;
+        else {
+            ovlw(fRegs, 0x000, (dx << 16) | dy);
+            ovlw(fRegs, 0x004, ((dx + dw - 1u) << 16) | (dy + dh - 1u));
+            ovlw(fRegs, 0x020, (hinc << 16) | vinc);
+            rc = kIOReturnSuccess;
         }
     }
     IOLockUnlock(fLock);
@@ -515,6 +540,7 @@ IOReturn RageLTDevice::ovlOff(uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOn(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlFlip(uint32_t, uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOnYuv(uint32_t, const RageOvlYuv *) { return kIOReturnUnsupported; }
+IOReturn RageLTDevice::ovlSetDst(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlFlipYuv(uint32_t, uint32_t, uint32_t, uint32_t) { return kIOReturnUnsupported; }
 #endif
 

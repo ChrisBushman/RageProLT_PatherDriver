@@ -10,6 +10,7 @@
 #include <kern/clock.h>
 #include "RageLTLogClient.h"
 #include "RageLTGLClient.h"
+#include "RageLTPhase.h"
 #include "RageLT2DClient.h"
 
 #define super ATIRagePro
@@ -62,12 +63,14 @@ bool RageLTDevice::start(IOService *provider)
     fDispReserved = false;
     { uint32_t k; for (k = 0; k < RAGE_MAX_CTX; k++) fCtx[k].owner = 0; }
     fFenceSubmitted = fFenceCompleted = 0;
-    fQuadU = fQuadV = fQuadX = 0; fQuadBlend = false; fQuadTcXor = fQuadScXor = 0; fOvlOwner = fOvlPitch = fOvlH = fOvlBpp = fOvlOff = fOvlU = fOvlV = fOvlYuv = 0;
+    fQuadU = fQuadV = fQuadX = 0; fQuadBlend = false; fQuadTcXor = fQuadScXor = 0; fOvlOwner = fOvlPitch = fOvlH = fOvlBpp = fOvlOff = fOvlU = fOvlV = fOvlYuv = 0; fOvlSrcW = fOvlSrcH = 0;
     fScatterUp = false; fXferOverGui = false; fXferLastFb = fXferLastSt = 0; fXferTabBytes = 0; fPend = 0; fPendN = 0; fXferNoIdle = false; fMcDma = false; fDmaCmd = fDmaCmd2 = fDmaRing = 0; fDmaCur = 0; fDmaOk = fDmaUse = fDmaPending = false;
     (void)dmaInit();
     modeStart();
 
     logEvent(RAGE_EV_START, 0, RAGE_FEATURE_BITS, 0, 0, 0, 0);
+    fPhase = 0; fPhaseSeq = 0; fWdStop = false; fWdDone = false;
+    if (!IOCreateThread((IOThreadFunc)&RageLTDevice::wdThunk, this)) fWdDone = true;
     setProperty("RageLTFeatures", (unsigned long long)RAGE_FEATURE_BITS, 32);
     LOG("attached (skeleton, dormant): BAR0 %lu MB, engine off, no register access\n", (unsigned long)(fMap->getLength() >> 20));
     setProperty("IOAccelRevision", (unsigned long long)2, 32);
@@ -75,8 +78,30 @@ bool RageLTDevice::start(IOService *provider)
     return true;
 }
 
+/* Hang watchdog.  Runs on whichever CPU is free; touches NO chip register (a stalled bus access would stall it too). */
+void RageLTDevice::wdThunk(void *p) { ((RageLTDevice *)p)->wdRun(); }
+void RageLTDevice::wdRun(void)
+{
+    uint32_t busy = 0, lastSeq = 0xffffffffu, tick = 0;
+    while (!fWdStop) {
+        IOSleep(500); tick++;
+        if (fWdStop || !fLock) break;
+        if (IOLockTryLock(fLock)) { IOLockUnlock(fLock); busy = 0; lastSeq = 0xffffffffu; continue; }
+        if (fPhaseSeq != lastSeq) { lastSeq = fPhaseSeq; busy = 1; continue; }      /* the holder is making progress: restart the count */
+        busy++;
+        if (busy == 6 || busy == 12 || busy == 20) {
+            uint32_t fl = (fEngineLive ? 1u : 0u) | (fDmaPending ? 2u : 0u) | (fGuiPending ? 4u : 0u) | (fXferPending ? 8u : 0u) | (fPendN ? 16u : 0u) | ((fModeGen & 1u) ? 32u : 0u);
+            logEvent(RAGE_EV_ERROR, 0, 0xdd010000u | (fPhase & 0xffffu), fFenceSubmitted, fFenceCompleted, fl, busy);
+            logEvent(RAGE_EV_ERROR, 0, 0xdd020000u, fPhaseSeq, (uint32_t)(uintptr_t)fLock, tick, 0);
+        }
+        if (busy == 24) panic("RageLT watchdog: fLock held 12 s with no progress, phase %u fence %u/%u", (unsigned)fPhase, (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted);
+    }
+    fWdDone = true;
+}
+
 void RageLTDevice::stop(IOService *provider)
 {
+    fWdStop = true; { uint32_t k; for (k = 0; k < 40 && !fWdDone; k++) IOSleep(100); }
     modeStop();
     if (fEngineLive) { IOLockLock(fLock); (void)dmaWait(); IOLockUnlock(fLock); }
     fEngineLive = false;

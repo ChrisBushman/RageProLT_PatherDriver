@@ -142,6 +142,17 @@ fail:
  * CPU mode: the host-side planes are uploaded into a two-set VRAM ring first.  Destination: the picture fitted into the display (square pixels), centred; integer math. */
 typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap, shown, gen_seen, flip_err; unsigned long n_show, us, ph[3], n_direct, n_snap, n_rescue; char path[2048]; int npath; unsigned long hs[1024][3]; int nhs; unsigned short sbn[4096]; unsigned char sbk[4096], sbp[4096]; int nsb; } Ov;   /* shown: decode buffer on display (0..RC_NBUF-1), 100+set for a private set, -1 none */   /* ph: copy, sub-picture blend, flip/on (us) */
 
+/* The viewer's video surface (display pixels) clipped to the display, even x / width / height (the scaler's constraint); non-zero = nothing usable (outside the display or too small): keep the previous destination. */
+static int ov_clip_target(Recon *rc, uint32_t dw, uint32_t dh, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
+{
+    uint32_t tx = rc->tgt_x, ty = rc->tgt_y, tw = rc->tgt_w, th = rc->tgt_h;
+    if (tx >= dw || ty >= dh || tw < 16 || th < 16) return -1;
+    if (tx + tw > dw) tw = dw - tx;
+    if (ty + th > dh) th = dh - ty;
+    *x = tx & ~1u; *y = ty; *w = tw & ~1u; *h = th & ~1u;
+    return (*w < 16 || *h < 16) ? -1 : 0;
+}
+
 static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 {
     uint32_t gen, dw, dh, pitch, bpp, base, w = (uint32_t)rc->w & ~1u, hh = (uint32_t)rc->h & ~1u, tw, th;
@@ -151,6 +162,7 @@ static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
     tw &= ~1u; th &= ~1u;
     a->srcW = (uint16_t)w; a->srcH = (uint16_t)hh; a->dstW = (uint16_t)tw; a->dstH = (uint16_t)th;
     a->dstX = (uint16_t)((dw - tw) / 2 & ~1u); a->dstY = (uint16_t)((dh - th) / 2);
+    if (rc->tgt_have) { uint32_t x, y, ww, hh2; if (ov_clip_target(rc, dw, dh, &x, &y, &ww, &hh2) == 0) { a->dstX = (uint16_t)x; a->dstY = (uint16_t)y; a->dstW = (uint16_t)ww; a->dstH = (uint16_t)hh2; tw = ww; th = hh2; } }
     hwforce = 1; hwlog("OVL FIT: display gen %u %ux%u pitch %u bpp %u base 0x%x; source %ux%u (rc %dx%d) -> dst %u,%u %ux%u\n", (unsigned)gen, (unsigned)dw, (unsigned)dh, (unsigned)pitch, (unsigned)bpp, (unsigned)base, (unsigned)w, (unsigned)hh, rc->w, rc->h, (unsigned)a->dstX, (unsigned)a->dstY, (unsigned)tw, (unsigned)th); hwforce = 0;
 }
 
@@ -185,6 +197,19 @@ static unsigned long fnv_planes(Recon *rc, Hw *h, uint32_t off[3], unsigned char
     if (ragegl_vread(h->c, off[0], buf, (uint32_t)(n & ~3u), 0)) return 0;
     for (yy = 56; yy < 116; yy++) for (xx = 36; xx < 364; xx++) hsh = (hsh ^ buf[yy * rc->pitchY + xx]) * 16777619UL;
     return hsh & 0xffffffffUL;
+}
+
+void rch_set_target(Recon *rc, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    Ov *o = (Ov *)rc->ov;
+    if (rc->tgt_have && rc->tgt_x == x && rc->tgt_y == y && rc->tgt_w == w && rc->tgt_h == h) return;
+    rc->tgt_have = 1; rc->tgt_x = x; rc->tgt_y = y; rc->tgt_w = w; rc->tgt_h = h;
+    if (o && o->on) {                                                   /* a running overlay: move/scale it now (registers only, no blanking) */
+        uint32_t gen, dw, dh, pitch, bpp, base, cx, cy, cw, ch; kern_return_t kr;
+        if (ragegl_display(o->c, &gen, &dw, &dh, &pitch, &bpp, &base) || ov_clip_target(rc, dw, dh, &cx, &cy, &cw, &ch)) return;
+        kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_SET_DST, 2, 0, cx | (cy << 16), cw | (ch << 16));
+        hwforce = 1; hwlog("OVL SET_DST %u,%u %ux%u kr=0x%x\n", (unsigned)cx, (unsigned)cy, (unsigned)cw, (unsigned)ch, (unsigned)kr); hwforce = 0;
+    }
 }
 
 int rch_show_again(Recon *rc, int idx)      /* re-present a shown picture after a sub-picture / button change; non-zero = not done */

@@ -24,6 +24,7 @@ typedef struct {
     void *ov;
     void *sp;                    /* Sp * composited onto every shown frame (driver sets it) */                    /* hardware overlay display state (recon_hw.c) */
     void *hw;                    /* Rage MC path state (recon_hw.c), 0 = CPU path */
+    int tgt_have; unsigned tgt_x, tgt_y, tgt_w, tgt_h;   /* overlay destination = the viewer's video surface in display pixels (driver sets it); tgt_have = 0: fit into the whole display */
     long dbg_dec; int dbg_n;   /* debug: print raw MB records of decode #dbg_dec (DVDSTUB_MBDBG) */
 } Recon;
 
@@ -40,6 +41,7 @@ void rch_sync(Recon *rc, int idx);              /* copy picture buffer idx from 
 void rch_read(Recon *rc, int idx, rc_u8 *dst[3]); /* copy picture buffer idx from VRAM into caller buffers (same layout as rc->pl) */
 void rch_mark(const char *fmt, ...);        /* DVDSTUB_UDP diagnostics */
 int rch_show(Recon *rc, int idx);      /* show picture buffer idx through the scaler overlay (YUV 4:2:0, no conversion); works in both modes */
+void rch_set_target(Recon *rc, unsigned x, unsigned y, unsigned w, unsigned h);   /* new overlay destination rectangle (display pixels); moves a running overlay, otherwise used at the next OVL_ON */
 int rch_show_again(Recon *rc, int idx);   /* re-present a shown picture after a sub-picture / button change (0 = done) */
 void rch_stats(Recon *rc, unsigned long *s);    /* s[0..6]: batches, commands, residual clamps, vectors outside the picture, uploads, unsupported MBs, fixed-up blocks */
 /* shared block decode */
