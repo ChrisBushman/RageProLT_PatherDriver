@@ -35,6 +35,9 @@
 #ifndef RAGE_VSYNC_DEFAULT
 #define RAGE_VSYNC_DEFAULT    3   /* v-sync wait before a raw-copy present: 0 off, 1 poll (100% CPU), 3 sleep-then-spin (27% CPU); RAGE_GL_CONFIG key 9 overrides at run time (blind tearing test Nov 27: off tears, 1 and 3 do not) */
 #endif
+#ifndef RAGE_HANG_WATCHDOG
+#define RAGE_HANG_WATCHDOG    0   /* DEBUG ONLY: kernel thread that logs (and after 12 s panics) when fLock stays held; the G4 no-panic hang it was written for turned out to be a platform issue.  Never in release. */
+#endif
 #ifndef RAGE_DEBUG_PANIC
 #define RAGE_DEBUG_PANIC      0   /* DEBUG ONLY: a selector that panics on purpose, to test what the capture paths preserve. Never in release. */
 #endif

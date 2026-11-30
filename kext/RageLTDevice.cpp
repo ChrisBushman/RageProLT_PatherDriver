@@ -70,7 +70,11 @@ bool RageLTDevice::start(IOService *provider)
 
     logEvent(RAGE_EV_START, 0, RAGE_FEATURE_BITS, 0, 0, 0, 0);
     fPhase = 0; fPhaseSeq = 0; fWdStop = false; fWdDone = false;
+#if RAGE_HANG_WATCHDOG
     if (!IOCreateThread((IOThreadFunc)&RageLTDevice::wdThunk, this)) fWdDone = true;
+#else
+    fWdDone = true;                                                  /* no watchdog thread in a release build */
+#endif
     setProperty("RageLTFeatures", (unsigned long long)RAGE_FEATURE_BITS, 32);
     LOG("attached (skeleton, dormant): BAR0 %lu MB, engine off, no register access\n", (unsigned long)(fMap->getLength() >> 20));
     setProperty("IOAccelRevision", (unsigned long long)2, 32);
