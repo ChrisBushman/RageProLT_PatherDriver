@@ -610,7 +610,7 @@ static void t_texfmt8(void)
         texreset(); mach64_texture_deleted(0, t);
     }
     unsetenv("MACH64_TEX_NOY8");
-    /* YCbCr 4:2:2 (GL_APPLE_ycbcr_422): memory order [Cb Y0 Cr Y1] for 8_8_APPLE, [Y0 Cb Y1 Cr] for 8_8_REV_APPLE.  Quadrants: Y = eb/80/40/10 with neutral chroma
+    /* YCbCr 4:2:2 (GL_APPLE_ycbcr_422): memory order [Y0 Cb Y1 Cr] for 8_8_APPLE, [Cb Y0 Cr Y1] for 8_8_REV_APPLE (the layout DVD Player's decoder sends, verified on the MDD with ycbcr_test; the driver's byte order was fixed to it in 22e92d9 on Nov 27 -- this test still had the old, opposite layout and failed).  Quadrants: Y = eb/80/40/10 with neutral chroma
      * (greys) -- then a chroma probe: Y=0x80 with Cr high (V = 0xf0) must tint red, not blue (catches a U/V swap). */
     for (k = 0; k < 2; k++) {
         unsigned yv[4] = { 0xeb, 0x80, 0x40, 0x10 }, q, c;
@@ -618,8 +618,8 @@ static void t_texfmt8(void)
             q = yv[(y < 4 ? 0 : 2) + (x < 4 ? 0 : 1)];
             { unsigned cb = 0x80, cr = 0x80; if (y >= 4 && x >= 4) { cb = 0x80; cr = 0xf0; q = 0x80; }
               c = 0; (void)c;
-              if (k == 0) { yuv[y * 8 + x] = (unsigned short)((cb << 8) | q); yuv[y * 8 + x + 1] = (unsigned short)((cr << 8) | q); }
-              else        { yuv[y * 8 + x] = (unsigned short)((q << 8) | cb); yuv[y * 8 + x + 1] = (unsigned short)((q << 8) | cr); } }
+              if (k == 0) { yuv[y * 8 + x] = (unsigned short)((q << 8) | cb); yuv[y * 8 + x + 1] = (unsigned short)((q << 8) | cr); }       /* 8_8: Y0 Cb Y1 Cr */
+              else        { yuv[y * 8 + x] = (unsigned short)((cb << 8) | q); yuv[y * 8 + x + 1] = (unsigned short)((cr << 8) | q); } }       /* REV: Cb Y0 Cr Y1 */
         }
         t = mktex_typed(8, 8, 0x85B9, k ? 0x85BB : 0x85BA, yuv);
         default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
