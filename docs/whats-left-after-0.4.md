@@ -1,5 +1,7 @@
 # What is left for the driver (after release 0.4, Nov 30)
 
+**Resuming:** repo `ChrisBushman/RageProLT_PatherDriver`, branch `standalone-driver` (release v0.4 = 9f984ef). Rig: `ssh MDD` (sources `~/rage-p1`, `~/m0_rig.sh on|off|status`, `~/rungui.sh`, `~/mach64_arrange rage`); after any reboot run `tools/rig/redeploy_release.sh` + `tools/rig/inst_bundle.sh`, check `kextstat | grep ATIRageProLT`, and always reboot after installing the kext before rig tests. Regression run: `tools/rig/layout_exercise.sh OUTDIR 40 40 30 120` via `~/rungui.sh`, at 16 and 32 bpp (`cgmode ... force 16|32`). Release artifacts: tarballs of the kext, GL bundle, DVD bundle and RageStubFB built on the G4. The G4 was left rig OFF, Rage primary, 16 bpp.
+
 Supersedes the *status* of `remaining-work.md` (Nov 26) where they differ; that file's items were not all re-checked for this list, see the last section.
 Rig: G4 MDD with a PCI Rage LT Pro. No Lombard is available.
 
@@ -70,4 +72,3 @@ Status from `final-findings-nov27.md`, the re-notes and the git log. "Not found"
 - **D7 TV-out via the composite port:** no test found.
 - **A5 per-client 3D state:** `twod_bench` ran 2D and GL together (d7095fa) and a 2D client leak was fixed, but I did not find a stated result for the cross-client state-leak test or the save/restore cost. Design doc still lists per-client 3D state as not saved per context.
 - **C1 / C2 / C3:** C3 panel decode is done (39ceae0; panel behaviour cannot be tested here). I did not find results for C1 (what GA and GLEngine look up) or C2 (IOAccelerator base for a third-party kext) beyond `framework-integration.md`; not checked in detail.
-- **B1c / B3 / B2d details** in the older file's "proposed, awaiting agreement" lines were later acted on in part; the table above reflects what the commits show.
