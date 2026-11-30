@@ -136,7 +136,7 @@ IOReturn RageLTDevice::vramFree(uint32_t owner, uint32_t offset)
 {
     int rc;
     IOLockLock(fLock);
-    if (fEngineLive && fDmaPending) (void)dmaWait();
+    if (fEngineLive && chipLive()) (void)idleWait();            /* a present/fill/draw still in flight (they return before the engine finishes) may be reading or writing this block: drain before it can be reused (dmaWait alone covered DMA streams only) */
     if (fOvlOwner && fOvlOwner == owner && (fOvlOff == offset || (fOvlYuv && (fOvlU == offset || fOvlV == offset)))) { (void)ovlDisableLocked(); fOvlOwner = 0; }   /* the scaler must stop reading a block before it is freed */
     rc = rage_vram_free(&fVram, offset, owner);
     IOLockUnlock(fLock);
@@ -197,7 +197,11 @@ IOReturn RageLTDevice::newUserClient(task_t owningTask, void *securityID, UInt32
 #endif
     else return kIOReturnUnsupported;
     if (!c) return kIOReturnNoMemory;
-    if (!c->initWithTask(owningTask, securityID, type) || !c->attach(this) || !c->start(this)) { c->release(); return kIOReturnError; }
+    /* As IOService::newUserClient does: a client that attached but failed to start must be DETACHED before the release.  Released while still attached it stayed linked into this device's
+     * registry child set (a half-started entry, fDev = 0), and anything that walks the registry (IOServiceGetMatchingServices at every application launch) meets it. */
+    if (!c->initWithTask(owningTask, securityID, type)) { c->release(); return kIOReturnError; }
+    if (!c->attach(this)) { c->release(); return kIOReturnError; }
+    if (!c->start(this)) { c->detach(this); c->release(); return kIOReturnError; }
     *handler = c;
     return kIOReturnSuccess;
 }

@@ -22,6 +22,11 @@ syntax:
 	$(CXX) -fsyntax-only $(KCXX) $(KDEF) $(KINC) RageLTDevice.cpp
 	$(CXX) -fsyntax-only $(KCXX) $(KDEF) $(KINC) RageLTLogClient.cpp
 	$(CXX) -fsyntax-only $(KCXX) $(KDEF) $(KINC) RageLTSelfTest.cpp
+# Every object depends on every header (class layouts are shared between translation units: RageLTDevice::newUserClient allocates the clients with sizeof() from ITS view of the header,
+# the client's own code uses the size from its object).  Without this a tar-extracted tree whose header mtimes predate the objects built a kext with two different sizes for one class
+# (GL client: 0x3ec allocated, 0x404 written -> kernel heap overflow, zone mismatch on free; panics Nov 29).
+HDRS := $(wildcard *.h) $(wildcard ../common/*.h) $(wildcard ../config/*.h)
+$(OBJS): $(HDRS)
 %.o: %.cpp
 	$(CXX) -c $(KCXX) $(KDEF) $(KINC) $< -o $@
 kmod_glue.o: kmod_glue.c

@@ -91,6 +91,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
         uint8_t *c = (uint8_t *)ctx;
         uint32_t width = 0, height = 0, dw = 0, dh = 0, dbpp = 0;
         int wx = 0, wy = 0, ww = 0, wh = 0;
+        mach64_repaint_stop(pv);                          /* a re-attach (resize, full screen) tears the surface down below: the idle-repaint thread must not present from it meanwhile (restarted after the rebuild) */
         mach64_flush_batch(ctx);
         rgb_fence(&pv->rb);
         mach64_surf_unregister(pv);

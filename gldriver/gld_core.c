@@ -106,6 +106,15 @@ void mach64_init_state(mach64_priv *p)
     p->dirty |= MACH64_DIRTY_STATE;
 }
 
+/* ---- surface lock --------------------------------------------------- */
+/* One process-wide recursive lock for everything that rebuilds, frees or presents a window surface.  The idle-repaint thread presents on its own thread, and a context that cannot
+ * get VRAM frees OTHER contexts' surfaces (evict_offscreen); without a lock those overlapped a resize/re-attach/present on the main thread (stale geometry, a surface released
+ * under a present).  Recursive: mode_check -> build_surface -> evict.  Never held across mach64_repaint_stop (it joins the thread, which takes this lock). */
+static pthread_mutex_t g_sm; static pthread_once_t g_sm_once = PTHREAD_ONCE_INIT;
+static void sm_init(void) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&g_sm, &a); }
+static void sm_lock(void) { pthread_once(&g_sm_once, sm_init); pthread_mutex_lock(&g_sm); }
+static void sm_unlock(void) { pthread_mutex_unlock(&g_sm); }
+
 /* ---- surface --------------------------------------------------------- */
 /* Windowed contexts of this process.  VRAM is small (about 4.4 MB free at 1024x768x32): an app that creates a second GL view while an earlier one's window is not on
  * screen (Chess: a 740x680 view that is never shown, then the real 630x418 one) would fail with kCGLBadAlloc.  When a surface cannot be built, the surfaces of the other
@@ -140,7 +149,9 @@ static int evict_offscreen(mach64_priv *self)
 }
 
 /* (Re)build the kernel render target (+ Z) for the drawable size.  Called at attach and again after a display mode change. */
-int mach64_build_surface(gld_context *ctx)
+static int build_surface_impl(gld_context *ctx);
+int mach64_build_surface(gld_context *ctx) { int rc; sm_lock(); rc = build_surface_impl(ctx); sm_unlock(); return rc; }
+static int build_surface_impl(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     int rc;
@@ -181,7 +192,9 @@ int mach64_build_surface(gld_context *ctx)
 }
 
 /* 1 = fine to draw; 0 = a mode change is in progress or the surface could not be rebuilt: draw/present nothing. */
-int mach64_mode_check(gld_context *ctx)
+static int mode_check_impl(gld_context *ctx);
+int mach64_mode_check(gld_context *ctx) { int rc; sm_lock(); rc = mode_check_impl(ctx); sm_unlock(); return rc; }
+static int mode_check_impl(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     uint32_t g;
@@ -396,7 +409,9 @@ static int present_rects(mach64_priv *p)
     return 1;
 }
 
-void mach64_present(gld_context *ctx)
+static void present_impl(gld_context *ctx);
+void mach64_present(gld_context *ctx) { sm_lock(); present_impl(ctx); sm_unlock(); }
+static void present_impl(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (!p || !p->attached) return;
@@ -427,14 +442,16 @@ static void *repaint_thread(void *arg)
 {
     mach64_priv *p = (mach64_priv *)arg; uint32_t last = 0xffffffffu; int idle = 0;
     while (p->rp_run) {
-        uint32_t act;
-        usleep(100000);
+        uint32_t act; int sl;
+        for (sl = 0; sl < 10 && p->rp_run; sl++) usleep(10000);          /* 100 ms in slices: mach64_repaint_stop (attach/resize/detach) must not wait a whole tick */
         if (!p->rp_run) break;
         act = p->triangles + p->presents;
         if (act != last) { last = act; idle = 0; continue; }
         if (++idle < 3 || !p->attached || !p->win_mode || !p->rb.col_off) continue;
         idle = 0;
-        if (present_rects(p)) p->k2d_touched = 1;
+        sm_lock();
+        if (p->rp_run && p->attached && p->win_mode && p->rb.col_off && present_rects(p)) p->k2d_touched = 1;
+        sm_unlock();
     }
     return 0;
 }
