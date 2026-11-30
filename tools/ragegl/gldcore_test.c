@@ -13,7 +13,13 @@ static int fails, checks;
 #define H 128
 static uint32_t cbstore[8192];
 
-static uint16_t px(const uint8_t *img, int x, int y) { const uint8_t *p = img + ((uint32_t)y * W + (uint32_t)x) * 2u; return (uint16_t)(p[0] | (p[1] << 8)); }
+static int g_555;     /* the colour target is ARGB1555 (the scanout is 16 bpp / thousands of colours): px() converts to RGB565 so the checks below hold at both depths */
+static uint16_t px(const uint8_t *img, int x, int y)
+{
+    const uint8_t *p = img + ((uint32_t)y * W + (uint32_t)x) * 2u; unsigned c = (unsigned)(p[0] | (p[1] << 8));
+    if (g_555) { unsigned g5 = (c >> 5) & 31u; c = (((c >> 10) & 31u) << 11) | (((g5 << 1) | (g5 >> 4)) << 5) | (c & 31u); }
+    return (uint16_t)c;
+}
 static int r5(uint16_t c) { return (c >> 11) & 31; }
 static int g6(uint16_t c) { return (c >> 5) & 63; }
 static int b5(uint16_t c) { return c & 31; }
@@ -39,6 +45,7 @@ int main(void)
     rgb_t b; m64_cmdbuf cb; m64_state st; m64_vertex v0, v1, v2, v3; uint8_t *img = malloc(W * H * 2); uint16_t c; int i, rc;
     if (rgb_open(&b)) { printf("cannot open the backend\n"); return 99; }
     CHECK("surface with Z", rgb_surface(&b, W, H, 2, 1) == 0);
+    g_555 = b.fmt555; printf("      colour target: %s\n", g_555 ? "1555" : "565");
     /* ---- 1. gouraud ---- */
     rgb_fill(&b, 0, 0, W, H, 0);
     base_state(&st);
