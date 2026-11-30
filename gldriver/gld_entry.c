@@ -95,7 +95,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
         rgb_fence(&pv->rb);
         mach64_surf_unregister(pv);
         rgb_release(&pv->rb);
-        pv->attached = 0; pv->win_mode = 0; pv->offscreen = 0; pv->win_x = pv->win_y = 0;
+        pv->attached = 0; pv->win_mode = 0; pv->offscreen = 0; pv->win_x = pv->win_y = 0; pv->bk_scale = 0; pv->win_w = pv->win_h = 0;
         if (type == 0x35) {          /* CGL off-screen drawable: descriptor words = width, height, rowbytes, base address (cgl_offscreen on the G4); never shown on the scanout */
             if (!d[0] || !d[1] || d[0] > 2048 || d[1] > 2048 || !d[3] || d[2] < d[0] * 4u) return 0x2715;      /* not a layout we understand: refuse so GLEngine uses another renderer */
             width = d[0]; height = d[1]; pv->offscreen = 1; pv->off_rowbytes = d[2]; pv->off_base = d[3];
@@ -110,6 +110,9 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
             return 0x2715;
         } else if (!rgb_display(&pv->rb, &dw, &dh, &dbpp) && dw && dh) { width = dw; height = dh; }   /* full screen */
         if (!width || !height) return 0x2715;
+        if (pv->win_mode && pv->bk_set && (pv->bk_w != width || pv->bk_h != height) && !getenv("RAGE_NO_BACKING")) {      /* the app draws at bk_w x bk_h: that is the target; the present stretches it over the window */
+            pv->win_w = width; pv->win_h = height; width = pv->bk_w; height = pv->bk_h; pv->bk_scale = 1;
+        }
         pv->fb_w = width; pv->fb_h = height;
         if (mach64_build_surface(ctx)) return 0x2720;
         mach64_repaint_start(pv);                                  /* windowed contexts only */
@@ -212,17 +215,34 @@ int gldGetVersion(int *v0, int *v1, int *v2, int *v3)
 
 int gldGetError(gld_context *ctx) { (void)ctx; return 0; }
 
+static void int_log(const char *what, gld_context *ctx, uint32_t pname, uint32_t value)   /* debug: RAGE_SETINT=<file> logs every gldGetInteger/gldSetInteger */
+{
+    static const char *fn = (const char *)1; FILE *f;
+    if (fn == (const char *)1) fn = getenv("RAGE_SETINT");
+    if (!fn || !(f = fopen(fn, "a"))) return;
+    fprintf(f, "%s ctx %p pname 0x%x (%u) value 0x%x", what, (void *)ctx, pname, pname, value);
+    if (value > 0x10000u && value < 0xc0000000u && !(value & 3u)) { const uint32_t *q = (const uint32_t *)(uintptr_t)value; fprintf(f, "  [*value: %08x %08x %08x %08x]", q[0], q[1], q[2], q[3]); }
+    fprintf(f, "\n"); fclose(f);
+}
 int gldGetInteger(gld_context *ctx, uint32_t pname, int *params)
 {
     /* GLEngine never calls this for the texture caps (GL_MAX_TEXTURE_SIZE comes
      * from the drawable descriptor +0xb2, set in gldAttachDrawable). */
-    (void)ctx;
+    int_log("GET", ctx, pname, (uint32_t)(uintptr_t)params);
     if (params) *params = 0;
     return 0;
 }
 
 int gldSetInteger(gld_context *ctx, uint32_t pname, int value)
-{ (void)ctx; return 0; }
+{
+    int_log("SET", ctx, pname, (uint32_t)value);
+    if (pname == 0x12au && ctx && ctx->backend && value) {       /* back-buffer size: {7, width, height}; the stock Rage 128 driver stores these 3 words (ctx+0x50) and hands them to its kernel surface at attach */
+        mach64_priv *pv = MACH64_PRIV(ctx); const uint32_t *q = (const uint32_t *)(uintptr_t)(uint32_t)value;
+        if ((uint32_t)value > 0x10000u && !((uint32_t)value & 3u) && q[1] >= 16u && q[2] >= 16u && q[1] <= 2048u && q[2] <= 2048u) { pv->bk_set = 1; pv->bk_w = q[1]; pv->bk_h = q[2]; }
+        else pv->bk_set = 0;
+    }
+    return 0;
+}
 
 /* gldInitDispatch: initial dispatch-table setup (pairs with gldUpdateDispatch).
  * Install our render slots so the table is usable from the start. */
@@ -394,7 +414,7 @@ int gldModifyTexture(void *ctx, void *t, uint32_t a3)
     rage_fill_descriptor((gld_context *)ctx);
     mach64_texture_bound(t);                /* this texture is now the current one */
     if (a3 & 0x80)                          /* image dirty: upload at next draw    */
-        mach64_texture_dirtied(t);
+        mach64_texture_dirtied(ctx, t);
     return 0;
 }
 int gldModifyTextureLevel(void *ctx, void *t, uint32_t a3, uint32_t lvl, uint32_t a5, uint32_t a6, uint32_t a7)
@@ -405,7 +425,7 @@ int gldModifyTextureLevel(void *ctx, void *t, uint32_t a3, uint32_t lvl, uint32_
      * mach64_upload skips it when nothing changed. */
     (void)a3; (void)lvl; (void)a5; (void)a6; (void)a7;
     rage_fill_descriptor((gld_context *)ctx);
-    mach64_texture_dirtied(t);
+    mach64_texture_dirtied(ctx, t);
     return 0;
 }
 int gldGetTextureLevel(void *ctx, void *t, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7)

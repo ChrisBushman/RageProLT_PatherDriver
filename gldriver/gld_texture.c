@@ -85,6 +85,7 @@ void mach64_tex_invalidate_all(void)
 }
 
 static void           *g_pending[16];   /* texobjs image-dirtied, to upload next draw */
+static void           *g_pending_ctx[16]; /* the context that queued each one: only that context's draws take it (GL serialises a context, not the process; another context's thread must never touch a texture that may be deleted under it) */
 static int             g_npending;
 
 static uint32_t tex_align(uint32_t bytes) { return (bytes + 31u) & ~31u; }
@@ -162,13 +163,22 @@ static mach64_tex_slot *slot_alloc(uint32_t key, uint32_t w, uint32_t h, uint32_
 /* gldModifyTexture(a3&0x80): queue this texobj for upload at the next draw (its
  * state object isn't populated until then).  gldModifyTexture is NOT a bind hook
  * -- binding is read from the gli at draw time. */
-void mach64_texture_dirtied(void *texobj)
+void mach64_texture_dirtied(void *ctx, void *texobj)
 {
     int i;
     if (!texobj) return;
     TEX_LOCK();
-    for (i = 0; i < g_npending; i++) if (g_pending[i] == texobj) { TEX_UNLOCK(); return; }
-    if (g_npending < 16) g_pending[g_npending++] = texobj;
+    for (i = 0; i < g_npending; i++) if (g_pending[i] == texobj) { g_pending_ctx[i] = ctx; TEX_UNLOCK(); return; }
+    if (g_npending < 16) { g_pending_ctx[g_npending] = ctx; g_pending[g_npending++] = texobj; }
+    TEX_UNLOCK();
+}
+/* a texture that is deleted must not stay queued: the next draw would read the freed object (DVD Player crash, mach64_upload+0x26c, garbage state pointer) */
+static void pending_purge(void *texobj)
+{
+    int i, j = 0;
+    TEX_LOCK();
+    for (i = 0; i < g_npending; i++) if (g_pending[i] != texobj) { g_pending[j] = g_pending[i]; g_pending_ctx[j] = g_pending_ctx[i]; j++; }
+    g_npending = j;
     TEX_UNLOCK();
 }
 void mach64_texture_bound(void *texobj) { (void)texobj; }   /* no bind hook; see gli */
@@ -178,6 +188,7 @@ static void vol_cache_drop(uint32_t state);
 static void cpu_free(mach64_tex_slot *s) { int k; g_tex_epoch++; free(s->cpu); s->cpu = 0; for (k = 0; k < 12; k++) { free(s->cpul[k]); s->cpul[k] = 0; } }
 void mach64_texture_deleted(gld_context *ctx, void *texobj)
 {
+    pending_purge(texobj);
     g_tex_epoch++;
     mach64_tex_slot *s; int used;
     /* A draw that sampled this texture may still sit in the unsubmitted batch: submit it before the VRAM is returned (the kernel validates texture offsets against the
@@ -448,6 +459,13 @@ static int mach64_upload(gld_context *ctx, void *texobj)
         nlevels++;
     }
     if (!nlevels) { int k; for (k = 0; k < 12; k++) free(dec_bufs[k]); return 0; }
+    {   static const char *tl = (const char *)1; static unsigned ntl;          /* debug: RAGE_TEXLOG=<file> logs every texture upload (capped) */
+        if (tl == (const char *)1) tl = getenv("RAGE_TEXLOG");
+        if (tl && ntl < 1500u) { FILE *f = fopen(tl, "a");
+            if (f) { int k; for (k = 0; k < nlevels && k < 2; k++) { const unsigned char *r = s + 0x9c + (base_lod + (uint32_t)k) * 0x14; const unsigned char *src = (const unsigned char *)(uintptr_t)lvl[k].src; uint32_t sum0 = 0, sum1 = 0, i, mid = lvl[k].h / 2, rb = tex_src_bytes(lvl[k].w, 1, (uint16_t)lvl[k].fmt, (uint16_t)lvl[k].type);
+                    if (rb > 64u) rb = 64u; for (i = 0; i < rb; i++) { sum0 += src[i]; sum1 += src[(size_t)mid * tex_src_bytes(lvl[k].w, 1, (uint16_t)lvl[k].fmt, (uint16_t)lvl[k].type) + i]; }
+                    fprintf(f, "TEX %u tex %p lvl %d %ux%u fmt 0x%x type 0x%x clientstorage %u rowlen %u ypitch %u rect %u state0 0x%08x sum_row0 %u sum_row_mid %u\n", ntl, texobj, k, lvl[k].w, lvl[k].h, lvl[k].fmt, lvl[k].type, (unsigned)(r[0x07] & 1u), (unsigned)*(const uint16_t *)(r + 0x08), ypitch[k], (unsigned)((*(const uint32_t *)s >> 16) & 0xfu), (unsigned)*(const uint32_t *)s, sum0, sum1); }
+                fclose(f); ntl++; } } }
     for (L = 0; L < nlevels; L++) if (ypitch[L]) tex_invalidate_rows(lvl[L].src, lvl[L].w * 2u, ypitch[L] * 2u, lvl[L].h);   /* video frames: drop cached lines of the previous picture before the CPU reads them */
     /* Unchanged re-upload of a resident texture: nothing to do. */
     {   uint32_t h1 = 0, h2 = 0, hl = 0, k; mach64_tex_slot *ex;
@@ -981,10 +999,12 @@ static int bind_texture_full(gld_context *ctx)
      * serialise uploads.  Under Path B the upload routes through the kext selector
      * (mach64_blit_texels), NOT the host-data blit -- so texturing is fully enabled. */
     for (;;) {
-        void *pend = 0;
+        void *pend = 0; int pi;
         if (!*(volatile int *)&g_npending) break;     /* nothing queued (the common case): skip the lock round trip, 2 mutex ops per primitive otherwise */
         TEX_LOCK();
-        if (g_npending) pend = g_pending[--g_npending];
+        for (pi = g_npending - 1; pi >= 0; pi--) if (g_pending_ctx[pi] == (void *)ctx) {      /* this context's newest queued texture */
+            int q; pend = g_pending[pi]; for (q = pi; q + 1 < g_npending; q++) { g_pending[q] = g_pending[q + 1]; g_pending_ctx[q] = g_pending_ctx[q + 1]; } g_npending--; break;
+        }
         TEX_UNLOCK();
         if (!pend) break;
         mach64_upload(ctx, pend);
@@ -1691,6 +1711,6 @@ int mach64_copy_tex_sub(gld_context *ctx, void *texobj, int face, uint32_t level
         if (bpp == 1u) o[0] = (unsigned char)R; else { o[0] = (unsigned char)R; o[1] = (unsigned char)G; o[2] = (unsigned char)B; if (bpp == 4u) o[3] = 255; }
     }
     mach64_cb_close(ctx, cbw, 0);
-    mach64_texture_dirtied(texobj);
+    mach64_texture_dirtied((void *)ctx, texobj);
     return 0;
 }

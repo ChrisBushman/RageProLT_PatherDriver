@@ -96,6 +96,8 @@ typedef struct {
     uint32_t   fb_w, fb_h;         /* drawable size */
     uint32_t   win_x, win_y;       /* window content origin on the Rage's display (present destination) */
     uint32_t   win_mode;           /* 1 = a window (present at win_x,win_y), 0 = full screen */
+    uint32_t   bk_set, bk_w, bk_h; /* CGL parameter 0x12a {7, w, h} (gldSetInteger): the app renders at w x h and expects the system to scale that surface to the window (Apple DVD Player / AltiVec DVD driver: 720x480 into a larger window) */
+    uint32_t   bk_scale, win_w, win_h; /* 1 = window-mode backing size in force: the target is bk_w x bk_h, win_w x win_h is the window's real size (present stretches the target over it) */
     uint32_t   offscreen;          /* 1 = CGL off-screen context (attach type 0x35): never presented to the scanout; glFinish/CGLFlushDrawable copy the target into the app's memory */
     uint32_t   off_base, off_rowbytes;   /* the app's system-memory drawable (descriptor words 3 and 2): top-down ARGB8888 rows */
     uint32_t   cgs_win, cgs_surf;
@@ -210,7 +212,7 @@ int  mach64_ctl0c(gld_context *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_
 int  mach64_ctl10(gld_context *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 int  mach64_ctl14(gld_context *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 int  mach64_ctl08(void *rb_ctx, int x, int y, int w, int h, unsigned format, unsigned type, void *pixels);
-void mach64_texture_dirtied(void *texobj);
+void mach64_texture_dirtied(void *ctx, void *texobj);
 void mach64_texture_bound(void *texobj);
 void mach64_texture_deleted(gld_context *ctx, void *texobj);
 

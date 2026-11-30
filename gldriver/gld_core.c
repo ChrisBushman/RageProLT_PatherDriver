@@ -152,13 +152,13 @@ int mach64_build_surface(gld_context *ctx)
         p->scr_w = dw; p->scr_h = dh;
         p->fs_scale = (!p->win_mode && !p->offscreen && dw && dh && (p->fb_w < dw || p->fb_h < dh)) ? 1u : 0u;      /* FS_SCALE: a smaller full-screen drawable is stretched to the scanout */
         if (p->offscreen) want = 4u;                                                                   /* off-screen: full-precision ARGB8888 target (falls back to 16 bpp below if the VRAM does not allow it) */
-        if (p->fs_scale) want = 2u;                                                                    /* a 4 KB-pitch 32 bpp texture is ~30x slower to sample (387 ms vs 13 ms per 1024x768, measured): stretch from a 16 bpp target */
+        if (p->fs_scale || p->bk_scale) want = 2u;                                                                    /* a 4 KB-pitch 32 bpp texture is ~30x slower to sample (387 ms vs 13 ms per 1024x768, measured): stretch from a 16 bpp target */
         p->use_ovl = (p->fs_scale && rgb_overlay_wanted(&p->rb, p->fb_w)) ? 1u : 0u;                  /* overlay present: no engine time per frame; falls back to the quad if the kernel refuses */
         p->rb.dbl = (int)p->use_ovl; p->rb.ovl_fail = 0;
-        p->rb.pot_pitch = p->fs_scale ? 1u : 0u;                                                      /* the quad samples the target as a power-of-two texture */
+        p->rb.pot_pitch = (p->fs_scale || p->bk_scale) ? 1u : 0u;                                      /* the quad samples the target as a power-of-two texture */
         {   int attempt;
             for (attempt = 0; attempt < 2; attempt++) {
-                p->rb.pot_pitch = p->fs_scale ? 1u : 0u;
+                p->rb.pot_pitch = (p->fs_scale || p->bk_scale) ? 1u : 0u;
                 rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, want, 1);
                 if (rc && want == 4u) { p->rb.pot_pitch = 1; rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, 2, 1); }
                 if (!rc || attempt || !p->win_mode || !evict_offscreen(p)) break;       /* out of VRAM: free the off-screen windows' surfaces and try once more */
@@ -267,14 +267,18 @@ int mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_verte
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (!p->attached) return 0;
-    { static const char *tl = (const char *)1; static unsigned ntl;     /* debug: RAGE_TRILOG=<file> logs the screen-space box of the first triangles (capped) */
+    { static const char *tl = (const char *)1; static unsigned ntl;     /* debug: RAGE_TRILOG=<file> logs one line per distinct draw state (texture/blend registers, vertex colour, screen box) */
+      static uint32_t seen[256][8]; static unsigned nseen;
       if (tl == (const char *)1) tl = getenv("RAGE_TRILOG");
-      if (tl && ntl < 3000u) { FILE *f = fopen(tl, "a");
-        if (f) { int xs[3], ys[3], i, x0, x1, y0, y1; const m64_vertex *vv[3]; vv[0] = v0; vv[1] = v1; vv[2] = v2;
-          for (i = 0; i < 3; i++) { xs[i] = (int16_t)(vv[i]->x_y >> 16); ys[i] = (int16_t)(vv[i]->x_y & 0xffff); }
-          x0 = x1 = xs[0]; y0 = y1 = ys[0]; for (i = 1; i < 3; i++) { if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i]; if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i]; }
-          fprintf(f, "TRI %u drawable %ux%u win %d fs %u textured %d tex_size_pitch 0x%08x box x %d..%d y %d..%d (px) st0 %08x,%08x\n", ntl, p->fb_w, p->fb_h, (int)p->win_mode, p->fs_scale, (int)p->hw.textured, (unsigned)p->hw.tex_size_pitch, x0 / 4, x1 / 4, y0 / 4, y1 / 4, (unsigned)v0->s, (unsigned)v0->t);
-          fclose(f); ntl++; } } }
+      if (tl && nseen < 256u && ntl < 3000u) {
+        int xs[3], ys[3], i, x0, x1, y0, y1; const m64_vertex *vv[3]; uint32_t sg[8]; unsigned k; vv[0] = v0; vv[1] = v1; vv[2] = v2;
+        for (i = 0; i < 3; i++) { xs[i] = (int16_t)(vv[i]->x_y >> 16); ys[i] = (int16_t)(vv[i]->x_y & 0xffff); }
+        x0 = x1 = xs[0]; y0 = y1 = ys[0]; for (i = 1; i < 3; i++) { if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i]; if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i]; }
+        sg[0] = (uint32_t)p->hw.tex_size_pitch; sg[1] = (uint32_t)p->hw.tex_scale_3d; sg[2] = (uint32_t)p->hw.tex_cntl; sg[3] = (uint32_t)p->hw.tex_fmt; sg[4] = (uint32_t)p->hw.scale_3d_cntl; sg[5] = v0->argb; sg[6] = (uint32_t)((x1 / 4 - x0 / 4) | ((y1 / 4 - y0 / 4) << 16)); sg[7] = (uint32_t)p->hw.textured;
+        for (k = 0; k < nseen; k++) if (!memcmp(seen[k], sg, sizeof sg)) break;
+        if (k == nseen) { FILE *f = fopen(tl, "a"); memcpy(seen[nseen++], sg, sizeof sg);
+          if (f) { fprintf(f, "STATE %u drawable %ux%u win %d textured %u tex_size_pitch 0x%08x tex_scale_3d 0x%08x tex_cntl 0x%08x tex_fmt 0x%08x scale_3d_cntl 0x%08x argb 0x%08x box x %d..%d y %d..%d (px) st0 %08x,%08x\n", nseen, p->fb_w, p->fb_h, (int)p->win_mode, sg[7], sg[0], sg[1], sg[2], sg[3], sg[4], sg[5], x0 / 4, x1 / 4, y0 / 4, y1 / 4, (unsigned)v0->s, (unsigned)v0->t); fclose(f); ntl++; } } }
+    }
     mach64_frame_start(ctx);
     if (!p->attached) return 0;
     mach64_zs_prepare(ctx);                          /* put the stencil/depth planes where this draw needs them */
@@ -343,15 +347,28 @@ static int present_rects(mach64_priv *p)
     if (p->win_mode && p->cgs_win) {
         if (!p->rb.col_off) return 0;                                /* surface freed for another context */
         int wx = 0, wy = 0, ww = 0, wh = 0, n, i; short vr[16][4];
-        if (mach64_cgs_resolve_bounds(p->cgs_win, p->cgs_surf, 0, &wx, &wy, &ww, &wh) && ww == (int)p->fb_w && wh == (int)p->fb_h) {
+        int W = (int)(p->bk_scale ? p->win_w : p->fb_w), H = (int)(p->bk_scale ? p->win_h : p->fb_h);        /* the window's real size (the target is smaller when a back-buffer size is in force) */
+        if (mach64_cgs_resolve_bounds(p->cgs_win, p->cgs_surf, 0, &wx, &wy, &ww, &wh) && ww == W && wh == H) {
             p->win_x = (uint32_t)wx; p->win_y = (uint32_t)wy;
         }
-        n = mach64_cgs_visible_rects(p->cgs_win, p->cgs_surf, (int)p->win_x, (int)p->win_y, (int)p->fb_w, (int)p->fb_h, vr, 16);
+        n = mach64_cgs_visible_rects(p->cgs_win, p->cgs_surf, (int)p->win_x, (int)p->win_y, W, H, vr, 16);
         if (g_ptrace_fn) ptrace_log(p, n, vr);
         if (n == 0 || n == -2) return 0;                              /* completely covered, or the window is not on screen (blitting it would leave stale pixels the window server never repaints) */
         if (n > 0) {
-            for (i = 0; i < n; i++)
-                rgb_present(&p->rb, vr[i][0] - (int)p->win_x, vr[i][1] - (int)p->win_y, vr[i][2], vr[i][3], vr[i][0], vr[i][1]);
+            for (i = 0; i < n; i++) {
+                if (!p->bk_scale) { rgb_present(&p->rb, vr[i][0] - (int)p->win_x, vr[i][1] - (int)p->win_y, vr[i][2], vr[i][3], vr[i][0], vr[i][1]); continue; }
+                {   /* stretch the target over the window: the visible rectangle maps to a source rectangle (floor/ceil so adjacent rectangles leave no gap) */
+                    int lx = vr[i][0] - (int)p->win_x, ly = vr[i][1] - (int)p->win_y, rx = lx + vr[i][2], by = ly + vr[i][3];
+                    int sx0 = lx * (int)p->fb_w / W, sy0 = ly * (int)p->fb_h / H, sx1 = (rx * (int)p->fb_w + W - 1) / W, sy1 = (by * (int)p->fb_h + H - 1) / H;
+                    if (sx1 > (int)p->fb_w) sx1 = (int)p->fb_w; if (sy1 > (int)p->fb_h) sy1 = (int)p->fb_h;
+                    if (sx1 <= sx0 || sy1 <= sy0) continue;
+                    { static const char *sl2 = (const char *)1; static unsigned nsl;      /* debug: RAGE_SCALELOG=<file> logs the first scaled presents */
+                      if (sl2 == (const char *)1) sl2 = getenv("RAGE_SCALELOG");
+                      if (sl2 && nsl < 600u) { FILE *f = fopen(sl2, "a"); if (f) { fprintf(f, "SCALED %u rect %d/%d src %d,%d %dx%d -> dst %d,%d %dx%d (target %ux%u window %dx%d at %u,%u)\n", nsl, i, n, sx0, sy0, sx1 - sx0, sy1 - sy0, vr[i][0], vr[i][1], vr[i][2], vr[i][3], p->fb_w, p->fb_h, W, H, p->win_x, p->win_y); fclose(f); nsl++; } } }
+                    if (rgb_present_scaled(&p->rb, sx0, sy0, sx1 - sx0, sy1 - sy0, vr[i][0], vr[i][1], vr[i][2], vr[i][3], 1))
+                        rgb_present(&p->rb, sx0, sy0, sx1 - sx0 < vr[i][2] ? sx1 - sx0 : vr[i][2], sy1 - sy0 < vr[i][3] ? sy1 - sy0 : vr[i][3], vr[i][0], vr[i][1]);      /* the kernel refused: unscaled copy */
+                }
+            }
             return 1;
         }
     }
