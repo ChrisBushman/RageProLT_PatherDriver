@@ -382,6 +382,42 @@ static void t_tex_replace(void)
     CHECK("texture deleted + disabled: plain geometry still draws", ch(px(60, 59), 16) > 200);
 }
 
+/* More live textures than the old 64-entry slot table held: every texture must keep its own image (a full table returned no region and the draw sampled garbage/white).
+ * 200 solid 8x8 textures, all alive at once, each drawn into its own cell and checked right after. */
+static void t_tex_many(void)
+{
+    enum { N = 200 };
+    static void *tx[N]; static unsigned char *dd[N]; int i, bad = 0, first_bad = -1;
+    default_state(); sync(); clear_rt(0);
+    for (i = 0; i < N; i++) {
+        int x, k; dd[i] = malloc(8 * 8 * 3);
+        for (k = 0; k < 64; k++) { dd[i][k * 3] = (unsigned char)(20 + (i * 7) % 200); dd[i][k * 3 + 1] = (unsigned char)(20 + (i * 13) % 200); dd[i][k * 3 + 2] = (unsigned char)(20 + (i * 29) % 200); }
+        (void)x;
+        tx[i] = mktex(8, 8, 0x1907, dd[i], (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+    }
+    for (i = 0; i < N; i++) {
+        int cx = 8 + (i % 20) * 12, cy = 8 + (i / 20) * 12;
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        tquad(cx, cy, cx + 10, cy + 10, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        if (!isclr(px(cx + 5, cy + 5), dd[i][0], dd[i][1], dd[i][2])) { bad++; if (first_bad < 0) first_bad = i; }
+    }
+    printf("    (%d of %d textures wrong, first bad index %d)\n", bad, N, first_bad);
+    CHECK("200 live textures: every one draws its own image (slot table > 64)", bad == 0);
+    /* a second pass over all of them, after the table has been full of live entries */
+    bad = 0;
+    for (i = N - 1; i >= 0; i--) {
+        int cx = 8 + (i % 20) * 12, cy = 8 + (i / 20) * 12;
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        tquad(cx, cy, cx + 10, cy + 10, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        if (!isclr(px(cx + 5, cy + 5), dd[i][0], dd[i][1], dd[i][2])) bad++;
+    }
+    CHECK("200 live textures: second pass in reverse order", bad == 0);
+    texreset();
+    for (i = 0; i < N; i++) { mach64_texture_deleted(0, tx[i]); free(dd[i]); }
+    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+    CHECK("200 live textures: after deleting them all, geometry still draws", ch(px(60, 59), 16) > 200);
+}
+
 /* ------------------------------------------------------------- multitexture
  * Unit 1 in the fake gli (offsets recovered with tools/mach64_mtexscan): enable word 0x67c4 (bit 3), env mode 0x67c8 (GL enum in the high half), bound texobj
  * 0x1575c; per-vertex coordinates S/w,T/w at +0x90/+0x94 (unit 0: +0x80/+0x84). */
@@ -1429,7 +1465,7 @@ static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"stencil_agree", t_stencil_agree}, {"stencil_random", t_stencil_random}, {"stencil_persist", t_stencil_persist}, {"stencil_clear", t_stencil_clear}, {"stencil_scissor", t_stencil_scissor},
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
-    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx}, 
+    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx}, 
 };
 
 int main(int argc, char **argv)

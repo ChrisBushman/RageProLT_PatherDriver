@@ -15,7 +15,7 @@
 #define TEX_LOCK()
 #define TEX_UNLOCK()
 #define GLD_TRACE(...) ((void)0)
-#define MACH64_TEX_SLOTS      64
+#define MACH64_TEX_SLOTS      512             /* live GL textures per process (was 64: the 65th texture got no slot and drew white/garbage; games bind 60-70 textures per frame) */
 #define MACH64_BLIT_MAX       768u            /* (kept: largest texture width the hardware path was proven for) */
 
 /* rsize = bytes actually reserved for this region (>= w*h*4, 32B-aligned).
@@ -94,11 +94,14 @@ static uint32_t tex_key(const void *texobj)
 {
     return texobj ? *(const uint32_t *)((const unsigned char *)texobj + 0x30) : 0;
 }
+static uint16_t g_slot_hint[128];           /* key hash -> slot index of the last hit: the table is scanned only on a miss (the hint is always verified against the slot's key) */
 static mach64_tex_slot *slot_find(uint32_t key)
 {
-    int i;
+    int i; unsigned h;
     if (!key) return 0;
-    for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].key == key) return &g_slots[i];
+    h = (key >> 4) & 127u;
+    i = g_slot_hint[h]; if (i < MACH64_TEX_SLOTS && g_slots[i].key == key) return &g_slots[i];
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].key == key) { g_slot_hint[h] = (uint16_t)i; return &g_slots[i]; }
     return 0;
 }
 
