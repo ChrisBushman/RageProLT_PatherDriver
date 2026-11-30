@@ -37,5 +37,37 @@ Rig: G4 MDD with a PCI Rage LT Pro. No Lombard is available.
 - Debug-only code stays out of release (`RAGE_HANG_WATCHDOG`, `RAGE_DEBUG_*` default 0; `make checkfp`).
 - Memory/notes: findings are in `docs/re-notes/dvd-player-fullscreen-gl.md`.
 
-## 6. Older checklist (`remaining-work.md`): not re-checked for this list
-Open items there that I did not re-verify: B2 sleep/wake (B2a-e proposals), B3 windowed-GL protocol, B5 FS_SCALE, B6 GL front-end scaler / paletted textures / stencil, B7 ARB programs, B1d `gld_renderer_info` layout fix, D7 TV-out via composite, C1/C2/C3 investigations, A5 per-client 3D state leak test, A6 off-display GL context (noted there as a BUG in `final-findings-nov27.md`). Check each against `final-findings-nov27.md` before relying on it.
+## 6. The Nov 26 checklist (`remaining-work.md`) item by item
+Status from `final-findings-nov27.md`, the re-notes and the git log. "Not found" means I looked and found no result, not that none exists.
+
+**Closed or out of scope:** A1 screen-saver wedge (not reproduced); A3 bus-master wedge; A4 / D1 / D2 (Lombard only); B9 interrupt completion (polling stays; v-sync is sleep-then-spin, default since Nov 27); D4 hardware cursor check (cursor over the overlay is still open in `apple-ndrv-framebuffer.md` D4: on the G4 the software cursor is hidden by the overlay).
+
+**Done:**
+| Item | Result |
+|---|---|
+| A2 / L9 / O4 byte-order reconcile | reconciled from documents (923d83c) |
+| A6 off-display GL context | bug found and fixed (type 0x35 off-screen contexts); `cgl_offscreen` passes |
+| B1a Quartz study | done (`quartz-acceleration-study.md`) |
+| B1b 2D client | built; about 36% less WindowServer CPU when scrolling, at most 10% for window moves |
+| B1d `gld_renderer_info` layout | fixed, host test added |
+| B1f windowserver.log | read |
+| B1g memory-to-screen blit | not worth building; WindowServer write-combine measured, left off |
+| B2 a, c, e, f (+b on demand) | gate, host test (72,085 checks), `sleep_sim` 19/19, aperture-endian check |
+| B4 overlay and scaler | built (0.2), YUV overlay, now used by DVD |
+| B5 FS_SCALE | policy built; blind A/B overlay vs bilinear quad showed no visible difference |
+| B6 paletted textures, stencil | tested / implemented (`gl-feature-audit.md`, `gld_stencil.c`) |
+| B8 DMA texture upload | dropped; write-combine upload is the default |
+| B10 DVD assist | done, see section 2 for what is still open |
+| D3 soak, D5 depths | passed; the stub offers only 16 bpp (5-5-5) and 32 bpp |
+| Windowed GL (B3) in effect | windowed GL works (0.3 fixes); whether the "type-1 stock layout" protocol was implemented as written was not re-checked |
+
+**Still open, or result not found:**
+- **B2d real system sleep:** the MDD does not wake with the Rage card installed, even with none of our kexts loaded; unknown whether the card or the machine is the cause (a test with the card physically removed would tell). The wake path is verified only by `pm_test` and `sleep_sim`.
+- **B7 ARB fragment programs:** deferred (`todo-arb-fragment-program.md`); `gl_probe` fails 1 of 129 because programs are accepted but not executed.
+- **B6 front-end scaler blit:** `apple-ndrv-framebuffer.md` still lists it as an unchanged gap.
+- **B1e Quartz Extreme enable experiment:** proposed only if 2D is not enough, "last" per the user; not done. Per the study QE at 32 bpp does not fit 8 MB.
+- **D6 full regression pass** (T3, performance, GL suite, soak): not done as a whole. Before 0.4 I ran the four demos at 16 and 32 bpp; the GL suite 291/0 was run on the rebuilt kext before the release rebuild. T3 and a long soak were not re-run.
+- **D7 TV-out via the composite port:** no test found.
+- **A5 per-client 3D state:** `twod_bench` ran 2D and GL together (d7095fa) and a 2D client leak was fixed, but I did not find a stated result for the cross-client state-leak test or the save/restore cost. Design doc still lists per-client 3D state as not saved per context.
+- **C1 / C2 / C3:** C3 panel decode is done (39ceae0; panel behaviour cannot be tested here). I did not find results for C1 (what GA and GLEngine look up) or C2 (IOAccelerator base for a third-party kext) beyond `framework-integration.md`; not checked in detail.
+- **B1c / B3 / B2d details** in the older file's "proposed, awaiting agreement" lines were later acted on in part; the table above reflects what the commits show.
