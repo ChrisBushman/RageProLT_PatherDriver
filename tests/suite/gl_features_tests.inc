@@ -311,7 +311,7 @@ static void t_paletted(void)
     tquad(0, 0, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("paletted: index 0 -> palette red, index 1 -> palette green", isclr(px(16, 16), 255, 0, 0) && isclr(px(48, 16), 0, 255, 0));
     pal[0] = 0; pal[2] = 255;                                                          /* the palette changes: entry 0 becomes blue; same indices -> must re-upload */
-    default_state(); bindtex(t, GL_REPLACE_ENV); mach64_texture_dirtied(t); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_REPLACE_ENV); mach64_texture_dirtied(ctx, t); sync(); clear_rt(0);
     tquad(0, 0, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("paletted: a changed palette re-uploads the texture", isclr(px(16, 16), 0, 0, 255));
     default_state(); sync(); clear_rt(0);

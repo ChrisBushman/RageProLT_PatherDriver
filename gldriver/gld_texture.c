@@ -240,6 +240,9 @@ static uint32_t tex_texel_argb(const unsigned char *src, uint32_t i, uint16_t fm
         return ((v & 1u) ? 0xff000000u : 0u) | (((r5 << 3) | (r5 >> 2)) << 16) | (((g5 << 3) | (g5 >> 2)) << 8) | ((b5 << 3) | (b5 >> 2));
     }
     switch (fmt) {
+    case 0x80E1u: { const unsigned char *px = src + i*4;   /* GL_BGRA: UNSIGNED_INT_8_8_8_8_REV (DVD Player's subpicture) is, big-endian in memory, A R G B = native ARGB8888; UNSIGNED_BYTE is B G R A */
+        if (type == 0x8367u) return ((uint32_t)px[0]<<24)|((uint32_t)px[1]<<16)|((uint32_t)px[2]<<8)|px[3];
+        return ((uint32_t)px[3]<<24)|((uint32_t)px[2]<<16)|((uint32_t)px[1]<<8)|px[0]; }
     case 0x1908u: { const unsigned char *px = src + i*4;   /* GL_RGBA */
         return ((uint32_t)px[3]<<24)|((uint32_t)px[0]<<16)|((uint32_t)px[1]<<8)|px[2]; }
     case 0x1909u: { unsigned L = src[i];                   /* GL_LUMINANCE */
@@ -317,7 +320,7 @@ static uint32_t tex_src_bytes(uint32_t w, uint32_t h, uint16_t fmt, uint16_t typ
     if (fmt >= 0x83F0u && fmt <= 0x83F3u) return ((w + 3u) / 4u) * ((h + 3u) / 4u) * (fmt == 0x83F0u || fmt == 0x83F1u ? 8u : 16u);     /* S3TC blocks */
     if (fmt == 0x1902u) return w * h * (type == 0x1406u || type == 0x1405u ? 4u : type == 0x1403u ? 2u : 1u);
     if (type == 0x8363u || type == 0x8033u || type == 0x8034u) bpp = 2;
-    else switch (fmt) { case 0x1900u: bpp = 1; break; case 0x1908u: bpp = 4; break; case 0x1909u: case 0x1906u: case 0x8049u: bpp = 1; break; case 0x190Au: case 0x85B9u: bpp = 2; break; default: bpp = 3; }
+    else switch (fmt) { case 0x1900u: bpp = 1; break; case 0x1908u: case 0x80E1u: bpp = 4; break; case 0x1909u: case 0x1906u: case 0x8049u: bpp = 1; break; case 0x190Au: case 0x85B9u: bpp = 2; break; default: bpp = 3; }
     return w * h * bpp;
 }
 /* S3TC (DXT1/3/5) block decode to RGBA bytes (R,G,B,A order = GL_RGBA / UNSIGNED_BYTE).  Integer maths. */
@@ -465,6 +468,9 @@ static int mach64_upload(gld_context *ctx, void *texobj)
             if (f) { int k; for (k = 0; k < nlevels && k < 2; k++) { const unsigned char *r = s + 0x9c + (base_lod + (uint32_t)k) * 0x14; const unsigned char *src = (const unsigned char *)(uintptr_t)lvl[k].src; uint32_t sum0 = 0, sum1 = 0, i, mid = lvl[k].h / 2, rb = tex_src_bytes(lvl[k].w, 1, (uint16_t)lvl[k].fmt, (uint16_t)lvl[k].type);
                     if (rb > 64u) rb = 64u; for (i = 0; i < rb; i++) { sum0 += src[i]; sum1 += src[(size_t)mid * tex_src_bytes(lvl[k].w, 1, (uint16_t)lvl[k].fmt, (uint16_t)lvl[k].type) + i]; }
                     fprintf(f, "TEX %u tex %p lvl %d %ux%u fmt 0x%x type 0x%x clientstorage %u rowlen %u ypitch %u rect %u state0 0x%08x sum_row0 %u sum_row_mid %u\n", ntl, texobj, k, lvl[k].w, lvl[k].h, lvl[k].fmt, lvl[k].type, (unsigned)(r[0x07] & 1u), (unsigned)*(const uint16_t *)(r + 0x08), ypitch[k], (unsigned)((*(const uint32_t *)s >> 16) & 0xfu), (unsigned)*(const uint32_t *)s, sum0, sum1); }
+                static unsigned nsp; if (lvl[0].fmt == 0x80E1u && (nsp++ % 20u) == 0u) { uint32_t nzb[4] = { 0 }, ffb[4] = { 0 }, nbyt = tex_src_bytes(lvl[0].w, lvl[0].h, (uint16_t)lvl[0].fmt, (uint16_t)lvl[0].type), n = nbyt / 4u, i; const unsigned char *src = (const unsigned char *)(uintptr_t)lvl[0].src;      /* overlay image: per byte position, how many are non-zero / 0xff */
+                    for (i = 0; i < n; i++) { int b; for (b = 0; b < 4; b++) { unsigned char c = src[i * 4 + b]; if (c) nzb[b]++; if (c == 0xff) ffb[b]++; } }
+                    fprintf(f, "SPHIST src %p bytes %u (w*h*4 = %u) dec %p upload %u px %u nonzero b0..b3 %u %u %u %u  ff b0..b3 %u %u %u %u\n", src, nbyt, lvl[0].w * lvl[0].h * 4u, (void *)dec_bufs[0], ntl, n, nzb[0], nzb[1], nzb[2], nzb[3], ffb[0], ffb[1], ffb[2], ffb[3]); }
                 fclose(f); ntl++; } } }
     for (L = 0; L < nlevels; L++) if (ypitch[L]) tex_invalidate_rows(lvl[L].src, lvl[L].w * 2u, ypitch[L] * 2u, lvl[L].h);   /* video frames: drop cached lines of the previous picture before the CPU reads them */
     /* Unchanged re-upload of a resident texture: nothing to do. */
@@ -631,7 +637,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
      * else is ARGB8888 -- and if an ARGB8888 texture does not fit the heap it is retried as 16-bit (RGB565 without alpha, ARGB4444 with), the way a compact texture format
      * would be chosen.  Only the Path B (kext memcpy) upload can pack 16-bit texels. */
     {   uint32_t t0 = lvl[0].type, f0 = lvl[0].fmt;
-        int alpha0 = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u);
+        int alpha0 = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u);      /* 0x80E1 = GL_BGRA: DVD Player's subpicture (menu/subtitle overlay) -- stored as RGB565 its transparent pixels were opaque black and covered the video (menu showed 2 rows of picture, rest black) */
         if (f0 == 0x1908u && t0 == 0x1401u) {        /* an RGBA image whose alpha is 255 everywhere (Chess board) carries no alpha: store it as RGB565 so the blend source alpha is the vertex alpha */
             const unsigned char *px = (const unsigned char *)(uintptr_t)lvl[0].src; uint32_t n = lvl[0].w * lvl[0].h, i;
             for (i = 0; i < n && px[i * 4 + 3] == 0xffu; i++) {}
@@ -666,7 +672,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
     cpu_free(slot);
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
-        slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u) && hwfmt != 4u;
+        slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
     }
     slot->nlevels   = nlevels;
     /* GL_TEXTURE_WRAP_S/T live in the state-obj at +0x10 as (WRAP_S<<16)|WRAP_T,

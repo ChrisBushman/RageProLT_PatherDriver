@@ -331,7 +331,7 @@ static void *mktex(int w, int h, unsigned fmt, const unsigned char *data, unsign
 static void bindtex(void *t, unsigned env)
 {
     g32(0x15748, (uint32_t)(uintptr_t)t); g32(0x6748, 8); g32(0x674c, env << 16);
-    mach64_texture_dirtied(t);
+    mach64_texture_dirtied(ctx, t);
 }
 /* 8x8 RGB: quadrants TL red, TR green, BL blue, BR white (4x4 texels each) */
 static unsigned char *quadtex(void)
@@ -385,7 +385,7 @@ static void t_tex_replace(void)
 /* ------------------------------------------------------------- multitexture
  * Unit 1 in the fake gli (offsets recovered with tools/mach64_mtexscan): enable word 0x67c4 (bit 3), env mode 0x67c8 (GL enum in the high half), bound texobj
  * 0x1575c; per-vertex coordinates S/w,T/w at +0x90/+0x94 (unit 0: +0x80/+0x84). */
-static void bindtex1(void *t, unsigned env) { g32(0x1575c, (uint32_t)(uintptr_t)t); g32(0x67c4, 8); g32(0x67c8, env << 16); mach64_texture_dirtied(t); }
+static void bindtex1(void *t, unsigned env) { g32(0x1575c, (uint32_t)(uintptr_t)t); g32(0x67c4, 8); g32(0x67c8, env << 16); mach64_texture_dirtied(ctx, t); }
 static void texreset1(void) { g32(0x1575c, 0); g32(0x67c4, 0); g32(0x67c8, 0); }
 /* 8x8 RGB: top four rows white, bottom four rows half grey */
 static unsigned char *halftex(void)

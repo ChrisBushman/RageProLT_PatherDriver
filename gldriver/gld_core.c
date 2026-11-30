@@ -267,6 +267,11 @@ int mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_verte
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (!p->attached) return 0;
+    {   static const char *dl = (const char *)1;                          /* debug: RAGE_DRAWLOG=<file> logs every draw while presents 230..236 (one menu frame sequence) */
+        if (dl == (const char *)1) dl = getenv("RAGE_DRAWLOG");
+        if (dl && p->presents >= 230u && p->presents <= 236u) { FILE *f = fopen(dl, "a");
+            if (f) { int xs0 = (int16_t)(v0->x_y >> 16) / 4, ys0 = (int16_t)(v0->x_y & 0xffff) / 4, xs1 = (int16_t)(v1->x_y >> 16) / 4, ys1 = (int16_t)(v1->x_y & 0xffff) / 4, xs2 = (int16_t)(v2->x_y >> 16) / 4, ys2 = (int16_t)(v2->x_y & 0xffff) / 4;
+                fprintf(f, "DRAW present %u tex %u fmt 0x%x scale3d 0x%08x tex0off 0x%x v(%d,%d)(%d,%d)(%d,%d) argb %08x\n", (unsigned)p->presents, (unsigned)p->hw.textured, (unsigned)p->hw.tex_fmt, (unsigned)p->hw.tex_scale_3d, (unsigned)p->hw.tex_0_off, xs0, ys0, xs1, ys1, xs2, ys2, (unsigned)v0->argb); fclose(f); } } }
     { static const char *tl = (const char *)1; static unsigned ntl;     /* debug: RAGE_TRILOG=<file> logs one line per distinct draw state (texture/blend registers, vertex colour, screen box) */
       static uint32_t seen[256][8]; static unsigned nseen;
       if (tl == (const char *)1) tl = getenv("RAGE_TRILOG");
@@ -387,6 +392,21 @@ void mach64_present(gld_context *ctx)
     mach64_flush_batch(ctx);
     if (!mach64_mode_check(ctx)) return;
     if (p->offscreen) { rgb_fence(&p->rb); mach64_offscreen_flush(p); p->presents++; return; }       /* off-screen: into the app's memory, never onto the scanout */
+    {   static const char *dd = (const char *)1; static unsigned ndump;      /* debug: RAGE_DUMP=<dir> writes the render target (before the present) as a PPM every 25th present, and a line of statistics to <dir>/dump.log */
+        if (dd == (const char *)1) dd = getenv("RAGE_DUMP");
+        if (dd && p->rb.col_off && p->fb_w <= 1024u && p->fb_h <= 1024u && (p->presents % 25u) == 0u && ndump < 80u) {
+            int H = (int)p->fb_h, W = (int)p->fb_w; void *cbw = mach64_cb_open(ctx, 0, H);
+            if (cbw) { char fn[300]; FILE *f; uint32_t nz = 0, tot = 0; unsigned bandnz[8] = { 0 }; int x, r;
+                snprintf(fn, sizeof fn, "%s/t%04u.ppm", dd, ndump); f = fopen(fn, "wb");
+                if (f) fprintf(f, "P6\n%d %d\n255\n", W, H);
+                for (r = 0; r < H; r++) for (x = 0; x < W; x++) { uint32_t pv = 0; unsigned R = 0, G = 0, B = 0; unsigned char o[3];
+                    if (mach64_cb_get(cbw, H - 1 - r, x, &pv)) mach64_cb_unpack(ctx, pv, &R, &G, &B);
+                    o[0] = (unsigned char)R; o[1] = (unsigned char)G; o[2] = (unsigned char)B; if (f) fwrite(o, 1, 3, f);
+                    tot++; if (R | G | B) { nz++; bandnz[r * 8 / H]++; } }
+                mach64_cb_close(ctx, cbw, 0); if (f) fclose(f);
+                snprintf(fn, sizeof fn, "%s/dump.log", dd); f = fopen(fn, "a");
+                if (f) { fprintf(f, "DUMP %u present %u %dx%d nonblack %u/%u bands(top->bottom) %u %u %u %u %u %u %u %u\n", ndump, (unsigned)p->presents, W, H, nz, tot, bandnz[0], bandnz[1], bandnz[2], bandnz[3], bandnz[4], bandnz[5], bandnz[6], bandnz[7]); fclose(f); }
+                ndump++; } } }
     if (present_rects(p)) p->dirty |= MACH64_DIRTY_STATE;                /* the kernel blit reprogrammed the engine for 2D */
     p->presents++;
 }
