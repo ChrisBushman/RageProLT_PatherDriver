@@ -357,6 +357,17 @@ static int present_rects(mach64_priv *p)
             p->win_x = (uint32_t)wx; p->win_y = (uint32_t)wy;
         }
         n = mach64_cgs_visible_rects(p->cgs_win, p->cgs_surf, (int)p->win_x, (int)p->win_y, W, H, vr, 16);
+        {   static int pf = -1; if (pf < 0) pf = getenv("RAGE_PRESENT_FULL") ? 1 : 0;                 /* debug experiment: present the whole window, ignoring windows in front of it */
+            if (pf && n > 0) { n = 1; vr[0][0] = (short)p->win_x; vr[0][1] = (short)p->win_y; vr[0][2] = (short)W; vr[0][3] = (short)H; } }
+        {   /* A window in front of ours (DVD Player's translucent controller) is drawn by the window server by blending over whatever the framebuffer holds beneath it.  We never write
+             * under a covered area, so that was stale black.  Whenever the covered set changes (appears, moves, fades, goes away) present the whole window once, so the video is
+             * underneath, then go back to clipped presents.  RAGE_NO_COVER_FILL=1 turns this off. */
+            static int nf = -1; uint32_t sig = 0x9e3779b9u * (uint32_t)(n + 1); int k;
+            if (nf < 0) nf = getenv("RAGE_NO_COVER_FILL") ? 1 : 0;
+            for (k = 0; k < n; k++) sig = sig * 31u + (uint32_t)(unsigned short)vr[k][0] + ((uint32_t)(unsigned short)vr[k][1] << 11) + ((uint32_t)(unsigned short)vr[k][2] << 3) + ((uint32_t)(unsigned short)vr[k][3] << 17);
+            if (!nf && n > 0 && sig != p->cov_sig) { if (n > 1 || vr[0][2] != W || vr[0][3] != H || p->cov_sig) { n = 1; vr[0][0] = (short)p->win_x; vr[0][1] = (short)p->win_y; vr[0][2] = (short)W; vr[0][3] = (short)H; } }
+            if (n > 0) p->cov_sig = sig;
+        }
         if (g_ptrace_fn) ptrace_log(p, n, vr);
         if (n == 0 || n == -2) return 0;                              /* completely covered, or the window is not on screen (blitting it would leave stale pixels the window server never repaints) */
         if (n > 0) {
