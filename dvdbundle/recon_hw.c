@@ -140,7 +140,7 @@ fail:
 /* ---------------------------------------------------------------- display through the scaler overlay (docs/re-notes/overlay-yuv-plan.md)
  * Hardware mode: the picture planes already are in VRAM (same client), the overlay just points at them.
  * CPU mode: the host-side planes are uploaded into a two-set VRAM ring first.  Destination: the picture fitted into the display (square pixels), centred; integer math. */
-typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap, shown; unsigned long n_show, us, ph[3], n_direct, n_snap, n_rescue; char path[2048]; int npath; unsigned long hs[1024][3]; int nhs; unsigned short sbn[4096]; unsigned char sbk[4096], sbp[4096]; int nsb; } Ov;   /* shown: decode buffer on display (0..RC_NBUF-1), 100+set for a private set, -1 none */   /* ph: copy, sub-picture blend, flip/on (us) */
+typedef struct { ragegl_t c; uint32_t off[2][3]; int owns_client, on, cur, have_sets, nosnap, shown, gen_seen, flip_err; unsigned long n_show, us, ph[3], n_direct, n_snap, n_rescue; char path[2048]; int npath; unsigned long hs[1024][3]; int nhs; unsigned short sbn[4096]; unsigned char sbk[4096], sbp[4096]; int nsb; } Ov;   /* shown: decode buffer on display (0..RC_NBUF-1), 100+set for a private set, -1 none */   /* ph: copy, sub-picture blend, flip/on (us) */
 
 static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
 {
@@ -151,6 +151,7 @@ static void ov_fit(Recon *rc, ragegl_t c, RageOvlYuv *a)
     tw &= ~1u; th &= ~1u;
     a->srcW = (uint16_t)w; a->srcH = (uint16_t)hh; a->dstW = (uint16_t)tw; a->dstH = (uint16_t)th;
     a->dstX = (uint16_t)((dw - tw) / 2 & ~1u); a->dstY = (uint16_t)((dh - th) / 2);
+    hwforce = 1; hwlog("OVL FIT: display gen %u %ux%u pitch %u bpp %u base 0x%x; source %ux%u (rc %dx%d) -> dst %u,%u %ux%u\n", (unsigned)gen, (unsigned)dw, (unsigned)dh, (unsigned)pitch, (unsigned)bpp, (unsigned)base, (unsigned)w, (unsigned)hh, rc->w, rc->h, (unsigned)a->dstX, (unsigned)a->dstY, (unsigned)tw, (unsigned)th); hwforce = 0;
 }
 
 
@@ -291,12 +292,13 @@ int rch_show(Recon *rc, int idx)
         kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_ON_YUV, 1, 0, (uint32_t)(uintptr_t)&a);
         rch_mark("OVL_ON_YUV done kr=0x%x\n", (unsigned)kr);
         if (kr) { hwlog("  OVL_ON_YUV failed 0x%x\n", (unsigned)kr); return -5; }
-        o->on = 1;
+        o->on = 1; { uint32_t g2, w2, h2, p2, b2, ba2; if (!ragegl_display(o->c, &g2, &w2, &h2, &p2, &b2, &ba2)) o->gen_seen = (int)g2; }
     } else {
         rch_mark("OVL_FLIP start idx %d\n", idx);
         kr = IOConnectMethodScalarIScalarO(o->c, RAGE_GL_OVL_FLIP_YUV, 3, 0, off[0], off[1], off[2]);
         rch_mark("OVL_FLIP done kr=0x%x\n", (unsigned)kr);
-        if (kr) return -6;
+        if (kr) { if (o->flip_err++ < 8) { hwforce = 1; hwlog("OVL FLIP failed kr=0x%x (show %lu)\n", (unsigned)kr, o->n_show); hwforce = 0; } return -6; }
+        if (!(o->n_show % 30)) { uint32_t g2, w2, h2, p2, b2, ba2; if (!ragegl_display(o->c, &g2, &w2, &h2, &p2, &b2, &ba2) && g2 != (uint32_t)o->gen_seen) { hwforce = 1; hwlog("OVL: display changed at show %lu: gen %u -> %u, now %ux%u pitch %u bpp %u\n", o->n_show, (unsigned)o->gen_seen, (unsigned)g2, (unsigned)w2, (unsigned)h2, (unsigned)p2, (unsigned)b2); hwforce = 0; o->gen_seen = (int)g2; } }
     }
     o->ph[2] += now_us() - t1; o->n_show++; o->us += now_us() - t0;
     return 0;

@@ -267,6 +267,14 @@ int mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_verte
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (!p->attached) return 0;
+    { static const char *tl = (const char *)1; static unsigned ntl;     /* debug: RAGE_TRILOG=<file> logs the screen-space box of the first triangles (capped) */
+      if (tl == (const char *)1) tl = getenv("RAGE_TRILOG");
+      if (tl && ntl < 3000u) { FILE *f = fopen(tl, "a");
+        if (f) { int xs[3], ys[3], i, x0, x1, y0, y1; const m64_vertex *vv[3]; vv[0] = v0; vv[1] = v1; vv[2] = v2;
+          for (i = 0; i < 3; i++) { xs[i] = (int16_t)(vv[i]->x_y >> 16); ys[i] = (int16_t)(vv[i]->x_y & 0xffff); }
+          x0 = x1 = xs[0]; y0 = y1 = ys[0]; for (i = 1; i < 3; i++) { if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i]; if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i]; }
+          fprintf(f, "TRI %u drawable %ux%u win %d fs %u textured %d tex_size_pitch 0x%08x box x %d..%d y %d..%d (px) st0 %08x,%08x\n", ntl, p->fb_w, p->fb_h, (int)p->win_mode, p->fs_scale, (int)p->hw.textured, (unsigned)p->hw.tex_size_pitch, x0 / 4, x1 / 4, y0 / 4, y1 / 4, (unsigned)v0->s, (unsigned)v0->t);
+          fclose(f); ntl++; } } }
     mach64_frame_start(ctx);
     if (!p->attached) return 0;
     mach64_zs_prepare(ctx);                          /* put the stencil/depth planes where this draw needs them */
