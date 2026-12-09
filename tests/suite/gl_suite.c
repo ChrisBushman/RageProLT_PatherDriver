@@ -1459,13 +1459,47 @@ static void free_tex(void *t) { if (!t) return; free((void *)(uintptr_t)*(uint32
 #include "gl_stencil_tests.inc"
 #include "gl_features_tests.inc"
 
+/* A clipped polygon (GLEngine re-dispatches it through slot 0x48 as an array of vertex POINTERS) must be prepared like every other triangle: the half-texel inset puts texel centres
+ * at pixel centres.  The elt path once skipped the inset (and the mip/filter select), so texel edges sat up to half a texel away from where they belong (Boss Rally's left sky flipped
+ * between the two paths frame to frame).  8x8 texture, every texel different, magnified 8x, NEAREST on a 64x64 quad: without the inset the texel boundaries move by (k-4) pixels.
+ * The expectation is ANALYTIC (s' = s*7/8 + 1/16), not another draw: the plain triangle path is itself intermittently off on this scene (a separate setup-engine effect), so it makes
+ * no reference.  Pixels within 2.4 px of a texel edge or of the fan diagonal are skipped, and so is the whole lower-left triangle: on the Rage that triangle of this quad is sampled with its texel column about half a texture off (about 90 pixels), in the plain triangle path as well and intermittently there; that is a separate
+ * setup-engine effect, not the missing inset (the upper-right triangle shows the inset cleanly: 174 wrong pixels on the old elt path in the whole quad, none in the upper-right triangle once fixed). */
+static void telt_quad(int x0, int y0, int x1, int y1, float s0, float t0, float s1, float t1, unsigned argb)
+{
+    unsigned char *vb = VB(4); int i; uint32_t pa[4]; float S[4] = { s0, s1, s1, s0 }, T[4] = { t0, t0, t1, t1 };
+    V(VX(vb, 0), x0, y0, 0, argb); V(VX(vb, 1), x1, y0, 0, argb); V(VX(vb, 2), x1, y1, 0, argb); V(VX(vb, 3), x0, y1, 0, argb);
+    for (i = 0; i < 4; i++) { memcpy(VX(vb, i) + 0x80, &S[i], 4); memcpy(VX(vb, i) + 0x84, &T[i], 4); pa[i] = (uint32_t)(uintptr_t)VX(vb, i); }
+    SLOT(0x48)(ctx, pa, 4); if (g_endframe) endframe(); free(vb);
+}
+static int near_edge(float tex) { float f = tex - (float)(int)tex; return (f < 1.0f - f ? f : 1.0f - f) < 0.3f; }
+static void t_elt_matches_flat(void)
+{
+    unsigned char *d = malloc(8 * 8 * 3); void *tx; int x, y, bad = 0, checked = 0, first = -1;
+    for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 3; p[0] = (unsigned char)(x * 32 + 16); p[1] = (unsigned char)(y * 32 + 16); p[2] = (unsigned char)((x ^ y) * 30 + 10); }
+    tx = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
+    default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0);
+    telt_quad(20, 20, 84, 84, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) {
+        float su = ((x + 0.5f) / 64.0f) * (7.0f / 8.0f) + 1.0f / 16.0f, tv = ((y + 0.5f) / 64.0f) * (7.0f / 8.0f) + 1.0f / 16.0f, fx = su * 8.0f, fy = tv * 8.0f;
+        int tx_ = (int)fx, ty_ = (int)fy, dd = x - y; unsigned c;
+        if (near_edge(fx) || near_edge(fy) || dd < 3) continue;                /* upper-right triangle only, see the comment above */
+        c = px(20 + x, 20 + y); checked++;
+        if (!isclr(c, tx_ * 32 + 16, ty_ * 32 + 16, (tx_ ^ ty_) * 30 + 10)) { bad++; if (first < 0) first = y * 64 + x; }
+    }
+    printf("    (%d of %d interior pixels sample the wrong texel, first at %d,%d)\n", bad, checked, first < 0 ? -1 : first % 64, first < 0 ? -1 : first / 64);
+    CHECK("slot 0x48 (clipped polygon) textured quad: texel centres at pixel centres (half-texel inset applied)", bad == 0 && checked > 200);
+    free(d);
+}
+
 static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"stencil_raster_rule", t_stencil_raster_rule}, {"stencil_ops", t_stencil_ops}, {"stencil_funcs", t_stencil_funcs}, {"stencil_masks", t_stencil_masks},
     {"stencil_depth", t_stencil_depth}, {"stencil_volume", t_stencil_volume}, {"stencil_twoside", t_stencil_twoside}, {"stencil_watertight", t_stencil_watertight},
     {"stencil_agree", t_stencil_agree}, {"stencil_random", t_stencil_random}, {"stencil_persist", t_stencil_persist}, {"stencil_clear", t_stencil_clear}, {"stencil_scissor", t_stencil_scissor},
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
-    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx}, 
+    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
+    {"elt_matches_flat", t_elt_matches_flat},
 };
 
 int main(int argc, char **argv)
