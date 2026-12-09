@@ -510,6 +510,7 @@ static void emit_tri(gld_context *ctx, const void *base, uint32_t a, uint32_t b,
  * Recovered 2026-08-26 via the scissor RE (docs/re-notes/scissor.md).  Note: carries no
  * half-texel inset (emit_tri's texture path), so a *textured* clipped polygon samples the
  * raw texcoords -- fine for the common untextured/colour case. */
+/* UPDATE: fixed -- each fan triangle now goes through emit_tri_rv like the flat path (see the loop below). */
 void mach64_render_elt_tris(gld_context *ctx, const void *v, uint32_t n)
 {
     const uint32_t *pa = (const uint32_t *)v;
@@ -527,7 +528,9 @@ void mach64_render_elt_tris(gld_context *ctx, const void *v, uint32_t n)
     for (i = 2; i < n; i++) {                                         /* each perimeter vertex is converted once and reused by the next triangle */
         m64_vertex *vp = &vq[(i - 1) & 1], *vc = &vq[i & 1];
         mach64_read_vertex((const void *)(uintptr_t)pa[i], vc, fb_h);
-        mach64_draw_triangle(ctx, &v0, vp, vc);
+        /* same per-triangle preparation as the flat path (flat colour, polygon offset, mip/filter select, half-texel inset): a surface must
+         * look the same whether or not GLEngine clipped it (Boss Rally left sky flipped between the two paths frame to frame). */
+        emit_tri_rv(ctx, &v0, vp, vc, (const void *)(uintptr_t)pa[0], (const void *)(uintptr_t)pa[i - 1], (const void *)(uintptr_t)pa[i]);
     }
 }
 
