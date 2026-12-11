@@ -138,6 +138,7 @@ int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
 
 static int st_other(int rc, uint64_t t0, int kind) { if (t0) { uint64_t n = st_now(); g_st_other_ns += n - t0; g_st_nother++; g_st_kn[kind] += n - t0; g_st_kc[kind]++; st_report(n); } return rc; }
 int rgb_fill(rgb_t *b, int x, int y, int w, int h, uint32_t c) { uint64_t t0 = STAT_ON() ? st_now() : 0; return st_other((int)CALL(RAGE_GL_FILL, 5, 0, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, c), t0, 0); }
+int rgb_clear_z_rect(rgb_t *b, int x, int y, int w, int h, uint32_t v) { uint64_t t0 = STAT_ON() ? st_now() : 0; return st_other((int)CALL(RAGE_GL_CLEAR_Z_RECT, 5, 0, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, v), t0, 1); }
 int rgb_clear_z(rgb_t *b, uint32_t v) { uint64_t t0 = STAT_ON() ? st_now() : 0; return st_other((int)CALL(RAGE_GL_CLEAR_Z, 1, 0, v), t0, 1); }
 int rgb_fence(rgb_t *b) { uint32_t done; return (int)CALL(RAGE_GL_FENCE, 1, 1, b->fence, &done); }
 int rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear)

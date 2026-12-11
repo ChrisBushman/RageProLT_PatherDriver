@@ -42,6 +42,7 @@ public:
     IOReturn selVramRead(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags);
     IOReturn selDisplay(uint32_t *gen, uint32_t *w, uint32_t *h, uint32_t *pitch, uint32_t *bpp, uint32_t *base);
     IOReturn selClearZ(uint32_t value);
+    IOReturn selClearZRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t value);
     IOReturn selSetTexture(uint32_t index, uint32_t off, uint32_t fmt);
     IOReturn selConfig(uint32_t key, uint32_t value);
     IOReturn selSwapTarget(uint32_t dstOff);

@@ -48,6 +48,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_DISPLAY,     selDisplay,    kIOUCScalarIScalarO, 0, 6);
     M(RAGE_GL_SET_TEXTURE, selSetTexture, kIOUCScalarIScalarO, 3, 0);
     M(RAGE_GL_CLEAR_Z,     selClearZ,     kIOUCScalarIScalarO, 1, 0);
+    M(RAGE_GL_CLEAR_Z_RECT, selClearZRect, kIOUCScalarIScalarO, 5, 0);
     M(RAGE_GL_CONFIG,      selConfig,     kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SWAP_TARGET, selSwapTarget,     kIOUCScalarIScalarO, 1, 0);
     M(RAGE_GL_PRESENT_SCALED, selPresentScaled, kIOUCScalarIScalarO, 5, 0);
@@ -138,6 +139,9 @@ IOReturn RageLTGLClient::selFill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 
 IOReturn RageLTGLClient::selClearZ(uint32_t value)
 { return fDev ? fDev->clearZ(fOwner, value) : kIOReturnNotAttached; }
+
+IOReturn RageLTGLClient::selClearZRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t value)
+{ return fDev ? fDev->clearZRect(fOwner, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, value) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
 {

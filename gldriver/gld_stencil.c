@@ -197,6 +197,41 @@ void mach64_zs_clear_stencil(gld_context *ctx, uint32_t v)
     if (pl->loc == LOC_HW) { mach64_flush_batch(ctx); rgb_clear_z(&p->rb, (pl->uni * 257u) >> 1); pl->hw_uni = 1; pl->hw_cpu = 0; p->dirty |= MACH64_DIRTY_STATE; }
     else pl->loc = LOC_UNI;
 }
+/* glClear under GL_SCISSOR_TEST clears only the box.  Where the plane's truth lives decides the cost:
+     - chip (LOC_HW) or uniform with a Z buffer: one engine fill of the rectangle in the chip's Z buffer (RAGE_GL_CLEAR_Z_RECT), no CPU copy and no read-back; a uniform plane is first made
+       chip-resident with the existing full-surface fill.  The chip then holds the only truth (both hw flags drop), so a later plane_to_cpu reads it back only if something needs it.
+     - CPU copy (LOC_CPU): the rectangle is written into the copy, no chip traffic.
+     - fallback (no Z buffer, or a kext without the rectangle selector): the plane goes to its CPU copy and the rectangle is written there. */
+static void clear_rect(gld_context *ctx, int which, uint32_t val, int x0, int y0, int x1, int y1)
+{
+    mach64_priv *p = MACH64_PRIV(ctx); zs_state *z = zs_get(p); zs_plane *pl; int y, x;
+    if (!z) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int)z->stride) x1 = (int)z->stride;
+    if (y1 > (int)z->rows) y1 = (int)z->rows;
+    if (x1 <= x0 || y1 <= y0) return;
+    pl = &z->pl[which];
+    /* depth and stencil share the chip's Z memory: making the stencil plane chip-resident would evict the depth plane (a read-back), so only an already chip-resident stencil plane takes the engine path */
+    if (p->rb.z_off && !p->zs_no_rect && (pl->loc == LOC_HW || (pl->loc == LOC_UNI && which == PL_D && z->pl[PL_S].loc != LOC_HW))) {
+        if (pl->loc != LOC_HW) plane_to_hw(ctx, z, which);                  /* uniform -> chip (full-surface engine fill) */
+        if (pl->loc == LOC_HW) {
+            mach64_flush_batch(ctx);
+            if (rgb_clear_z_rect(&p->rb, x0, y0, x1 - x0, y1 - y0, hw_encode(which, val)) == 0) { pl->hw_uni = 0; pl->hw_cpu = 0; p->dirty |= MACH64_DIRTY_STATE; return; }
+            p->zs_no_rect = 1;                                               /* an older kext: remember, use the CPU copy from now on */
+        }
+    }
+    plane_to_cpu(ctx, z, which);
+    pl = &z->pl[which];
+    if (!pl->buf) return;
+    for (y = y0; y < y1; y++) {
+        if (which == PL_S) memset((uint8_t *)pl->buf + (size_t)y * z->stride + (size_t)x0, (int)(val & 0xffu), (size_t)(x1 - x0));
+        else { uint16_t *d = (uint16_t *)pl->buf + (size_t)y * z->stride; for (x = x0; x < x1; x++) d[x] = (uint16_t)val; }
+    }
+    pl->loc = LOC_CPU; pl->hw_uni = 0; pl->hw_cpu = 0;
+}
+void mach64_zs_clear_depth_rect(gld_context *ctx, int x0, int y0, int x1, int y1) { clear_rect(ctx, PL_D, 0xffffu, x0, y0, x1, y1); }
+void mach64_zs_clear_stencil_rect(gld_context *ctx, uint32_t v, int x0, int y0, int x1, int y1) { clear_rect(ctx, PL_S, v, x0, y0, x1, y1); }
 /* glReadPixels(GL_DEPTH_COMPONENT) reads the chip's Z buffer: make sure it holds the depth plane */
 void mach64_zs_depth_to_hw(gld_context *ctx)
 {

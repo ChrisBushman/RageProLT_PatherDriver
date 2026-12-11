@@ -266,6 +266,30 @@ IOReturn RageLTDevice::clearZ(uint32_t owner, uint32_t value)
     return rc;
 }
 
+/* A rectangle of the Z buffer (glClear under GL_SCISSOR_TEST): the same engine fill as clearZ over [x, x + w) x [y, y + h), clipped to the target. Nothing to do (success) when the clip is empty. */
+IOReturn RageLTDevice::clearZRect(uint32_t owner, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t value)
+{
+    struct rage_ctx c; IOReturn rc; uint32_t seq; int32_t x1, y1;
+    if (!fEngineLive || (fModeGen & 1u)) return kIOReturnNotReady;
+    IOLockLock(fLock);
+    { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->z_set || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
+    if (w <= 0 || h <= 0) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+    x1 = x + w; y1 = y + h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x1 > (int32_t)c.tgt_w) x1 = (int32_t)c.tgt_w;
+    if (y1 > (int32_t)c.tgt_h) y1 = (int32_t)c.tgt_h;
+    if (x1 <= x || y1 <= y) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+    if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    rc = (IOReturn)eng_fill16(fRegs, c.z_off, c.z_pitch, (uint32_t)x, (uint32_t)y, (uint32_t)(x1 - x), (uint32_t)(y1 - y), value & 0xffffu,
+                              ((c.tgt_w - 1u) << 16), ((c.tgt_h - 1u) << 16), 3u);
+    if (rc) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    seq = ++fFenceSubmitted;
+    rc = RAGE_OP_DONE(seq);
+    IOLockUnlock(fLock);
+    return rc;
+}
+
 /* colour: RGB565 for a 16 bpp target, ARGB8888 (0xAARRGGBB) for a 32 bpp target */
 IOReturn RageLTDevice::fillRect(uint32_t owner, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color565)
 {

@@ -130,6 +130,7 @@ public:
     IOReturn     setTexture(uint32_t owner, uint32_t index, uint32_t off, uint32_t fmt);   /* index 0..10 = TEX_n_OFF, 11 = SECONDARY_TEX_OFF; off 0xffffffff unbinds */
     static uint32_t prologuePairs(const struct rage_ctx *c, uint32_t *out);                  /* kernel-owned state as {reg,val} pairs (max 32 pairs) */
     IOReturn     clearZ(uint32_t owner, uint32_t value);
+    IOReturn     clearZRect(uint32_t owner, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t value);
     IOReturn     fillRect(uint32_t owner, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color565);
     IOReturn     present(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn     swapTarget(uint32_t owner, uint32_t dstOff);

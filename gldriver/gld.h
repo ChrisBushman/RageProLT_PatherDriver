@@ -127,6 +127,7 @@ typedef struct {
     void      *zs;                 /* stencil/depth emulation state (gld_stencil.c) */
     void      *accum;              /* CPU accumulation buffer (gld_pixels.c): 3 x int32 per pixel, Q8 of a colour byte */
     void      *query;              /* the active occlusion query (gld_entry.c): while set every triangle runs through the CPU rasteriser, which counts the passing samples */
+    int        zs_no_rect;         /* the kext has no RAGE_GL_CLEAR_Z_RECT: scissored depth/stencil clears use the CPU copy */
     uint32_t   zs_mode;            /* 0 stencil off, 1 hardware Z-as-stencil, 2 CPU stencil (gld_stencil.c) */
     uint32_t   nonpoly;            /* 1 while a point/line quad is drawn: it uses the front-face stencil state */
     uint32_t   tsig[9], tsig_valid;/* texture sampler setup of the last emitted state (see mach64_draw_triangle) */
@@ -147,6 +148,8 @@ void     mach64_zs_prepare(gld_context *ctx);
 void     mach64_zs_note_hw(gld_context *ctx);
 int      mach64_zs_cpu_draw(gld_context *ctx, const m64_vertex *a, const m64_vertex *b, const m64_vertex *c);
 void     mach64_zs_clear_depth(gld_context *ctx);
+void     mach64_zs_clear_depth_rect(gld_context *ctx, int x0, int y0, int x1, int y1);              /* glClear under GL_SCISSOR_TEST: depth 1.0 in [x0,x1) x [y0,y1) (framebuffer pixels, top-left origin) */
+void     mach64_zs_clear_stencil_rect(gld_context *ctx, uint32_t v, int x0, int y0, int x1, int y1);   /* the same for the stencil plane */
 void     mach64_zs_depth_to_hw(gld_context *ctx);
 void     mach64_zs_clear_stencil(gld_context *ctx, uint32_t v);
 uint32_t mach64_zs_peek(gld_context *ctx, int which, int x, int y);     /* which 0 = stencil, 1 = depth (tests) */

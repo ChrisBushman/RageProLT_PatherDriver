@@ -304,6 +304,43 @@ static void t_clear(void)
       CHECK("clear colour: filled with clear colour", isclr(c, 0, 128, 255)); }
 }
 
+/* glClear under GL_SCISSOR_TEST clears only the box (colour, depth, stencil).  GLEngine keeps the box in its context block (x / y from the bottom-left at +0x66f4 / +0x66f8, w / h at
+   +0x66fc / +0x6700, enable = bit 24 of +0x6704) and delivers the clear unclipped through slot 0x04, so the driver has to clip it; it used to wipe the whole surface (Boss Rally's rear-view
+   mirror frames came out black).  Mode 0: depth plane on the chip (engine rectangle fill), 1: depth plane in its CPU copy, 2: no rectangle selector (forced CPU fallback). */
+static void scissor_clear_case(int mode, const char *tag)
+{
+    const int bx = 60, by = 70, bw = 80, bh = 40, fh = (int)P->fb_h;
+    char nm[128]; unsigned din, dout, sin_, sout; unsigned c;
+    typedef int (*fl_fn)(gld_context *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); sync(); g_endframe = 0;
+    gf(0x6320, 0.0f); gf(0x6324, 1.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f);                     /* glClearColor(0, 1, 0, 1) */
+    g32(0x6334, 33);                                                                            /* glClearStencil(33) */
+    clear_rt(0xffff0000u);                                                                      /* the whole target red */
+    tri(4, 4, 0xff0000ffu, 250, 4, 0xff0000ffu, 4, 250, 0xff0000ffu, 0.5f);                    /* blue at depth 0.5, covers the box and its surroundings (not the corner) */
+    mach64_zs_clear_stencil(ctx, 5);                                                           /* stencil 5 everywhere */
+    if (mode == 1) (void)mach64_zs_peek(ctx, 1, 30, 30);                                        /* depth plane to its CPU copy */
+    P->zs_no_rect = (mode == 2);
+    g32(0x66f4, (unsigned)bx); g32(0x66f8, (unsigned)(fh - (by + bh))); g32(0x66fc, (unsigned)bw); g32(0x6700, (unsigned)bh); g32(0x6704, 0x01000000u);
+    mach64_flush(ctx, 0x4500u, 0, 0, 0, 0, 0);                                                  /* glClear(COLOR | DEPTH | STENCIL) with the scissor on */
+    g32(0x6704, 0); g32(0x66f4, 0); g32(0x66f8, 0); g32(0x66fc, 0); g32(0x6700, 0);
+    din = mach64_zs_peek(ctx, 1, bx + bw / 2, by + bh / 2); dout = mach64_zs_peek(ctx, 1, 30, 30);
+    sin_ = mach64_zs_peek(ctx, 0, bx + bw / 2, by + bh / 2); sout = mach64_zs_peek(ctx, 0, 30, 30);
+    c = px(bx + bw / 2, by + bh / 2);
+    snprintf(nm, sizeof nm, "scissored glClear (%s): colour inside the box is the clear colour", tag); CHECK(nm, isclr(c, 0, 255, 0));
+    snprintf(nm, sizeof nm, "scissored glClear (%s): colour just outside the box is untouched", tag);
+    CHECK(nm, isclr(px(bx - 2, by + bh / 2), 0, 0, 255) && isclr(px(bx + bw + 1, by + bh / 2), 0, 0, 255) && isclr(px(bx + bw / 2, by - 2), 0, 0, 255) && isclr(px(bx + bw / 2, by + bh + 1), 0, 0, 255));
+    snprintf(nm, sizeof nm, "scissored glClear (%s): colour far outside (drawn blue, undrawn red) is untouched", tag); CHECK(nm, isclr(px(30, 30), 0, 0, 255) && isclr(px(240, 240), 255, 0, 0));
+    snprintf(nm, sizeof nm, "scissored glClear (%s): depth inside the box is cleared, outside keeps the triangle's depth", tag); CHECK(nm, din == 0xffffu && dout != 0xffffu);
+    snprintf(nm, sizeof nm, "scissored glClear (%s): stencil inside the box is glClearStencil, outside keeps its value", tag); CHECK(nm, sin_ == 33u && sout == 5u);
+    P->zs_no_rect = 0; g32(0x6334, 0); endframe(); g_endframe = 1;
+}
+static void t_scissor_clear(void)
+{
+    scissor_clear_case(0, "chip depth plane");
+    scissor_clear_case(1, "CPU depth plane");
+    scissor_clear_case(2, "no rectangle selector");
+}
+
 static unsigned count_nz(unsigned off) { unsigned n = 0, q; for (q = 0; q < W * H; q++) if (vrd(off + q * 4)) n++; return n; }
 
 
@@ -1499,7 +1536,7 @@ static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
     {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
-    {"elt_matches_flat", t_elt_matches_flat},
+    {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear},
 };
 
 int main(int argc, char **argv)

@@ -41,6 +41,7 @@ int  rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy
 int  rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp);   /* live scanout size and depth */
 void rgb_release(rgb_t *b);                                         /* free the colour and Z blocks */
 int  rgb_clear_z(rgb_t *b, uint32_t value);                        /* fill the bound Z buffer */
+int  rgb_clear_z_rect(rgb_t *b, int x, int y, int w, int h, uint32_t value);   /* fill a rectangle of it (0.7+ kext; nonzero on an older one) */
 int  rgb_fence(rgb_t *b);                                          /* wait for everything submitted */
 int  rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy);
 int  rgb_overlay_wanted(const rgb_t *b, uint32_t src_w);                   /* 1 = use the hardware overlay scaler for a smaller full-screen drawable (kernel feature, width <= 720, not disabled by RAGE_GL_OVERLAY=0) */

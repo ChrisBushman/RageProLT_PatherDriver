@@ -225,7 +225,28 @@ void mach64_flush_batch(gld_context *ctx)
     p->dirty |= MACH64_DIRTY_STATE;          /* the next batch re-emits the render state */
 }
 
-static void colour_clear(gld_context *ctx)
+/* glClear honours GL_SCISSOR_TEST.  GLEngine keeps the box in its context block (x / y from the BOTTOM-left at +0x66f4 / +0x66f8, w / h at +0x66fc / +0x6700, the enable is bit 24 of +0x6704:
+   docs/re-notes/scissor.md) and hands the clear to the driver unclipped (slot 0x04), so the driver must clip it: before this a scissored glClear wiped the whole surface (the Boss Rally
+   rear-view mirror frames came out black).  Returns 0 for a whole-surface clear, else 1 with r[] = x0, y0, x1, y1 in framebuffer pixels (top-left origin; empty when the box is). */
+static int clear_box(gld_context *ctx, int r[4])
+{
+    mach64_priv *p = MACH64_PRIV(ctx);
+    int32_t x, y, w, h, x1, y1, fw = (int32_t)p->fb_w, fh = (int32_t)p->fb_h;
+    if (!gli_find(ctx) || !(mach64_gli_u32(ctx, 0x6704) & 0x01000000u)) return 0;
+    x = (int32_t)mach64_gli_u32(ctx, 0x66f4); y = (int32_t)mach64_gli_u32(ctx, 0x66f8); w = (int32_t)mach64_gli_u32(ctx, 0x66fc); h = (int32_t)mach64_gli_u32(ctx, 0x6700);
+    x1 = w > 0 ? x + w : x; y1 = h > 0 ? y + h : y;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x1 > fw) x1 = fw;
+    if (y1 > fh) y1 = fh;
+    if (x1 < x) x1 = x;
+    if (y1 < y) y1 = y;
+    if (x == 0 && y == 0 && x1 == fw && y1 == fh) return 0;
+    r[0] = x; r[2] = x1; r[1] = fh - y1; r[3] = fh - y;            /* GL bottom-left -> framebuffer top-left */
+    return 1;
+}
+
+static void colour_clear(gld_context *ctx, const int *box)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     uint32_t gli = gli_find(ctx), c565 = 0;
@@ -241,11 +262,12 @@ static void colour_clear(gld_context *ctx)
         c565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
     }
     mach64_flush_batch(ctx);
-    rgb_fill(&p->rb, 0, 0, (int)p->fb_w, (int)p->fb_h, c565);
+    if (box) { if (box[2] > box[0] && box[3] > box[1]) rgb_fill(&p->rb, box[0], box[1], box[2] - box[0], box[3] - box[1], c565); }
+    else rgb_fill(&p->rb, 0, 0, (int)p->fb_w, (int)p->fb_h, c565);
     p->dirty |= MACH64_DIRTY_STATE;                /* the kernel fill reprogrammed the engine for 2D */
 }
 
-void mach64_clear_color(gld_context *ctx) { colour_clear(ctx); }
+void mach64_clear_color(gld_context *ctx) { colour_clear(ctx, 0); }
 void mach64_clear_zbuffer(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
@@ -265,7 +287,7 @@ void mach64_frame_start(gld_context *ctx)
         /* glClear reaches the driver through slot 0x04 (mach64_flush, a2 = the GL_*_BUFFER_BIT mask, found in GLEngine's glClear at 0x4530 which
          * tail-calls ctx[0x78ac]); an app that never clears (Flurry fades the last frame with a quad) keeps its colour buffer, so the frame start
          * only clears a new, undefined surface. */
-        if (p->init_clear) { colour_clear(ctx); mach64_zs_clear_stencil(ctx, mach64_gli_u32(ctx, 0x6334)); }
+        if (p->init_clear) { colour_clear(ctx, 0); mach64_zs_clear_stencil(ctx, mach64_gli_u32(ctx, 0x6334)); }
         p->init_clear = 0;
         p->z_clear_pending = 1;
         p->frame_new = 0;
@@ -508,10 +530,14 @@ int mach64_flush(gld_context *ctx, uint32_t a2, uint32_t a3, uint32_t a4, uint32
     if ((a2 & 0x4700u) && p && p->attached) {
         mach64_frame_start(ctx);                     /* arm the frame (mode check, undefined-surface clear) before the app's own clear */
         if (!p->attached) return 0;
-        if (a2 & 0x4000u) colour_clear(ctx);
-        if (a2 & 0x0100u) { p->z_clear_pending = 0; if (p->rb.z_off) mach64_zs_clear_depth(ctx); else p->z_clear_pending = 1; }
+        int box[4], part = clear_box(ctx, box);       /* a scissored glClear clears only the box (colour, depth, stencil; the accumulation buffer still ignores the scissor) */
+        if (a2 & 0x4000u) colour_clear(ctx, part ? box : 0);
+        if (a2 & 0x0100u) {
+            if (part) mach64_zs_clear_depth_rect(ctx, box[0], box[1], box[2], box[3]);
+            else { p->z_clear_pending = 0; if (p->rb.z_off) mach64_zs_clear_depth(ctx); else p->z_clear_pending = 1; }
+        }
         if (a2 & 0x0200u) mach64_accum_clear(ctx);
-        if (a2 & 0x0400u) mach64_zs_clear_stencil(ctx, mach64_gli_u32(ctx, 0x6334));
+        if (a2 & 0x0400u) { if (part) mach64_zs_clear_stencil_rect(ctx, mach64_gli_u32(ctx, 0x6334), box[0], box[1], box[2], box[3]); else mach64_zs_clear_stencil(ctx, mach64_gli_u32(ctx, 0x6334)); }
     }
     return 0;
 }

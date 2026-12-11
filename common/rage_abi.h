@@ -60,7 +60,8 @@ enum {
     RAGE_GL_VRAM_WRITE_RECTS = 34, /* RAGE_FEAT_DVD: in 2 {user address of RageRectUp[], count 1..RAGE_RECT_MAX}: for every entry copy rows of width bytes (rows lines, srcPitch/dstPitch apart) from user memory to VRAM; owner VRAM only */
     RAGE_GL_BLIT_RECTS = 35,   /* RAGE_FEAT_DVD: in 2 {user address of RageBlit[], count 1..RAGE_BLIT_MAX}: 8 bit engine copies between two owner planes (one idle wait at the end); no overlap between source and destination allowed */
     RAGE_GL_OVL_SET_DST = 36,  /* RAGE_FEAT_OVERLAY + YUV overlay on: in 2 {dstX | dstY << 16, dstW | dstH << 16}: move/resize the destination rectangle of the running YUV overlay (owner only; the rectangle must lie inside the display; rewrites only the window and scale registers, no blanking) */
-    RAGE_GL_SEL_COUNT = 37
+    RAGE_GL_CLEAR_Z_RECT = 37, /* in 5 {x, y, w, h, value}: fill a rectangle of the bound 16-bit Z buffer (clipped to the target) with value; the same engine fill as CLEAR_Z. Absent on kexts older than 0.7 (the call fails: fall back to a CPU copy) */
+    RAGE_GL_SEL_COUNT = 38
 };
 #define RAGE_XFER_SWAP16 1u      /* VRAM_WRITE/READ flag: swap bytes inside every 16-bit unit */
 #define RAGE_XFER_SWAP32 2u      /* ... inside every 32-bit unit */
