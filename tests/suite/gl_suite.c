@@ -332,6 +332,7 @@ static void scissor_clear_case(int mode, const char *tag)
     snprintf(nm, sizeof nm, "scissored glClear (%s): colour far outside (drawn blue, undrawn red) is untouched", tag); CHECK(nm, isclr(px(30, 30), 0, 0, 255) && isclr(px(240, 240), 255, 0, 0));
     snprintf(nm, sizeof nm, "scissored glClear (%s): depth inside the box is cleared, outside keeps the triangle's depth", tag); CHECK(nm, din == 0xffffu && dout != 0xffffu);
     snprintf(nm, sizeof nm, "scissored glClear (%s): stencil inside the box is glClearStencil, outside keeps its value", tag); CHECK(nm, sin_ == 33u && sout == 5u);
+    if (mode == 0) { snprintf(nm, sizeof nm, "scissored glClear (%s): the kext accepted RAGE_GL_CLEAR_Z_RECT (engine rectangle fill, no CPU copy)", tag); CHECK(nm, P->zs_no_rect == 0); }
     P->zs_no_rect = 0; g32(0x6334, 0); endframe(); g_endframe = 1;
 }
 static void t_scissor_clear(void)
