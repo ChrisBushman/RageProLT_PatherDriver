@@ -121,7 +121,7 @@ int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
     }
     uint64_t t_st = STAT_ON() ? st_now() : 0;
     p = base;
-    if (!np && (ntex || (tfmt && tfmt != 6u) || tfmt2)) CALL(RAGE_GL_SUBMIT_EX, 6, 0, 0u, 0u, (uint32_t)(uintptr_t)tex, ntex, tfmt, tfmt2);
+    if (!np && (ntex || tfmt || tfmt2)) CALL(RAGE_GL_SUBMIT_EX, 6, 0, 0u, 0u, (uint32_t)(uintptr_t)tex, ntex, tfmt, tfmt2);
     while (np && !rc) {                                                                  /* kernel cap 8192 pairs per batch */
         uint32_t n = np > 8000u ? 8000u : np;
         if (first) rc = (int)CALL(RAGE_GL_SUBMIT_EX, 6, 0, (uint32_t)(uintptr_t)p, n, (uint32_t)(uintptr_t)tex, ntex, tfmt, tfmt2);   /* textures + submit: one kernel call */

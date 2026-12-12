@@ -508,6 +508,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
             }
             if (lvl[0].fmt == 0x1900u) { const unsigned char *pl; uint32_t be = pal_info(s, &pl), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
             h1 ^= *(const uint32_t *)(s + 0x10) * 0x9e3779b1u; h1 ^= (*(const uint32_t *)(s + 0x1c) ^ (*(const uint32_t *)(s + 0x20) << 3) ^ (*(const uint32_t *)(s + 0x24) << 6) ^ (*(const uint32_t *)(s + 0x28) << 9)) * 0x85ebca6bu;   /* the wrap modes and border colour shape the stored image */
+            h2 ^= (((uint32_t)lvl[0].type << 16) | (uint16_t)lvl[0].fmt) * 0xc2b2ae35u;   /* the source layout picks the stored format: identical bytes uploaded as another type must not be skipped as 'unchanged' (a 16-bit slot would be read as 32-bit) */
             TEX_LOCK(); ex = slot_find(tex_key(texobj));
             if (ex && ex->rsize && ex->owner == g_cur && ex->hlen == hl && ex->h1 == h1 && ex->h2 == h2 && ex->w == lvl[0].w && ex->h == lvl[0].h && ex->nlevels == nlevels) {
                 ex->texobj = texobj; ex->tick = ++g_tick; TEX_UNLOCK();
@@ -676,6 +677,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
             else if (t0 == 0x8034u) { hwfmt = 3u; bpt = 2u; }
             else if (f0 == 0x85B9u && (t0 == 0x85BAu || t0 == 0x85BBu)) { hwfmt = (t0 == 0x85BAu) ? 11u : 12u; bpt = 2u; }   /* GL_APPLE_ycbcr_422: 8_8_APPLE = memory [Y0 Cb Y1 Cr] = hardware datatype 11; _REV [Cb Y0 Cr Y1] = datatype 12 (which takes Y from the 2nd byte).  Established from DVD Player's AltiVec driver: its decoder writes Y Cb Y Cr and uploads it as 8_8_APPLE (this was swapped before: the colours came out wrong, red->green); tools/ragegl/ycbcr_test. */
             else if (f0 == 0x1909u && t0 == 0x1401u && lvl[0].w >= 4) { hwfmt = 8u; bpt = 1u; }   /* GL_LUMINANCE -> Y8 (1 byte/texel) */
+            else if (alpha0 && f0 == 0x1908u && t0 == 0x8035u && lvl[0].w * lvl[0].h <= 4096u) { /* small 8-bit RGBA texture (<= 64x64, e.g. a soft shadow / glow / HUD gradient): keep ARGB8888 (the retry below drops to 16-bit if the heap is full): as ARGB4444 an alpha ramp had only 16 levels and showed as visible bands (Boss Rally car shadow) */ }
             else { hwfmt = alpha0 ? 15u : 4u; bpt = 2u; }   /* default: 16-bit (565 / 4444) -- the 1.5 MB heap otherwise thrashes (Sonic R: 6800 evictions/20 s as ARGB8888) */
         }
         for (attempt = 0; attempt < 2; attempt++) {
