@@ -325,6 +325,7 @@ static void scissor_clear_case(int mode, const char *tag)
     g32(0x6704, 0); g32(0x66f4, 0); g32(0x66f8, 0); g32(0x66fc, 0); g32(0x6700, 0);
     din = mach64_zs_peek(ctx, 1, bx + bw / 2, by + bh / 2); dout = mach64_zs_peek(ctx, 1, 30, 30);
     sin_ = mach64_zs_peek(ctx, 0, bx + bw / 2, by + bh / 2); sout = mach64_zs_peek(ctx, 0, 30, 30);
+    endframe();                                                                                 /* the target is double-buffered: pixels are readable after the frame's present (like every other test), the depth/stencil planes above are not */
     c = px(bx + bw / 2, by + bh / 2);
     printf("    (%s: inside 0x%08x, left 0x%08x, above 0x%08x, triangle 0x%08x, undrawn 0x%08x; depth in 0x%04x out 0x%04x, stencil in %u out %u)\n", tag, c, px(bx - 2, by + bh / 2), px(bx + bw / 2, by - 2), px(30, 30), px(240, 240), din, dout, sin_, sout);
     snprintf(nm, sizeof nm, "scissored glClear (%s): colour inside the box is the clear colour", tag); CHECK(nm, isclr(c, 0, 255, 0));
@@ -334,7 +335,7 @@ static void scissor_clear_case(int mode, const char *tag)
     snprintf(nm, sizeof nm, "scissored glClear (%s): depth inside the box is cleared, outside keeps the triangle's depth", tag); CHECK(nm, din == 0xffffu && dout != 0xffffu);
     snprintf(nm, sizeof nm, "scissored glClear (%s): stencil inside the box is glClearStencil, outside keeps its value", tag); CHECK(nm, sin_ == 33u && sout == 5u);
     if (mode == 0) { snprintf(nm, sizeof nm, "scissored glClear (%s): the kext accepted RAGE_GL_CLEAR_Z_RECT (engine rectangle fill, no CPU copy)", tag); CHECK(nm, P->zs_no_rect == 0); }
-    P->zs_no_rect = 0; g32(0x6334, 0); endframe(); g_endframe = 1;
+    P->zs_no_rect = 0; g32(0x6334, 0); g_endframe = 1;
 }
 static void t_scissor_clear(void)
 {
