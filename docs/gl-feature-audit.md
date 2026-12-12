@@ -80,6 +80,9 @@ CPU 2D textures use one mip level per triangle (nearest level from the texel/pix
 ## Resolved (Nov 25): texture deleted while its draw was unsubmitted
 glDeleteTextures freed the texture's VRAM immediately, but the draw that sampled it could still sit in the unsubmitted batch; the kernel validates texture offsets against live allocations, so that draw sampled garbage (a stale red block in the probes). Apps that delete a texture before the frame ends (common) were exposed. `mach64_texture_deleted` now takes the context and submits the batch first when the slot was bound in the current batch. Regression probe: `tex_delete_before_read`. The bug looked like a heisenbug (any extra getenv/fprintf call moved the batch flush) and took a long bisect; lesson: when a probe result changes with unrelated code, suspect batching/lifetime races before hardware state.
 
+## Resolved (0.9): more than 512 live textures
+The chip has 512 texture slots per process. They are a cache: when all are in use, the least recently used slot is reclaimed (evicted ones first, never a texture bound by the current draw) and the texture re-uploads from GLEngine's copy when bound again. A slot-exhaustion failure is not negative-cached. Test: gl_suite tex_many512 (700 live textures).
+
 ## Phase 4 notes
 - Chess (windowed, Rage display): board, textured pieces, lighting correct.
 - Sonic R (windowed): title screen renders; profiling with `sample` showed the CPU compositor (mach64_cb_open -> win_get kernel readback per triangle) took ~90% of the time under exact ADD_SIGNED, then `face_build` (stencil tables rebuilt every draw) ~25%. Fixed: hardware approximation default, face tables cached. Title is now frame-capped (WaitForFrameCap sleeping).
