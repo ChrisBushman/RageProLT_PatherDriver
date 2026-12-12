@@ -110,7 +110,7 @@ int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
             uint32_t v = cb->buf[i++];
             unsigned cls = (reg >> 2) < RT_N ? rt_class[reg >> 2] : 0u;
             if (cls) {
-                if (cls == 1u) { tfmt = v >> 28; tfmt2 = (v >> 4) & 0xfu; }                                         /* kernel owns the width; texel formats go via SET_TEXTURE */
+                if (cls == 1u) { if (v >> 28) tfmt = v >> 28; if ((v >> 4) & 0xfu) tfmt2 = (v >> 4) & 0xfu; }   /* the last TEXTURED state's formats: an untextured state carries none */                                         /* kernel owns the width; texel formats go via SET_TEXTURE */
                 else if (cls == 2u) { if (ntex < 12u) { tex[2 * ntex] = (reg - MACH64_TEX_0_OFF) >> 2; tex[2 * ntex + 1] = v; ntex++; } }   /* sent with the submit */
                 else if (cls == 3u) { if (ntex < 12u) { tex[2 * ntex] = 11u; tex[2 * ntex + 1] = v; ntex++; } }
                 else b->dropped++;

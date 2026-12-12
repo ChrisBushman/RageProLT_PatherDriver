@@ -458,6 +458,26 @@ static void t_tex_many(void)
     CHECK("200 live textures: after deleting them all, geometry still draws", ch(px(60, 59), 16) > 200);
 }
 
+/* A textured draw followed, in the same batch, by an untextured state.  The texel format travels once per batch, taken from the DP_PIX_WIDTH writes; an untextured state's write carries the
+ * default nibble (6 = ARGB8888), so with 6 stored as a real format the textured triangles before it were sampled as 32-bit (Sonic R: wrong colours, garbled text after the menu).  A 16-bit
+ * RGB texture quad, then an untextured triangle with no flush between, then a read-back of the quad. */
+static void t_tex_then_untextured_batch(void)
+{
+    unsigned char *dd = malloc(8 * 8 * 3); void *t; int k, ok = 1; static uint32_t info[16];
+    for (k = 0; k < 64; k++) { dd[k * 3] = 200; dd[k * 3 + 1] = 60; dd[k * 3 + 2] = 100; }
+    t = mktex(8, 8, 0x1907, dd, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); g_endframe = 0;                       /* no end-of-frame flush between the primitives */
+    tquad(10, 10, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    texreset(); gldUpdateDispatch(ctx, table, (uint32_t)(uintptr_t)info);                     /* untextured state, still the same batch */
+    tri(80, 20, 0xff00ff00u, 120, 20, 0xff00ff00u, 100, 60, 0xff00ff00u, 0.0f);
+    g_endframe = 1; endframe();
+    if (!isclr(px(35, 35), 200, 60, 100)) ok = 0;
+    printf("    (quad pixel %08x, expected 200,60,100)\n", px(35, 35));
+    CHECK("textured quad then an untextured triangle in one batch: the quad keeps its 16-bit texel format", ok);
+    CHECK("... and the untextured triangle is drawn", ch(px(100, 30), 8) > 200);
+    texreset(); mach64_texture_deleted(0, t); free(dd);
+}
+
 /* More live textures than the 512-entry slot table: a texture created past the last free slot used to stay untextured for good (Boss Rally, lap 1 of a race: flat polygons where
  * the banner, buildings, tunnel walls should be textured).  The table is now a cache: the least recently used slot is reclaimed and its texture re-uploads from GLEngine's copy when
  * it is bound again.  700 solid 8x8 textures alive at once, each drawn over one cell and checked, in three orders. */
@@ -1637,7 +1657,7 @@ static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"stencil_agree", t_stencil_agree}, {"stencil_random", t_stencil_random}, {"stencil_persist", t_stencil_persist}, {"stencil_clear", t_stencil_clear}, {"stencil_scissor", t_stencil_scissor},
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
-    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"tex_many512", t_tex_many512}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
+    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"tex_many512", t_tex_many512}, {"tex_then_untextured_batch", t_tex_then_untextured_batch}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
     {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear}, {"fog_blend", t_fog_blend},
 };
 

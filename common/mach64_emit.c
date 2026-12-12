@@ -89,6 +89,9 @@ void m64_emit_state(m64_cmdbuf *cb, const m64_state *st)
         if (st->textured) {
             if (st->tex_fmt)  dpw = (dpw & ~0xf0000000u) | (st->tex_fmt << 28);
             if (st->multitex && st->tex2_fmt) dpw = (dpw & ~0xf0u) | (st->tex2_fmt << 4);
+        } else {
+            dpw &= ~0xf00000f0u;       /* untextured: no texel format.  The kernel keeps the last one (the register is its own) and the backend sends one format per batch,
+                                        * so an untextured state following textured triangles in the same batch must not carry the default nibble (6 = ARGB8888) */
         }
         m64_reg(cb, MACH64_DP_PIX_WIDTH, dpw);
     }
