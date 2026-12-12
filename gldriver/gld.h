@@ -120,6 +120,7 @@ typedef struct {
     uint32_t   tex_w, tex_h, tex2_w, tex2_h;   /* bound texture sizes (texel inset) */
     const void *tex_slot;
     int        tex_lvl;
+    int        var_ok;           /* the bound texture's draw is alpha-blended with SRC_ALPHA and no alpha test (upsampled-variant eligibility) */
     uint32_t   tex_active;
     uint32_t   triangles;          /* statistics */
     /* idle repaint (windowed only): WindowServer paints the window white when it is exposed; an app that is not drawing (Chess) never restores it, so a

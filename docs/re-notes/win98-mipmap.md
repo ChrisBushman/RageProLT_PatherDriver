@@ -120,3 +120,12 @@ driver contradicts that, and ATI's driver would behave identically. This is a ha
 not documented anywhere available, so the explanation above (alpha fetched unfiltered) is the observation restated, not a proven mechanism.
 Consequence for apps: magnified alpha-tested/blended sprites get pixelated alpha edges while their colour is smooth. No plugin-side fix is
 attempted: faking filtered alpha would need per-pixel software work the engine cannot do.
+
+### Driver workaround: software-upsampled variant (after 0.9, `tex_variant` in `gldriver/gld_texture.c`)
+
+The limit shows up in games as terraced soft shadows/glows (Boss Rally car shadow, #54): a 64x64 alpha blob stretched over ground triangles at 5-25x the
+texel area. The chip filters colour but not alpha, so the driver filters the alpha itself: when a 1-level, small (<= 4096 texels), soft-alpha (>= 8 texels
+with alpha strictly between 0 and 255) ARGB8888 texture is drawn magnified at >= 3x pixel-area per texel-area with GL_LINEAR, blended by `SRC_ALPHA`
+(alpha test absent, or GREATER / NOTEQUAL / GEQUAL with a reference <= 0.06), a 2x or 4x software-bilinear copy (<= 256x256) is bound for that triangle.
+The copy is an ordinary cache slot keyed `texture key + 0x40000000` (LRU, same heap rules), built lazily, rebuilt when the source texture changes.
+`RAGE_NO_UPSAMPLE=1` disables it. Hard masks (0/255 alpha) and GL_NEAREST draws are left alone. Gate: `tools/ragegl/alpha_mag_cgl` (modes l / n / h).

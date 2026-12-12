@@ -41,6 +41,7 @@ typedef struct {
     uint32_t *cpul[12];                    /* decoded levels 1.. (mipmapped CPU sampling), same lifetime as cpu */
     uint32_t *cpu;                         /* lazily decoded ARGB8888 copy of level 0 for the CPU rasteriser (mach64_cpu_env); freed on re-upload/delete */
     uint32_t h1, h2, hlen;                 /* content hash of the source image(s) at the last upload: an unchanged re-upload is skipped */
+    uint32_t soft_alpha, var_fail;         /* soft (not 0/255) 8-bit alpha in a small ARGB8888 texture -> eligible for the software-upsampled variant; var_fail: the variant could not be built (until the next upload) */
     uint32_t gen;                          /* mach64_batch_gen when last bound: still referenced by the pending (unsubmitted) batch if == current */
     void    *texobj;                       /* GLEngine texobj, for re-upload after eviction */
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
@@ -701,6 +702,12 @@ static int mach64_upload(gld_context *ctx, void *texobj)
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
     }
     slot->nlevels   = nlevels;
+    slot->soft_alpha = 0; slot->var_fail = 0;
+    if (hwfmt == 6u && bpt == 4u && nlevels == 1 && lvl[0].fmt == 0x1908u && lvl[0].type == 0x8035u && slot->has_alpha && lvl[0].w * lvl[0].h <= 4096u) {     /* the chip does not bilinear-filter texel alpha (docs/re-notes/win98-mipmap.md): note textures whose alpha is a gradient */
+        const unsigned char *sp = (const unsigned char *)(uintptr_t)lvl[0].src; uint32_t n = lvl[0].w * lvl[0].h, i, mid = 0;
+        for (i = 0; i < n; i++) { uint32_t a = tex_texel_argb(sp, i, (uint16_t)lvl[0].fmt, (uint16_t)lvl[0].type) >> 24; if (a > 0u && a < 255u) mid++; }
+        slot->soft_alpha = mid >= 8u;
+    }
     /* GL_TEXTURE_WRAP_S/T live in the state-obj at +0x10 as (WRAP_S<<16)|WRAP_T,
      * raw GL enums (recovered via tools/mach64_wrapstate).  Any non-REPEAT (0x2901)
      * mode -- GL_CLAMP/CLAMP_TO_EDGE/CLAMP_TO_BORDER -- maps to hardware clamp. */
@@ -1261,8 +1268,12 @@ static int bind_texture_full(gld_context *ctx)
      * app's glEnable(GL_BLEND) + glBlendFunc from the gli.  Off -> SRC_ONE/DST_ZERO
      * (opaque).  With TEX_MAP_AEN set for RGBA, the "source alpha" the SRC/DST
      * factors reference IS the texel alpha. */
+    p->var_ok = 0;
     if (!lop_on && (mach64_gli_u32(ctx, GLI_BLEND_ENABLE) & GLI_BLEND_EN_BIT)) {
         uint32_t bf = mach64_gli_u32(ctx, GLI_BLEND_FUNC);
+        {   uint32_t af = mach64_gli_u32(ctx, GLI_ALPHA_FUNC), rb = mach64_gli_u32(ctx, GLI_ALPHA_REF), fn = (af >> 16) & 7u; float rf; __builtin_memcpy(&rf, &rb, 4);
+            /* no alpha test, or one that only drops (nearly) transparent texels (GREATER / NOTEQUAL / GEQUAL with a tiny reference): it does not fight a smooth alpha ramp */
+            p->var_ok = ((bf >> 16) == 0x0302u) && (!(af & GLI_ALPHA_EN_BIT) || ((fn == 4u || fn == 5u || fn == 6u) && rf <= 0.06f)); }
         /* ALPHA_FOG_EN_ALPHA (1<<11) turns ON the alpha channel in the 3D pipe --
          * without it the alpha isn't computed and the blend sees opaque As, so a
          * translucent texture never blends (ref sets it whenever BlendEnabled).  A
@@ -1495,6 +1506,54 @@ int mach64_bind_texture(gld_context *ctx)
  *              levels needs TEX_BLEND_FCN, which wedges the engine), bilinear iff the MIN filter is a LINEAR-within-level variant;
  *              for a non-mipmapped MIN filter level 0, bilinear iff GL_LINEAR.
  * Only the registers that changed are re-emitted (state goes into the same command stream, in order, before the next triangle). */
+
+static uint32_t *cpu_level(mach64_priv *p, const mach64_tex_slot *sl, uint32_t lv);
+/* ---- software-upsampled variant of a soft-alpha texture  -------------------------------------------------------------------------------------------
+ * The chip filters texel colour but not texel alpha (docs/re-notes/win98-mipmap.md), so a magnified soft-alpha texture (a shadow, a glow) shows its alpha texels as steps.
+ * When such a texture is drawn magnified with GL_LINEAR, blended by its alpha, a copy upsampled F times with a software bilinear pass is bound instead, as a separate cache
+ * slot (key + 0x40000000) so the heap, eviction and LRU rules apply unchanged.  RAGE_NO_UPSAMPLE=1 turns it off. */
+static mach64_tex_slot *tex_variant(gld_context *ctx, mach64_tex_slot *base, uint32_t F)
+{
+    mach64_priv *p = MACH64_PRIV(ctx); mach64_tex_slot *v; uint32_t vkey = base->key + 0x40000000u, w = base->lvl_w[0], h = base->lvl_h[0], vw = w * F, vh = h * F, X, Y;
+    uint32_t *src; unsigned char *dst;
+    TEX_LOCK(); v = slot_find(vkey);
+    if (v && v->rsize && v->owner == g_cur && v->h1 == base->h1 && v->h2 == base->h2 && v->hlen == F) { TEX_UNLOCK(); return v; }
+    TEX_UNLOCK();
+    src = cpu_level(p, base, 0);
+    dst = (unsigned char *)malloc((size_t)vw * vh * 4u);
+    if (!src || !dst) { free(src); free(dst); base->var_fail = 1; return 0; }
+    for (Y = 0; Y < vh; Y++) {
+        float fy = ((float)Y + 0.5f) / (float)F - 0.5f; int y0 = (int)(fy < 0.0f ? fy - 1.0f : fy); float ty = fy - (float)y0; int y1 = y0 + 1;
+        if (base->clamp_t) { if (y0 < 0) y0 = 0; if (y1 < 0) y1 = 0; if (y0 >= (int)h) y0 = (int)h - 1; if (y1 >= (int)h) y1 = (int)h - 1; } else { y0 = (y0 % (int)h + (int)h) % (int)h; y1 = (y1 % (int)h + (int)h) % (int)h; }
+        for (X = 0; X < vw; X++) {
+            float fx = ((float)X + 0.5f) / (float)F - 0.5f; int x0 = (int)(fx < 0.0f ? fx - 1.0f : fx); float tx = fx - (float)x0; int x1 = x0 + 1, c;
+            uint32_t t00, t10, t01, t11; unsigned char *o = dst + ((size_t)Y * vw + X) * 4u;
+            if (base->clamp_s) { if (x0 < 0) x0 = 0; if (x1 < 0) x1 = 0; if (x0 >= (int)w) x0 = (int)w - 1; if (x1 >= (int)w) x1 = (int)w - 1; } else { x0 = (x0 % (int)w + (int)w) % (int)w; x1 = (x1 % (int)w + (int)w) % (int)w; }
+            t00 = src[(size_t)y0 * w + (uint32_t)x0]; t10 = src[(size_t)y0 * w + (uint32_t)x1]; t01 = src[(size_t)y1 * w + (uint32_t)x0]; t11 = src[(size_t)y1 * w + (uint32_t)x1];
+            for (c = 0; c < 4; c++) {      /* ARGB word -> bytes R G B A in memory order, channel by channel (colour is not premultiplied, as the chip filters it) */
+                int sh = c == 0 ? 16 : c == 1 ? 8 : c == 2 ? 0 : 24;
+                float a = (float)((t00 >> sh) & 255u) * (1.0f - tx) + (float)((t10 >> sh) & 255u) * tx, b = (float)((t01 >> sh) & 255u) * (1.0f - tx) + (float)((t11 >> sh) & 255u) * tx;
+                float r = a * (1.0f - ty) + b * ty + 0.5f; o[c] = (unsigned char)(r > 255.0f ? 255.0f : r);
+            }
+        }
+    }
+    free(src);
+    g_evict_used = 0;
+    v = slot_alloc(vkey, vw, vh, tex_align(vw * vh * 4u));
+    if (!v) { free(dst); base->var_fail = 1; return 0; }
+    if (g_evict_used) mach64_flush_batch(ctx);
+    cpu_free(v);
+    v->hwfmt = 6u; v->bpt = 4u; v->texobj = 0; v->tick = ++g_tick; v->gen = mach64_batch_gen; v->has_alpha = 1u; v->nlevels = 1; v->clamp_s = base->clamp_s; v->clamp_t = base->clamp_t;
+    v->noinset = base->noinset; v->bilinear_mag = base->bilinear_mag; v->bilinear_min = base->bilinear_min; v->min_filter = base->min_filter; v->mipmapped = 0u; v->soft_alpha = 0u; v->var_fail = 1u;
+    v->wscale[0] = base->wscale[0]; v->wscale[1] = base->wscale[1]; v->wbias[0] = base->wbias[0]; v->wbias[1] = base->wbias[1];
+    v->lvl_off[0] = v->off; v->lvl_w[0] = vw; v->lvl_h[0] = vh;
+    if (!tex_upload_image(v->off, vw, vh, dst, 0x1908u, 0x1401u, 4u, 6u)) { free(dst); v->rsize = 0; base->var_fail = 1; return 0; }
+    free(dst);
+    v->h1 = base->h1; v->h2 = base->h2; v->hlen = F;
+    ((mach64_priv *)p)->dirty |= MACH64_DIRTY_STATE;      /* the upload's 2D blit clobbers engine state */
+    return v;
+}
+
 void mach64_tex_select_lod(gld_context *ctx, float pix_area, float uv_area)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
@@ -1507,7 +1566,27 @@ void mach64_tex_select_lod(gld_context *ctx, float pix_area, float uv_area)
     if (uv_area  < 0.0f) uv_area  = -uv_area;
     bil = sl->bilinear_mag != 0;
     if (pix_area > 1e-3f && uv_area > 1e-12f) {
-        float texels = uv_area * (float)sl->lvl_w[0] * (float)sl->lvl_h[0];             /* ratio = texels / pix_area (texels per pixel, area): compared by multiplying, no fdivs */
+        float texels = uv_area * (float)sl->lvl_w[0] * (float)sl->lvl_h[0];
+        if (p->var_ok && sl->soft_alpha && !sl->var_fail && sl->bilinear_mag && sl->nlevels == 1 && sl->texobj && pix_area >= 3.0f * texels) {      /* magnified at least ~1.7x linear, bilinear requested, soft alpha blended by its alpha */
+            static int off = -1; if (off < 0) off = getenv("RAGE_NO_UPSAMPLE") ? 1 : 0;
+            if (!off) {
+                uint32_t F = pix_area >= 6.0f * texels ? 4u : 2u;
+                while (F > 1u && (sl->lvl_w[0] * F > 256u || sl->lvl_h[0] * F > 256u || sl->lvl_w[0] * F * sl->lvl_h[0] * F > 32768u)) F >>= 1;
+                if (F > 1u) {
+                    mach64_tex_slot *vs = tex_variant(ctx, (mach64_tex_slot *)sl, F);
+                    if (vs && vs->lvl_off[0]) {
+                        uint32_t vw = vs->lvl_w[0], vh = vs->lvl_h[0], vl = ilog2u(vw), vhl = ilog2u(vh);
+                        vs->tick = ++g_tick; vs->gen = mach64_batch_gen;
+                        if (p->tex_lvl != 100 || st->tex_0_off != vs->lvl_off[0]) {
+                            p->tex_lvl = 100; p->tex_off = vs->lvl_off[0]; p->tex_w = vw; p->tex_h = vh;
+                            st->tex_0_off = vs->lvl_off[0]; st->tex_size_pitch = (vl << 0) | ((vl > vhl ? vl : vhl) << 4) | (vhl << 8); st->tex_maxlog2 = (int)(vl > vhl ? vl : vhl);
+                            p->dirty |= MACH64_DIRTY_STATE;
+                        }
+                        return;
+                    }
+                }
+            }
+        }             /* ratio = texels / pix_area (texels per pixel, area): compared by multiplying, no fdivs */
         if (texels > pix_area) {                                                         /* minified: lod = 0.5*log2(ratio) */
             float lod = 0.0f, lim = pix_area;
             while (texels >= 4.0f * lim && lod < 12.0f) { lim *= 4.0f; lod += 1.0f; }   /* whole levels */
