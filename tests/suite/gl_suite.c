@@ -326,6 +326,7 @@ static void scissor_clear_case(int mode, const char *tag)
     din = mach64_zs_peek(ctx, 1, bx + bw / 2, by + bh / 2); dout = mach64_zs_peek(ctx, 1, 30, 30);
     sin_ = mach64_zs_peek(ctx, 0, bx + bw / 2, by + bh / 2); sout = mach64_zs_peek(ctx, 0, 30, 30);
     c = px(bx + bw / 2, by + bh / 2);
+    printf("    (%s: inside 0x%08x, left 0x%08x, above 0x%08x, triangle 0x%08x, undrawn 0x%08x; depth in 0x%04x out 0x%04x, stencil in %u out %u)\n", tag, c, px(bx - 2, by + bh / 2), px(bx + bw / 2, by - 2), px(30, 30), px(240, 240), din, dout, sin_, sout);
     snprintf(nm, sizeof nm, "scissored glClear (%s): colour inside the box is the clear colour", tag); CHECK(nm, isclr(c, 0, 255, 0));
     snprintf(nm, sizeof nm, "scissored glClear (%s): colour just outside the box is untouched", tag);
     CHECK(nm, isclr(px(bx - 2, by + bh / 2), 0, 0, 255) && isclr(px(bx + bw + 1, by + bh / 2), 0, 0, 255) && isclr(px(bx + bw / 2, by - 2), 0, 0, 255) && isclr(px(bx + bw / 2, by + bh + 1), 0, 0, 255));
