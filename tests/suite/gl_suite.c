@@ -458,6 +458,46 @@ static void t_tex_many(void)
     CHECK("200 live textures: after deleting them all, geometry still draws", ch(px(60, 59), 16) > 200);
 }
 
+/* More live textures than the 512-entry slot table: a texture created past the last free slot used to stay untextured for good (Boss Rally, lap 1 of a race: flat polygons where
+ * the banner, buildings, tunnel walls should be textured).  The table is now a cache: the least recently used slot is reclaimed and its texture re-uploads from GLEngine's copy when
+ * it is bound again.  700 solid 8x8 textures alive at once, each drawn over one cell and checked, in three orders. */
+static void t_tex_many512(void)
+{
+    enum { N = 700 };
+    static void *tx[N]; static unsigned char *dd[N]; int i, k, bad = 0, first_bad = -1; static const int ord3[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    default_state(); sync(); clear_rt(0);
+    for (i = 0; i < N; i++) {
+        dd[i] = malloc(8 * 8 * 3);
+        for (k = 0; k < 64; k++) { dd[i][k * 3] = (unsigned char)(20 + (i * 7) % 200); dd[i][k * 3 + 1] = (unsigned char)(20 + (i * 13) % 200); dd[i][k * 3 + 2] = (unsigned char)(20 + (i * 29) % 200); }
+        tx[i] = mktex(8, 8, 0x1907, dd[i], (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+    }
+    for (i = 0; i < N; i++) {
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        tquad(20, 20, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        if (!isclr(px(40, 40), dd[i][0], dd[i][1], dd[i][2])) { bad++; if (first_bad < 0) first_bad = i; }
+    }
+    printf("    (forward: %d of %d textures wrong, first bad index %d)\n", bad, N, first_bad);
+    CHECK("700 live textures: every one draws its own image (slot table is a cache)", bad == 0);
+    bad = 0;
+    for (i = N - 1; i >= 0; i--) {
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        tquad(20, 20, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        if (!isclr(px(40, 40), dd[i][0], dd[i][1], dd[i][2])) bad++;
+    }
+    CHECK("700 live textures: second pass in reverse order (every texture evicted at least once)", bad == 0);
+    bad = 0;
+    for (k = 0; k < 10; k++) { i = ord3[k];
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        tquad(20, 20, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        if (!isclr(px(40, 40), dd[i][0], dd[i][1], dd[i][2])) bad++;
+    }
+    CHECK("700 live textures: the oldest ten still draw their own image", bad == 0);
+    texreset();
+    for (i = 0; i < N; i++) { mach64_texture_deleted(0, tx[i]); free(dd[i]); }
+    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+    CHECK("700 live textures: after deleting them all, geometry still draws", ch(px(60, 59), 16) > 200);
+}
+
 /* ------------------------------------------------------------- multitexture
  * Unit 1 in the fake gli (offsets recovered with tools/mach64_mtexscan): enable word 0x67c4 (bit 3), env mode 0x67c8 (GL enum in the high half), bound texobj
  * 0x1575c; per-vertex coordinates S/w,T/w at +0x90/+0x94 (unit 0: +0x80/+0x84). */
@@ -1597,7 +1637,7 @@ static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"stencil_agree", t_stencil_agree}, {"stencil_random", t_stencil_random}, {"stencil_persist", t_stencil_persist}, {"stencil_clear", t_stencil_clear}, {"stencil_scissor", t_stencil_scissor},
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
-    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
+    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"tex_many512", t_tex_many512}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
     {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear}, {"fog_blend", t_fog_blend},
 };
 

@@ -94,6 +94,26 @@ static uint32_t tex_key(const void *texobj)
 {
     return texobj ? *(const uint32_t *)((const unsigned char *)texobj + 0x30) : 0;
 }
+static void cpu_free(mach64_tex_slot *s);
+static uint32_t g_nslotevict; static int g_slot_fail;    /* slots reclaimed from live textures; set when an allocation found no slot at all */
+/* Every slot is in use: take back the least recently used one (already-evicted ones, which hold no VRAM, first), VRAM and all.  Its texture keeps living in GLEngine; the next
+ * draw that binds it finds no slot and re-uploads it from GLEngine's own copy (the "never uploaded" path of mach64_draw).  Never the textures this draw is about to bind. */
+static mach64_tex_slot *slot_reclaim(void)
+{
+    mach64_tex_slot *v = 0; int i, pass;
+    for (pass = 0; pass < 2 && !v; pass++)
+        for (i = 0; i < MACH64_TEX_SLOTS; i++) {
+            mach64_tex_slot *c = &g_slots[i];
+            if (!c->key || c->key == g_protect[0] || c->key == g_protect[1]) continue;
+            if (pass == 0 && c->rsize) continue;
+            if (!v || c->tick < v->tick) v = c;
+        }
+    if (!v) return 0;
+    if (v->rsize && v->gen == mach64_batch_gen) g_evict_used = 1;       /* the pending batch may still read its VRAM: the caller flushes it before the upload */
+    heap_free(v->owner, v->off); v->off = 0; v->rsize = 0; v->owner = 0; v->key = 0; v->texobj = 0; v->h1 = v->h2 = v->hlen = 0;
+    cpu_free(v); g_nslotevict++;
+    return v;
+}
 static uint16_t g_slot_hint[128];           /* key hash -> slot index of the last hit: the table is scanned only on a miss (the hint is always verified against the slot's key) */
 static mach64_tex_slot *slot_find(uint32_t key)
 {
@@ -121,7 +141,8 @@ static mach64_tex_slot *slot_alloc_locked(uint32_t key, uint32_t w, uint32_t h, 
     } else {
         int i;
         for (i = 0; i < MACH64_TEX_SLOTS; i++) if (!g_slots[i].key) { s = &g_slots[i]; break; }
-        if (!s) return 0;
+        if (!s) s = slot_reclaim();     /* table full: the slots are a cache of GLEngine's images, not a hard limit (a texture past the 512th used to stay untextured for good) */
+        if (!s) { g_slot_fail = 1; return 0; }
     }
     off = heap_alloc(sz);
     /* Heap full: evict least-recently-used resident textures (never this slot, never the textures the current draw is about to bind) until the request fits.
@@ -1148,9 +1169,10 @@ static int bind_texture_full(gld_context *ctx)
                             static struct { uint32_t key, sig, src; } neg[16]; static int nneg; int k, known = 0;
                             for (k = 0; k < 16; k++) if (neg[k].key == key && neg[k].sig == sig && neg[k].src == src) { known = 1; break; }
                             if (!known) {
+                                g_slot_fail = 0;
                                 mach64_upload(ctx, (void *)(uintptr_t)bt);
                                 TEX_LOCK(); ub[u] = slot_find(key); TEX_UNLOCK();
-                                if (!ub[u]) { neg[nneg & 15].key = key; neg[nneg & 15].sig = sig; neg[nneg & 15].src = src; nneg++; }   /* unusable as it stands: do not retry until the record changes */
+                                if (!ub[u] && !g_slot_fail) { neg[nneg & 15].key = key; neg[nneg & 15].sig = sig; neg[nneg & 15].src = src; nneg++; }   /* unusable as it stands: do not retry until the record changes */
                             }
                         }
                     }
