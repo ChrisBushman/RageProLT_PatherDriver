@@ -232,6 +232,8 @@ extern float mach64_tex_mscale[2], mach64_tex_mbias[2];
 extern int mach64_tex_noinset;
 extern int mach64_tex_cube;
 extern int mach64_fog_cpu, mach64_fog_on, mach64_spec_mode, mach64_flat_on, mach64_env_add;
+extern int mach64_fog_pre;                 /* GL_FOG with GL_BLEND on: the chip cannot fog and blend (one alpha channel), so the fog is folded into the vertex colours: 0 off, 1 untextured, 2 textured (modulate), 3 textured replace-like (RGB texture) and 4 (RGBA texture): modulate by the fog factor with a white diffuse */
+extern uint32_t mach64_fog_pre_rgb;        /* GL_FOG_COLOR as 0x00RRGGBB for mach64_fog_pre */
 extern uint32_t mach64_tex_vofs[2];
 
 /* gld_cgs.c */

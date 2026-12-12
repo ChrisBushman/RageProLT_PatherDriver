@@ -1354,6 +1354,65 @@ static void t_fog(void)
     default_state(); sync(); clear_rt(0); ftri(10, 10, 70, 10, 10, 70, 0.0f); endframe();
     CHECK("fog disabled: factor ignored, plain white", isclr(px(20, 20), 255, 255, 255));
 }
+
+/* GL_FOG together with GL_BLEND or GL_ALPHA_TEST: the chip's fog and alpha blend share one channel, so the driver folds the fog into the vertex colours.  Fog colour red, background black. */
+static void ftquad(int x0, int y0, int x1, int y1, unsigned argb, float f)
+{
+    unsigned char *vb = VB(4); int i; float S[4] = { 0, 1, 1, 0 }, T[4] = { 0, 0, 1, 1 };
+    V(VX(vb, 0), x0, y0, 0, argb); V(VX(vb, 1), x1, y0, 0, argb); V(VX(vb, 2), x1, y1, 0, argb); V(VX(vb, 3), x0, y1, 0, argb);
+    for (i = 0; i < 4; i++) { memcpy(VX(vb, i) + 0x80, &S[i], 4); memcpy(VX(vb, i) + 0x84, &T[i], 4); memcpy(VX(vb, i) + 0x4c, &f, 4); }
+    SLOT(0x38)(ctx, vb, 4); if (g_endframe) endframe(); free(vb);
+}
+static int near3(unsigned c, int r, int g, int b, int t) { return abs(ch(c, 16) - r) <= t && abs(ch(c, 8) - g) <= t && abs(ch(c, 0) - b) <= t; }
+static void fog_blend_state(int blend, int atest)
+{
+    default_state(); g32(0x6380, 0x100u); gf(0x6358, 1.0f); gf(0x635c, 0.0f); gf(0x6360, 0.0f); gf(0x6364, 1.0f);       /* fog on, colour red */
+    if (blend) { g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); }                                    /* SRC_ALPHA, ONE_MINUS_SRC_ALPHA */
+    if (atest) { gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); }                                              /* GL_GREATER 0.5 */
+}
+static void t_fog_blend(void)
+{
+    unsigned char *d = quadtex(); void *t = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600); unsigned c0, c1, c2; unsigned env;
+    /* untextured, blended (alpha .5): fog first, then the blend over black */
+    fog_blend_state(1, 0);
+    { unsigned char a[MACH64_GLIVERTEX_STRIDE], b[MACH64_GLIVERTEX_STRIDE], c[MACH64_GLIVERTEX_STRIDE]; float f[3] = { 1.0f, 0.0f, 0.5f }; int k;
+      sync(); clear_rt(0);
+      for (k = 0; k < 3; k++) {
+          int ox = 10 + 80 * (k % 2), oy = 10 + 80 * (k / 2);
+          V(a, ox, oy, 0, 0x80ffffffu); V(b, ox + 60, oy, 0, 0x80ffffffu); V(c, ox, oy + 60, 0, 0x80ffffffu);
+          memcpy(a + 0x4c, &f[k], 4); memcpy(b + 0x4c, &f[k], 4); memcpy(c + 0x4c, &f[k], 4);
+          g_endframe = 0; draw_tri(a, b, c, 3); g_endframe = 1;
+      }
+      endframe(); }
+    c0 = px(20, 20); c1 = px(100, 20); c2 = px(20, 100);
+    printf("    (blend+fog untextured: f=1 0x%08x f=0 0x%08x f=.5 0x%08x)\n", c0, c1, c2);
+    CHECK("fog + blend, untextured, factor 1.0: white at alpha .5 over black = grey 128", near3(c0, 128, 128, 128, 5));
+    CHECK("fog + blend, untextured, factor 0.0: fog colour at alpha .5 = 128 0 0",         near3(c1, 128, 0, 0, 5));
+    CHECK("fog + blend, untextured, factor 0.5: 128 64 64",                              near3(c2, 128, 64, 64, 5));
+    /* untextured, alpha test: the fog factor must not be taken as the alpha */
+    fog_blend_state(0, 1); sync(); clear_rt(0); ftri(10, 10, 70, 10, 10, 70, 0.0f); endframe();
+    c0 = px(20, 20); printf("    (alpha test + fog f=0 untextured: 0x%08x)\n", c0);
+    CHECK("fog + alpha test, untextured, factor 0.0: opaque vertex alpha passes, full fog colour", near3(c0, 255, 0, 0, 3));
+    /* textured, blended: MODULATE and REPLACE give the same colours for an RGB texture (the vertex alpha .5 survives in both) */
+    for (env = 0; env < 2; env++) {
+        fog_blend_state(1, 0); bindtex(t, env ? GL_REPLACE_ENV : GL_MODULATE_ENV); sync(); clear_rt(0);
+        ftquad(20, 20, 148, 148, 0x80ffffffu, 0.5f);
+        c0 = px(36, 36); c1 = px(36, 132); c2 = px(132, 132);
+        printf("    (%s + blend + fog .5: red texel 0x%08x blue 0x%08x white 0x%08x)\n", env ? "REPLACE" : "MODULATE", c0, c1, c2);
+        CHECK(env ? "fog + blend, REPLACE: red texel 128 0 0"   : "fog + blend, MODULATE: red texel 128 0 0",   near3(c0, 128, 0, 0, 4));
+        CHECK(env ? "fog + blend, REPLACE: blue texel 64 0 64"  : "fog + blend, MODULATE: blue texel 64 0 64",  near3(c1, 64, 0, 64, 4));
+        CHECK(env ? "fog + blend, REPLACE: white texel 128 64 64" : "fog + blend, MODULATE: white texel 128 64 64", near3(c2, 128, 64, 64, 4));
+    }
+    /* textured, fully fogged, blend and alpha test both on */
+    fog_blend_state(1, 1); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    ftquad(20, 20, 148, 148, 0xffffffffu, 0.0f);
+    CHECK("fog + blend + alpha test, textured, factor 0: every texel is the fog colour", near3(px(36, 36), 255, 0, 0, 3) && near3(px(132, 132), 255, 0, 0, 3) && near3(px(36, 132), 255, 0, 0, 3));
+    /* without blend and alpha test the chip's own fog path is still used and unchanged */
+    fog_blend_state(0, 0); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    ftquad(20, 20, 148, 148, 0xffffffffu, 0.5f);
+    CHECK("fog only (hardware path), MODULATE: white texel half way to red (255 128 128)", near3(px(132, 132), 255, 128, 128, 4));
+    texreset(); mach64_texture_deleted(0, t); free(d);
+}
 static void t_stipple(void)
 {
     int x, lit = 0, alt = 0, k; unsigned prev = 0, cur;
@@ -1539,7 +1598,7 @@ static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
     {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
-    {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear},
+    {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear}, {"fog_blend", t_fog_blend},
 };
 
 int main(int argc, char **argv)

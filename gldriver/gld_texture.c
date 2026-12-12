@@ -845,6 +845,8 @@ int mach64_spec_mode = 0;
 int mach64_env_add = 0;       /* GL_TEXTURE_ENV_MODE GL_ADD on this draw: primary colour rides the specular add, the diffuse colour becomes white */
 int mach64_fog_cpu = 0;                   /* GL_FOG enabled (even with blend on): the CPU compositor applies the fog itself */
 int mach64_fog_on = 0;                    /* consumed by mach64_read_vertex       */
+int mach64_fog_pre = 0;                   /* fog with blend: folded into the vertex colours by mach64_hw_tri (see gld.h) */
+uint32_t mach64_fog_pre_rgb = 0;
 int mach64_flat_on = 0;                   /* glShadeModel(GL_FLAT): emit_tri flattens colour */
 
 /* Clamp a 0..1 float colour channel to a 0..255 byte. */
@@ -852,10 +854,12 @@ static uint32_t chan_u8(float f){ return rage_f2byte(gld_bits(f)); }
 
 /* Is GL_FOG active for the current draw?  Requires a known enable offset, the
  * enable bit set, and GL_BLEND OFF (blend takes precedence over fog). */
+static int mach64_alpha_test_on(gld_context *ctx);
 static int mach64_fog_active(gld_context *ctx)
 {
     if (!GLI_FOG_ENABLE) return 0;                                   /* dormant   */
     if (mach64_gli_u32(ctx, GLI_BLEND_ENABLE) & GLI_BLEND_EN_BIT) return 0;
+    if (mach64_alpha_test_on(ctx)) return 0;                         /* the chip's fog owns the alpha channel the alpha test reads (untextured: the fog factor; textured: TEX_MAP_AEN is cleared) -> pre-fog the vertices */
     return (mach64_gli_u32(ctx, GLI_FOG_ENABLE) & GLI_FOG_EN_BIT) != 0;
 }
 
@@ -949,6 +953,7 @@ static int mach64_logicop(gld_context *ctx, uint32_t *dp_mix_out)
 #define GLI_ALPHA_FUNC   0x62e4
 #define GLI_ALPHA_REF    0x62e0
 #define GLI_ALPHA_EN_BIT 0x00000100u
+static int mach64_alpha_test_on(gld_context *ctx) { return (mach64_gli_u32(ctx, GLI_ALPHA_FUNC) & GLI_ALPHA_EN_BIT) != 0; }
 
 /* Build ALPHA_TST_CNTL (0x550).  Disabled default = ALPHA_TEST_ALWAYS |
  * ALPHA_DST_SEL=As (0x470, matches the reference init and our old fixed value).
@@ -1099,6 +1104,12 @@ static int bind_texture_full(gld_context *ctx)
     mach64_env_add = 0;
     mach64_fog_on = lop_on ? 0 : mach64_fog_active(ctx);
     mach64_fog_cpu = !lop_on && (mach64_gli_u32(ctx, GLI_FOG_ENABLE) & GLI_FOG_EN_BIT) != 0;
+    mach64_fog_pre = 0;
+    if (mach64_fog_cpu && !mach64_fog_on) {      /* fog AND (blend or alpha test): hardware fog is off (it would take the alpha channel); pre-fog the vertices instead */
+        uint32_t r = mach64_gli_u32(ctx, GLI_FOG_COLOR + 0), g = mach64_gli_u32(ctx, GLI_FOG_COLOR + 4), b = mach64_gli_u32(ctx, GLI_FOG_COLOR + 8); float rf, gf, bf;
+        __builtin_memcpy(&rf, &r, 4); __builtin_memcpy(&gf, &g, 4); __builtin_memcpy(&bf, &b, 4);
+        mach64_fog_pre = 1; mach64_fog_pre_rgb = (chan_u8(rf) << 16) | (chan_u8(gf) << 8) | chan_u8(bf);          /* textured draws refine this below */
+    }
     if (mach64_fog_on) p->dirty |= MACH64_DIRTY_STATE;
     else               st->dp_fog_clr = 0;   /* leave DP_FRGD_CLR to the 2D engine */
 
@@ -1213,6 +1224,15 @@ static int bind_texture_full(gld_context *ctx)
         default:              light_fcn = 1u << 22; break;
     }
 
+    /* Fog with blend on a textured draw: result = tex * (diffuse * f) + (1 - f) * fogcolour, i.e. the diffuse colour scales by the fog factor and the fog colour
+     * rides the specular add (mach64_hw_tri does the per-vertex arithmetic).  Exact for MODULATE; REPLACE / DECAL on an RGB texture / COMBINE-as-REPLACE become
+     * MODULATE with a diffuse of f.  GL_ADD (primary colour already on the specular add), DECAL with texel alpha and two-unit compositing stay unfogged. */
+    if (mach64_fog_pre) {
+        if (mach64_env_add || bound2 || (env == GL_ENV_DECAL && bound->has_alpha)) mach64_fog_pre = 0;
+        else if (light_fcn == (1u << 22)) mach64_fog_pre = 2;
+        else { light_fcn = 1u << 22; mach64_fog_pre = bound->has_alpha ? 4 : 3; }
+    }
+
     /* Framebuffer alpha blend (SCALE_3D_CNTL ALPHA_BLEND_SRC/DST): follow the
      * app's glEnable(GL_BLEND) + glBlendFunc from the gli.  Off -> SRC_ONE/DST_ZERO
      * (opaque).  With TEX_MAP_AEN set for RGBA, the "source alpha" the SRC/DST
@@ -1288,7 +1308,7 @@ static int bind_texture_full(gld_context *ctx)
     {   /* GL_ALPHA_TEST on textured geometry: the texel alpha (needs TEX_MAP_AEN,
          * set for an RGBA texture) is compared to the reference. */
         uint32_t atc = mach64_alpha_tst(ctx, 1);
-        if (mach64_spec_mode || mach64_env_add) { atc |= 1u << 31; if (mach64_spec_mode) mach64_spec_mode = 1; }     /* SPECULAR_LIGHT_EN: add the interpolated specular rgb to textured pixels */
+        if (mach64_spec_mode || mach64_env_add || mach64_fog_pre) { atc |= 1u << 31; if (mach64_spec_mode) mach64_spec_mode = 1; }     /* SPECULAR_LIGHT_EN: add the interpolated specular rgb to textured pixels */
         changed = (!st->textured || st->tex_mip != hw_mip || st->tex_0_off != bound->off || (st->tex_cntl & 0xfu) != lod_n
                                   || st->tex_fmt != bound->hwfmt || (mt && st->tex2_fmt != bound2->hwfmt)
                                   || st->multitex != mt || (mt && (st->tex2_off != bound2->off || bound2->w != p->tex2_w || bound2->h != p->tex2_h || st->tex2_cntl_bits != mt_cntl(bound2)))

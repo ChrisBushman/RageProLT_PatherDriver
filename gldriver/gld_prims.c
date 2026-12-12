@@ -154,6 +154,7 @@ static void pack_at(const void *vp, float gx, float gy, float fb_h, m64_vertex *
         float rs = (w != 0.0f) ? sw / w : sw, rt = (w != 0.0f) ? tw / w : tw;
         __builtin_memcpy(&o->s2, &rs, 4); __builtin_memcpy(&o->t2, &rt, 4); o->w2 = o->w;
     }
+    if (mach64_fog_on || mach64_fog_cpu) o->spec_argb = chan(*(const float *)(v + 0x4c)) << 24;     /* fog factor, as mach64_read_vertex (points and lines are fogged too) */
     if (mach64_env_add) env_add_fold(o);
 }
 

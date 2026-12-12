@@ -327,11 +327,32 @@ int mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_verte
     return mach64_hw_tri(ctx, v0, v1, v2);
 }
 
+/* GL_FOG together with GL_BLEND: the chip's fog and its alpha blend share one channel, so the fog is folded into the vertex colours (the factor f is in spec alpha,
+ * put there by mach64_read_vertex).  Untextured: colour = c*f + fog*(1-f).  Textured: diffuse = c*f and specular = s*f + fog*(1-f), which the chip adds after texturing,
+ * giving tex*(c*f) + (1-f)*fog; modes 3 and 4 (REPLACE-like environments) use a white diffuse so the texel is scaled by f alone. */
+static uint32_t prefog_mix(uint32_t c, uint32_t f, uint32_t fogc) { return (c * f + fogc * (255u - f) + 127u) / 255u; }
+static void prefog_vertex(m64_vertex *v)
+{
+    uint32_t f = v->spec_argb >> 24, fr = (mach64_fog_pre_rgb >> 16) & 0xff, fg = (mach64_fog_pre_rgb >> 8) & 0xff, fb = mach64_fog_pre_rgb & 0xff;
+    uint32_t a = v->argb >> 24, r = (v->argb >> 16) & 0xff, g = (v->argb >> 8) & 0xff, b = v->argb & 0xff;
+    if (mach64_fog_pre == 1) {
+        v->argb = (a << 24) | (prefog_mix(r, f, fr) << 16) | (prefog_mix(g, f, fg) << 8) | prefog_mix(b, f, fb);
+        v->spec_argb = 0;
+    } else {
+        uint32_t sr = (v->spec_argb >> 16) & 0xff, sg = (v->spec_argb >> 8) & 0xff, sb = v->spec_argb & 0xff;
+        if (mach64_fog_pre >= 3) { r = g = b = 255; if (mach64_fog_pre == 4) a = 255; }          /* REPLACE-like: texel colour only; an RGBA texel supplies the alpha, an RGB texture keeps the vertex alpha (GL) */
+        v->argb = (a << 24) | (prefog_mix(r, f, 0) << 16) | (prefog_mix(g, f, 0) << 8) | prefog_mix(b, f, 0);
+        v->spec_argb = (prefog_mix(sr, f, fr) << 16) | (prefog_mix(sg, f, fg) << 8) | prefog_mix(sb, f, fb);
+    }
+}
+
 /* One triangle through the hardware (the batch, the sampler-change split, the state block). */
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     size_t need;
+    m64_vertex pf0, pf1, pf2;
+    if (mach64_fog_pre) { pf0 = *v0; pf1 = *v1; pf2 = *v2; prefog_vertex(&pf0); prefog_vertex(&pf1); prefog_vertex(&pf2); v0 = &pf0; v1 = &pf1; v2 = &pf2; }
     if (!p->batch.buf) m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     need = ((p->dirty & MACH64_DIRTY_STATE) ? 96u : 0u) + 64u;
     if (p->batch.n + need > GLD_BATCH_LIMIT) mach64_flush_batch(ctx);        /* a full buffer is a normal mid-frame flush now (no present semantics) */
