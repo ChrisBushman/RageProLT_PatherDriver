@@ -14,7 +14,11 @@
 #define RAGE_VRAM_MAX_EXTENTS 192u
 #define RAGE_OWNER_RESERVED   0u          /* never freed by a client */
 
-struct rage_vram_extent { uint32_t off, len, owner; };
+#define RAGE_VX_TEXTURE       1u          /* extent flag: a texture block, reclaimable (docs/re-notes/qe-vram-reclaim-design.md 3.1); surfaces, Z, overlay, staging and reservations never carry it */
+#define RAGE_RECLAIM_AGE_SCALE 1024u      /* recency weight range for the reclaim cost (no division: the kernel has no 64-bit divide) */
+
+struct rage_vram_extent { uint32_t off, len, owner, flags, stamp; };
+struct rage_vram_victim { uint32_t off, len, owner; };
 struct rage_vram {
     uint32_t n;
     struct rage_vram_extent e[RAGE_VRAM_MAX_EXTENTS];   /* sorted by off, non-overlapping */
@@ -22,14 +26,16 @@ struct rage_vram {
 
 static inline void rage_vram_init(struct rage_vram *v) { v->n = 0; }
 
-static inline int rage_vram_insert(struct rage_vram *v, uint32_t at, uint32_t off, uint32_t len, uint32_t owner)
+static inline int rage_vram_insert_ex(struct rage_vram *v, uint32_t at, uint32_t off, uint32_t len, uint32_t owner, uint32_t flags, uint32_t stamp)
 {
     uint32_t i;
     if (v->n >= RAGE_VRAM_MAX_EXTENTS) return -1;
     for (i = v->n; i > at; i--) v->e[i] = v->e[i - 1];
-    v->e[at].off = off; v->e[at].len = len; v->e[at].owner = owner; v->n++;
+    v->e[at].off = off; v->e[at].len = len; v->e[at].owner = owner; v->e[at].flags = flags; v->e[at].stamp = stamp; v->n++;
     return 0;
 }
+static inline int rage_vram_insert(struct rage_vram *v, uint32_t at, uint32_t off, uint32_t len, uint32_t owner)
+{ return rage_vram_insert_ex(v, at, off, len, owner, 0, 0); }
 
 /* Permanent reservation of an exact span.  Fails if it leaves usable VRAM or overlaps anything. */
 static inline int rage_vram_reserve(struct rage_vram *v, uint32_t off, uint32_t len)
@@ -56,7 +62,7 @@ static inline int rage_vram_unreserve(struct rage_vram *v, uint32_t off)
 }
 
 /* Best-fit allocation of len bytes, aligned to align (power of two, >= 8).  owner must be non-zero.  Returns 0 and *out on success. */
-static inline int rage_vram_alloc(struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t *out)
+static inline int rage_vram_alloc_ex(struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t flags, uint32_t stamp, uint32_t *out)
 {
     uint32_t i, best_at = 0, best_off = 0, best_gap = 0xffffffffu, prev_end = 0; int found = 0;
     if (!out || owner == RAGE_OWNER_RESERVED || len == 0) return -1;
@@ -72,8 +78,62 @@ static inline int rage_vram_alloc(struct rage_vram *v, uint32_t len, uint32_t al
         if (i < v->n) prev_end = v->e[i].off + v->e[i].len;
     }
     if (!found) return -1;
-    if (rage_vram_insert(v, best_at, best_off, len, owner)) return -1;
+    if (rage_vram_insert_ex(v, best_at, best_off, len, owner, flags, stamp)) return -1;
     *out = best_off;
+    return 0;
+}
+
+static inline int rage_vram_alloc(struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t *out)
+{ return rage_vram_alloc_ex(v, len, align, owner, 0, 0, out); }
+
+/* The block containing `off` is being bound by `owner` now: refresh its age.  Returns 1 if found. */
+static inline int rage_vram_touch(struct rage_vram *v, uint32_t off, uint32_t owner, uint32_t stamp)
+{
+    uint32_t i;
+    for (i = 0; i < v->n; i++)
+        if (v->e[i].owner == owner && off >= v->e[i].off && off - v->e[i].off < v->e[i].len) { v->e[i].stamp = stamp; return 1; }
+    return 0;
+}
+
+/* Reclaim planning (docs/re-notes/qe-vram-reclaim-design.md 3.2).  A texture extent may be taken from another owner when it is RAGE_VX_TEXTURE, owned by
+ * someone other than the requester, not a reservation, and not bound within the last `grace` stamps.  The plan is the cheapest run of consecutive
+ * reclaimable extents (plus the free space around them) that yields one aligned span of `len` bytes; cost prefers few, small, cold victims.
+ * Does not modify the table, so the kernel can drain the engine before applying it.  Returns 0 and fills out[0..*nv) (sorted by offset), or -1. */
+static inline int rage_vram_reclaimable(const struct rage_vram_extent *e, uint32_t owner, uint32_t now, uint32_t grace)
+{ return (e->flags & RAGE_VX_TEXTURE) && e->owner != RAGE_OWNER_RESERVED && e->owner != owner && (uint32_t)(now - e->stamp) >= grace; }
+
+static inline int rage_vram_plan_reclaim(const struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t now, uint32_t grace,
+                                         struct rage_vram_victim *out, uint32_t maxv, uint32_t *nv)
+{
+    uint32_t s = 0, a, b, k, bestA = 0, bestB = 0; uint64_t bestCost = ~(uint64_t)0; int found = 0;
+    if (!out || !nv || owner == RAGE_OWNER_RESERVED || len == 0 || align < 8u || (align & (align - 1u))) return -1;
+    len = (len + 7u) & ~7u;
+    *nv = 0;
+    while (s < v->n) {
+        uint32_t rs, re, run_lo, run_hi;
+        if (!rage_vram_reclaimable(&v->e[s], owner, now, grace)) { s++; continue; }
+        rs = s; re = s;
+        while (re < v->n && rage_vram_reclaimable(&v->e[re], owner, now, grace)) re++;
+        run_lo = rs ? v->e[rs - 1].off + v->e[rs - 1].len : 0;
+        run_hi = re < v->n ? v->e[re].off : RAGE_VRAM_USABLE_END;
+        for (a = rs; a < re; a++) {
+            uint64_t cost = 0;
+            uint32_t lo = (a == rs) ? run_lo : v->e[a - 1].off + v->e[a - 1].len;
+            for (b = a; b < re; b++) {
+                uint32_t hi = (b == re - 1) ? run_hi : v->e[b + 1].off, start, age, w;
+                age = (uint32_t)(now - v->e[b].stamp); w = RAGE_RECLAIM_AGE_SCALE - (age < RAGE_RECLAIM_AGE_SCALE ? age : RAGE_RECLAIM_AGE_SCALE - 1u);
+                cost += (uint64_t)((v->e[b].len + 255u) >> 8) * w + 1u;
+                if (b - a + 1u > maxv) break;
+                start = (lo + align - 1u) & ~(align - 1u);
+                if (start >= lo && start < hi && (uint64_t)(hi - start) >= len && rage_vram_span_ok(start, len)
+                    && (!found || cost < bestCost || (cost == bestCost && b - a < bestB - bestA))) { bestCost = cost; bestA = a; bestB = b; found = 1; }
+            }
+        }
+        s = re;
+    }
+    if (!found) return -1;
+    for (k = bestA; k <= bestB; k++) { out[k - bestA].off = v->e[k].off; out[k - bestA].len = v->e[k].len; out[k - bestA].owner = v->e[k].owner; }
+    *nv = bestB - bestA + 1u;
     return 0;
 }
 
@@ -108,6 +168,20 @@ static inline int rage_vram_owns(const struct rage_vram *v, uint32_t off, uint64
     for (i = 0; i < v->n; i++)
         if (v->e[i].owner == owner && off >= v->e[i].off && off - v->e[i].off <= v->e[i].len && len <= (uint64_t)(v->e[i].len - (off - v->e[i].off)))
             return 1;
+    return 0;
+}
+
+/* Normal allocation, falling back to reclaim.  The kernel does NOT use this directly (it must drain the engine between plan and free); host tests and
+ * single-threaded callers do.  *nv = victims freed (0 if the plain allocation worked). */
+static inline int rage_vram_alloc_reclaim(struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t flags, uint32_t now, uint32_t grace,
+                                          uint32_t *out, struct rage_vram_victim *victims, uint32_t maxv, uint32_t *nv)
+{
+    uint32_t i;
+    if (nv) *nv = 0;
+    if (!rage_vram_alloc_ex(v, len, align, owner, flags, now, out)) return 0;
+    if (!victims || !nv || rage_vram_plan_reclaim(v, len, align, owner, now, grace, victims, maxv, nv)) return -1;
+    for (i = 0; i < *nv; i++) (void)rage_vram_free(v, victims[i].off, victims[i].owner);
+    if (rage_vram_alloc_ex(v, len, align, owner, flags, now, out)) return -1;       /* cannot happen: the plan reserved a fitting span */
     return 0;
 }
 
