@@ -7,6 +7,8 @@ A single standalone driver for the ATI Rage LT Pro (mach64, PCI 1002:4c49) on Ma
 Status: **Phase 1** (skeleton). Nothing here has been loaded on hardware yet. Read `docs/standalone-driver-design.md` first (goal, constraints,
 architecture, bug ledger, phases; section 11 is the running log).
 
+Install: see `docs/INSTALL.md`.
+
 Layout
 - `config/features.h` - build-time feature switches
 - `common/` - portable, host-tested code shared by kext and tests: register definitions, command emission, `rage_guard.h` (what a client may make the chip do), `rage_vram.h` (the VRAM allocator)

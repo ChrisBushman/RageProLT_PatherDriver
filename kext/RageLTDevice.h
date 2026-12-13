@@ -34,7 +34,11 @@ struct rage_surface {
     IOAccelBounds bounds;                  /* unclipped surface rectangle in device coordinates */
     uint32_t nrects;                       /* 0 = the bounds are the visible rectangle */
     IOAccelBounds rects[RAGE_SURF_RECTS];
+    IOAccelBounds *rgn;                    /* the FULL visible region of the last set_shape (rgnN rectangles, device coordinates), IOMalloc'd; 0 = none stored (also when it exceeded RAGE_SURF_RGN_MAX) */
+    uint32_t rgnN;                         /* rectangles in rgn; rgnAll = the bounds are the visible rectangle (set_shape sent no rectangles) */
+    uint32_t rgnAll;
 };
+#define RAGE_SURF_RGN_MAX 512u
 
 struct rage_display { uint32_t base, pitch_px, w, h, bpp, depth; };   /* live scanout as read from the CRTC (kernel-owned copy) */
 
@@ -145,7 +149,10 @@ public:
     IOReturn     ovlOn(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t sw, uint32_t sh, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t bpp, uint32_t flags);   /* RAGE_FEAT_OVERLAY; flags: bit0 = SCALE_HORZ_MODE, bit1 = SCALE_VERT_MODE (debug builds only, hypothesis test) */
     IOReturn     ovlOnYuv(uint32_t owner, const RageOvlYuv *a);                                                     /* planar YUV 4:2:0 source (docs/re-notes/overlay-yuv-plan.md) */
     IOReturn     ovlFlipYuv(uint32_t owner, uint32_t offY, uint32_t offU, uint32_t offV);
-    IOReturn     ovlSetDst(uint32_t owner, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh);   /* move/resize the running YUV overlay */
+    IOReturn     ovlSetDst(uint32_t owner, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh);
+    void         ovlKeyRefresh(void);                                            /* a video surface (WindowServer mode 0x24) changed shape or went away: key the running YUV overlay to its visible region (takes fLock) */
+    void         ovlKeyApplyLocked(void);                                        /* fLock held */
+    uint32_t     fOvlKeyed, fOvlDx, fOvlDy, fOvlDw, fOvlDh;                      /* keyed mode live; the YUV overlay's destination rectangle */   /* move/resize the running YUV overlay */
     IOReturn     ovlOff(uint32_t owner);
     IOReturn     ovlFlip(uint32_t owner, uint32_t off);
     IOReturn     ovlDisableLocked(void);                                                                          /* KEY_CNTL hidden, then SCALE_CNTL 0 (fLock held) */

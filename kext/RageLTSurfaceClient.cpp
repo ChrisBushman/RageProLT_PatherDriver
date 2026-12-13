@@ -8,6 +8,17 @@ OSDefineMetaClassAndStructors(RageLTSurfaceClient, IOUserClient)
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
+/* Diagnostic only (default off, no hardware access): RAGE_SURF_TRACE=1 logs what WindowServer sends the surface client (set_id_mode / set_shape / scale / state), capped. */
+#ifndef RAGE_SURF_TRACE
+#define RAGE_SURF_TRACE 0
+#endif
+#if RAGE_SURF_TRACE
+static unsigned gStrace;
+#define STRACE(...) do { if (gStrace++ < 800) IOLog("RageLT: surf " __VA_ARGS__); } while (0)
+#else
+#define STRACE(...) do { } while (0)
+#endif
+
 /* ---- device side: the surface table and the framebuffer properties WindowServer / CGL follow to find us ---- */
 int RageLTDevice::surfAcquire(void)
 {
@@ -19,12 +30,16 @@ int RageLTDevice::surfAcquire(void)
 }
 void RageLTDevice::surfRelease(int slot)
 {
+    IOAccelBounds *old; uint32_t oldN;
     if (slot < 0 || slot >= (int)RAGE_MAX_SURF) return;
-    IOLockLock(fLock); fSurf[slot].used = 0; IOLockUnlock(fLock);
+    IOLockLock(fLock); fSurf[slot].used = 0; old = fSurf[slot].rgn; oldN = fSurf[slot].rgnN; fSurf[slot].rgn = 0; fSurf[slot].rgnN = 0; IOLockUnlock(fLock);
+    if (old) IOFree(old, oldN * sizeof(IOAccelBounds));
+    ovlKeyRefresh();                          /* the video surface is gone: stop keying */
 }
 void RageLTDevice::surfSetIDMode(int slot, uint32_t id, uint32_t mode)
 {
     if (slot < 0 || slot >= (int)RAGE_MAX_SURF) return;
+    STRACE("slot %d set_id_mode id 0x%x mode 0x%x\n", slot, (unsigned)id, (unsigned)mode);
     IOLockLock(fLock); fSurf[slot].id = id; fSurf[slot].mode = mode; fSurf[slot].gen++; IOLockUnlock(fLock);
 }
 IOReturn RageLTDevice::surfSetShape(int slot, const IOAccelDeviceRegion *rgn, uint32_t size)
@@ -32,13 +47,25 @@ IOReturn RageLTDevice::surfSetShape(int slot, const IOAccelDeviceRegion *rgn, ui
     uint32_t n, i;
     if (slot < 0 || slot >= (int)RAGE_MAX_SURF || !rgn || size < sizeof(IOAccelDeviceRegion)) return kIOReturnBadArgument;
     n = rgn->num_rects;
-    if (n > (size - sizeof(IOAccelDeviceRegion)) / sizeof(IOAccelBounds)) return kIOReturnBadArgument;   /* the claimed count must fit the bytes we were given */
-    IOLockLock(fLock);
-    fSurf[slot].bounds = rgn->bounds;
-    fSurf[slot].nrects = n > RAGE_SURF_RECTS ? RAGE_SURF_RECTS : n;     /* beyond our table: keep the first ones (the present clips to bounds anyway) */
-    for (i = 0; i < fSurf[slot].nrects; i++) fSurf[slot].rects[i] = rgn->rect[i];
-    fSurf[slot].gen++;
-    IOLockUnlock(fLock);
+    if (n > (size - sizeof(IOAccelDeviceRegion)) / sizeof(IOAccelBounds)) return kIOReturnBadArgument;
+#if RAGE_SURF_TRACE
+    STRACE("slot %d set_shape size %u bounds %d,%d %dx%d nrects %u\n", slot, (unsigned)size, (int)rgn->bounds.x, (int)rgn->bounds.y, (int)rgn->bounds.w, (int)rgn->bounds.h, (unsigned)n);
+    for (i = 0; i < n && i < 8; i++) STRACE("   rect %u: %d,%d %dx%d\n", (unsigned)i, (int)rgn->rect[i].x, (int)rgn->rect[i].y, (int)rgn->rect[i].w, (int)rgn->rect[i].h);
+#endif   /* the claimed count must fit the bytes we were given */
+    {   /* keep the WHOLE region (RAGE_SURF_RGN_MAX rectangles at most) for the overlay key fill; allocated outside the lock */
+        IOAccelBounds *nb = 0, *old; uint32_t oldN;
+        if (n && n <= RAGE_SURF_RGN_MAX) { nb = (IOAccelBounds *)IOMalloc(n * sizeof(IOAccelBounds)); if (nb) memcpy(nb, rgn->rect, n * sizeof(IOAccelBounds)); }
+        IOLockLock(fLock);
+        old = fSurf[slot].rgn; oldN = fSurf[slot].rgnN;
+        fSurf[slot].rgn = nb; fSurf[slot].rgnN = nb ? n : 0; fSurf[slot].rgnAll = (n == 0);
+        fSurf[slot].bounds = rgn->bounds;
+        fSurf[slot].nrects = n > RAGE_SURF_RECTS ? RAGE_SURF_RECTS : n;     /* beyond our table: keep the first ones (the present clips to bounds anyway) */
+        for (i = 0; i < fSurf[slot].nrects; i++) fSurf[slot].rects[i] = rgn->rect[i];
+        fSurf[slot].gen++;
+        IOLockUnlock(fLock);
+        if (old) IOFree(old, oldN * sizeof(IOAccelBounds));
+        ovlKeyRefresh();                        /* the video surface: key the overlay to the new visible region */
+    }
     return kIOReturnSuccess;
 }
 /* What the stock accelerator's foundFramebuffer does (disassembled): set IOAccelTypes (our registry path), IOAccelIndex and IOAccelRevision on the framebuffer. */
@@ -109,15 +136,15 @@ IOExternalMethod *RageLTSurfaceClient::getTargetAndMethodForIndex(IOService **ta
 
 IOReturn RageLTSurfaceClient::mLockOpt(UInt32 options, void *out, IOByteCount *outSize) { (void)options; (void)out; (void)outSize; return kIOReturnUnsupported; }   /* no CPU backing store */
 IOReturn RageLTSurfaceClient::mUnlockOpt(UInt32 options) { (void)options; return kIOReturnSuccess; }
-IOReturn RageLTSurfaceClient::mGetState(UInt32 *state) { *state = kIOAccelSurfaceStateIdleBit; return kIOReturnSuccess; }     /* nothing of ours is pending on a surface */
+IOReturn RageLTSurfaceClient::mGetState(UInt32 *state) { STRACE("slot %d get_state\n", fSlot); *state = kIOAccelSurfaceStateIdleBit; return kIOReturnSuccess; }     /* nothing of ours is pending on a surface */
 IOReturn RageLTSurfaceClient::mRead(void *in, void *out, IOByteCount inSize, IOByteCount *outSize) { (void)in; (void)out; (void)inSize; (void)outSize; return kIOReturnUnsupported; }
 IOReturn RageLTSurfaceClient::mSetShapeBacking(UInt32 bits, UInt32 fb, UInt32 backing, UInt32 rowBytes, void *region, UInt32 regionSize)
-{ (void)bits; (void)fb; (void)backing; (void)rowBytes; return fDev ? fDev->surfSetShape(fSlot, (const IOAccelDeviceRegion *)region, regionSize) : kIOReturnNotReady; }
+{ STRACE("slot %d set_shape_backing bits 0x%x fb 0x%x backing 0x%x rowBytes %u\n", fSlot, (unsigned)bits, (unsigned)fb, (unsigned)backing, (unsigned)rowBytes); (void)bits; (void)fb; (void)backing; (void)rowBytes; return fDev ? fDev->surfSetShape(fSlot, (const IOAccelDeviceRegion *)region, regionSize) : kIOReturnNotReady; }
 IOReturn RageLTSurfaceClient::mSetIDMode(UInt32 id, UInt32 mode) { if (!fDev) return kIOReturnNotReady; fDev->surfSetIDMode(fSlot, id, mode); return kIOReturnSuccess; }
-IOReturn RageLTSurfaceClient::mSetScale(UInt32 options, void *scaling, UInt32 size) { (void)options; (void)scaling; (void)size; return kIOReturnSuccess; }
+IOReturn RageLTSurfaceClient::mSetScale(UInt32 options, void *scaling, UInt32 size) { STRACE("slot %d set_scale options 0x%x size %u\n", fSlot, (unsigned)options, (unsigned)size); (void)options; (void)scaling; (void)size; return kIOReturnSuccess; }
 IOReturn RageLTSurfaceClient::mSetShape(UInt32 bits, UInt32 fb, void *region, UInt32 regionSize)
-{ (void)bits; (void)fb; return fDev ? fDev->surfSetShape(fSlot, (const IOAccelDeviceRegion *)region, regionSize) : kIOReturnNotReady; }
-IOReturn RageLTSurfaceClient::mFlush(UInt32 doSwap, UInt32 unused) { (void)doSwap; (void)unused; return kIOReturnSuccess; }          /* our bundle presents through the GL client */
+{ STRACE("slot %d set_shape bits 0x%x fb 0x%x\n", fSlot, (unsigned)bits, (unsigned)fb); (void)bits; (void)fb; return fDev ? fDev->surfSetShape(fSlot, (const IOAccelDeviceRegion *)region, regionSize) : kIOReturnNotReady; }
+IOReturn RageLTSurfaceClient::mFlush(UInt32 doSwap, UInt32 unused) { STRACE("slot %d flush doSwap %u\n", fSlot, (unsigned)doSwap); (void)doSwap; (void)unused; return kIOReturnSuccess; }          /* our bundle presents through the GL client */
 IOReturn RageLTSurfaceClient::mQueryLock(void) { return kIOReturnSuccess; }
 IOReturn RageLTSurfaceClient::mLock(void *out, IOByteCount *outSize) { (void)out; (void)outSize; return kIOReturnUnsupported; }
 IOReturn RageLTSurfaceClient::mUnlock(void) { return kIOReturnSuccess; }

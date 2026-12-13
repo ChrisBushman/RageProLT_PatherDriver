@@ -102,6 +102,7 @@ typedef struct {
     uint32_t   win_x, win_y;       /* window content origin on the Rage's display (present destination) */
     uint32_t   win_mode;           /* 1 = a window (present at win_x,win_y), 0 = full screen */
     uint32_t   bk_set, bk_w, bk_h; /* CGL parameter 0x12a {7, w, h} (gldSetInteger): the app renders at w x h and expects the system to scale that surface to the window (Apple DVD Player / AltiVec DVD driver: 720x480 into a larger window) */
+    uint32_t   scan_dirty;         /* this context presented straight to the scanout without a window (full screen): the window server must repaint the display when it detaches */
     uint32_t   cov_sig;            /* signature of the visible-rectangle set of the last window present (a change = a window in front appeared, moved or went away) */
     uint32_t   bk_scale, win_w, win_h; /* 1 = window-mode backing size in force: the target is bk_w x bk_h, win_w x win_h is the window's real size (present stretches the target over it) */
     uint32_t   offscreen;          /* 1 = CGL off-screen context (attach type 0x35): never presented to the scanout; glFinish/CGLFlushDrawable copy the target into the app's memory */
@@ -240,6 +241,8 @@ extern uint32_t mach64_tex_vofs[2];
 /* gld_cgs.c */
 int mach64_cgs_resolve_bounds(uint32_t window_id, uint32_t surface_id, int allow_enum, int *x, int *y, int *w, int *h);
 int mach64_cgs_visible_rects(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr);
+void mach64_desktop_refresh(void);   /* make the window server repaint the Rage display (after direct-to-scanout drawing) */
+int mach64_cgs_visible_rects_foreign(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr);   /* minus only other processes' windows in front */
 int mach64_cgs_off_display(void);
 
 void mach64_read_vertex(const void *v, m64_vertex *out, float fb_h);

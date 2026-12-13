@@ -382,7 +382,7 @@ IOReturn RageLTDevice::ovlDisableLocked(void)
     if (fEngineLive) (void)idleWait();
     ovlw(fRegs, 0x024, 0u);              /* OVERLAY_SCALE_CNTL: scaler and overlay off */
     IOSleep(10);                         /* one frame: the scaler has stopped fetching before its source memory can be freed or reused (Win98 DestroySurface Sleep(10)) */
-    fOvlYuv = 0;
+    fOvlYuv = 0; fOvlKeyed = 0;
     return kIOReturnSuccess;
 }
 IOReturn RageLTDevice::ovlOff(uint32_t owner)
@@ -476,7 +476,9 @@ IOReturn RageLTDevice::ovlOnYuv(uint32_t owner, const RageOvlYuv *a)
             ovlw(fRegs, 0x154, 0x00002000u); ovlw(fRegs, 0x158, 0x0d06200du); ovlw(fRegs, 0x15c, 0x0d0a1c0du); ovlw(fRegs, 0x160, 0x0c0e1a0cu); ovlw(fRegs, 0x164, 0x0c14140cu);
             ovlw(fRegs, 0x018, 0x011u);
             ovlw(fRegs, 0x024, 0xc0000000u);
-            fOvlOwner = owner; fOvlPitch = a->pitchY; fOvlH = sh; fOvlBpp = 1; fOvlOff = a->offY; fOvlU = a->offU; fOvlV = a->offV; fOvlYuv = 1; fOvlSrcW = sw; fOvlSrcH = sh; rc = kIOReturnSuccess;
+            fOvlOwner = owner; fOvlPitch = a->pitchY; fOvlH = sh; fOvlBpp = 1; fOvlOff = a->offY; fOvlU = a->offU; fOvlV = a->offV; fOvlYuv = 1; fOvlSrcW = sw; fOvlSrcH = sh; fOvlKeyed = 0;
+            fOvlDx = a->dstX; fOvlDy = a->dstY; fOvlDw = a->dstW; fOvlDh = a->dstH; rc = kIOReturnSuccess;
+            ovlKeyApplyLocked();
         }
     }
     IOLockUnlock(fLock);
@@ -514,6 +516,7 @@ IOReturn RageLTDevice::ovlSetDst(uint32_t owner, uint32_t dx, uint32_t dy, uint3
             ovlw(fRegs, 0x000, (dx << 16) | dy);
             ovlw(fRegs, 0x004, ((dx + dw - 1u) << 16) | (dy + dh - 1u));
             ovlw(fRegs, 0x020, (hinc << 16) | vinc);
+            fOvlDx = dx; fOvlDy = dy; fOvlDw = dw; fOvlDh = dh; ovlKeyApplyLocked();     /* the key fill follows the destination */
             rc = kIOReturnSuccess;
         }
     }
@@ -534,7 +537,55 @@ IOReturn RageLTDevice::ovlFlip(uint32_t owner, uint32_t off)
     IOLockUnlock(fLock);
     return rc;
 }
+
+/* Overlay colour key (docs/re-notes/win98-overlay-lifecycle.md item f, stock setup_overlay): WindowServer binds the DVD video surface to this accelerator (mode 0x24) and reports its exact visible
+ * region with set_shape; windows in front of the video (DVD Player's controller, prompts) are NOT part of it.  We fill the key colour into that region and show the overlay only where the
+ * graphics pixel equals the key (OVERLAY_KEY_CNTL graphics function EQ = 0x50, key colour 0x10, mask 0x14), so the controller stays on top.  Without a video surface (any other overlay user)
+ * the overlay stays "always show video" as before. */
+void RageLTDevice::ovlKeyRefresh(void)
+{
+    IOLockLock(fLock);
+    if (chipOK()) ovlKeyApplyLocked();
+    IOLockUnlock(fLock);
+}
+
+void RageLTDevice::ovlKeyApplyLocked(void)
+{
+    uint32_t i, k, any = 0, pixw, key, mask, sc_lr, sc_tb, depth;
+    if (!fOvlOwner || !fOvlYuv) { fOvlKeyed = 0; return; }
+    for (i = 0; i < RAGE_MAX_SURF; i++) if (fSurf[i].used && (fSurf[i].mode & 0xffu) == 0x24u && (fSurf[i].rgn || fSurf[i].rgnAll)) { any = 1; break; }
+    depth = fDispReserved ? fDisp.depth : 0;
+    if (!any || (depth != 3 && depth != 4 && depth != 6) || !fEngineLive || (fModeGen & 1u)) {
+        if (fOvlKeyed) { ovlw(fRegs, 0x018, 0x011u); fOvlKeyed = 0; }           /* no video surface: show the video unconditionally */
+        return;
+    }
+    pixw = depth == 6 ? RAGE_PIXW_8888 : depth == 3 ? RAGE_PIXW_555 : RAGE_PIXW_565;
+    key  = depth == 6 ? 0x1000u : 0x40u;                                         /* stock's key colours */
+    mask = depth == 6 ? 0x00ffffffu : depth == 3 ? 0x7fffu : 0xffffu;
+    sc_lr = (fDisp.w - 1u) << 16; sc_tb = (fDisp.h - 1u) << 16;
+    if (idleWait()) return;
+    for (i = 0; i < RAGE_MAX_SURF; i++) {
+        const struct rage_surface *sf = &fSurf[i];
+        if (!sf->used || (sf->mode & 0xffu) != 0x24u || !(sf->rgn || sf->rgnAll)) continue;
+        for (k = 0; k < (sf->rgnAll ? 1u : sf->rgnN); k++) {
+            IOAccelBounds b = sf->rgnAll ? sf->bounds : sf->rgn[k];
+            int32_t x0 = b.x, y0 = b.y, x1 = b.x + b.w, y1 = b.y + b.h;
+            if (x0 < (int32_t)fOvlDx) x0 = (int32_t)fOvlDx;
+            if (y0 < (int32_t)fOvlDy) y0 = (int32_t)fOvlDy;
+            if (x1 > (int32_t)(fOvlDx + fOvlDw)) x1 = (int32_t)(fOvlDx + fOvlDw);
+            if (y1 > (int32_t)(fOvlDy + fOvlDh)) y1 = (int32_t)(fOvlDy + fOvlDh);
+            if (x1 > (int32_t)fDisp.w) x1 = (int32_t)fDisp.w;
+            if (y1 > (int32_t)fDisp.h) y1 = (int32_t)fDisp.h;
+            if (x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0) continue;
+            if (eng_fill(fRegs, pixw, fDisp.base, fDisp.pitch_px, (uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0), key, sc_lr, sc_tb, 3u)) return;
+        }
+    }
+    if (eng_wait_idle(fRegs)) return;
+    if (!fOvlKeyed) { ovlw(fRegs, 0x010, key); ovlw(fRegs, 0x014, mask); ovlw(fRegs, 0x018, 0x050u); fOvlKeyed = 1; }   /* graphics == key shows the video; keyed only after the fill is done */
+}
 #else
+void RageLTDevice::ovlKeyRefresh(void) {}
+void RageLTDevice::ovlKeyApplyLocked(void) {}
 IOReturn RageLTDevice::ovlDisableLocked(void) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOff(uint32_t) { return kIOReturnUnsupported; }
 IOReturn RageLTDevice::ovlOn(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return kIOReturnUnsupported; }

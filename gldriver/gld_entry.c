@@ -84,6 +84,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
         mach64_surf_unregister(pv);
         rgb_release(&pv->rb);
         pv->attached = 0; pv->win_mode = 0; pv->offscreen = 0;
+        if (pv->scan_dirty) { pv->scan_dirty = 0; mach64_desktop_refresh(); }
         return 0;
     }
     {

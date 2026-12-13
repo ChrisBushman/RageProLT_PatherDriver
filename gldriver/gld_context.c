@@ -110,6 +110,7 @@ int gldDestroyContext(gld_context *ctx)
         mach64_surf_unregister(p);
         rgb_release(&p->rb);
         rgb_close(&p->rb);
+        if (p->scan_dirty) { p->scan_dirty = 0; mach64_desktop_refresh(); }
         mach64_zs_free(p); mach64_accum_free(p);
         rage_freelog("priv", p); free(p);
         ctx->backend = 0;

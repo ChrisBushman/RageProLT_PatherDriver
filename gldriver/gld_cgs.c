@@ -27,6 +27,7 @@ extern int CGSGetSurfaceList(CGSConnectionID cid, CGSWindowID wid, int cap, CGSS
 extern int CGSGetScreenRectForWindow(CGSConnectionID cid, CGSWindowID wid, CGRect *r);
 extern int CGSGetOnScreenWindowList(CGSConnectionID cid, CGSConnectionID target, int cap, CGSWindowID *list, int *cnt);
 extern int CGSGetSurfaceBounds(CGSConnectionID cid, CGSWindowID wid, CGSSurfaceID sid, CGRect *b);
+extern int CGSGetWindowOwner(CGSConnectionID cid, CGSWindowID wid, CGSConnectionID *owner);
 
 
 /* The display THIS driver scans out.  CGS and CGDisplayBounds use one global desktop (the Rage can be any display, e.g. at x=3840 beside a
@@ -154,8 +155,9 @@ int mach64_display_size(int *w, int *h)
 /* Visible part of a GL window: its rect minus the rects of every on-screen window in FRONT of it (CGSGetOnScreenWindowList is ordered front
  * to back).  Rects are display-local like the window rect passed in (lx,ly,w,h).  Returns the number of rects (>=0), or -1 if the window is
  * CGS fails (caller keeps the full rect), or -2 if the window is not in the on-screen list (ordered out / not shown yet: nothing may be drawn for it).  Capped at maxr; on overflow returns the full rect (never a wrong clip). */
-int mach64_cgs_visible_rects(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr)
+static int visible_rects(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr, int foreign_only)
 {
+    CGSConnectionID own = -1;
     CGSConnectionID cid = _CGSDefaultConnection();
     CGSWindowID wins[256]; int nwin = 0, i, n = 1, pos = -1;
     CGRect fr = {{0,0},{0,0}}, sb = {{0,0},{0,0}};
@@ -165,6 +167,7 @@ int mach64_cgs_visible_rects(uint32_t window_id, uint32_t surface_id, int lx, in
     if (CGSGetOnScreenWindowList(cid, 0, 256, wins, &nwin) != 0 || nwin <= 0) return -1;
     for (i = 0; i < nwin; i++) if ((uint32_t)wins[i] == window_id) { pos = i; break; }
     if (pos < 0) return -2;
+    if (foreign_only && CGSGetWindowOwner(cid, (CGSWindowID)window_id, &own) != 0) return -1;     /* cannot tell who owns the window: the caller keeps its normal rectangles */
     if (CGSGetScreenRectForWindow(cid, (CGSWindowID)window_id, &fr) != 0 ||
         CGSGetSurfaceBounds(cid, (CGSWindowID)window_id, (CGSSurfaceID)surface_id, &sb) != 0) return -1;
     gx = (int)(fr.origin.x + sb.origin.x); gy = (int)(fr.origin.y + sb.origin.y);
@@ -172,6 +175,7 @@ int mach64_cgs_visible_rects(uint32_t window_id, uint32_t surface_id, int lx, in
     rc[0][0] = lx; rc[0][1] = ly; rc[0][2] = lx + w; rc[0][3] = ly + h;   /* x0,y0,x1,y1 */
     for (i = 0; i < pos && n > 0; i++) {
         CGRect o; int ox0, oy0, ox1, oy1, k, m = 0; int nr[64][4];
+        if (foreign_only) { CGSConnectionID ow = -1; if (CGSGetWindowOwner(cid, wins[i], &ow) == 0 && ow == own) continue; }   /* the app's own windows (DVD Player's translucent controller) are not subtracted */
         if (CGSGetScreenRectForWindow(cid, wins[i], &o) != 0) continue;
         if (o.size.width <= 0 || o.size.height <= 0) continue;
         ox0 = (int)o.origin.x + dx; oy0 = (int)o.origin.y + dy;
@@ -194,4 +198,34 @@ int mach64_cgs_visible_rects(uint32_t window_id, uint32_t surface_id, int lx, in
     if (n > maxr) return -1;
     for (i = 0; i < n; i++) { out[i][0]=(short)rc[i][0]; out[i][1]=(short)rc[i][1]; out[i][2]=(short)(rc[i][2]-rc[i][0]); out[i][3]=(short)(rc[i][3]-rc[i][1]); }
     return n;
+}
+
+int mach64_cgs_visible_rects(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr)
+{ return visible_rects(window_id, surface_id, lx, ly, w, h, out, maxr, 0); }
+
+/* The window minus only the windows of OTHER processes in front of it (a prompt, the Dock, the Finder).  The one-time cover fill must go under the app's own translucent windows
+ * (DVD Player's controller) but never over another process's window: the window server painted that once and would not repaint it, so the fill left stale 3D pixels in its rectangle. */
+int mach64_cgs_visible_rects_foreign(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr)
+{ return visible_rects(window_id, surface_id, lx, ly, w, h, out, maxr, 1); }
+
+/* A context that drew full screen wrote the scanout behind the window server's back.  A real full-screen app holds the display captured and the window server repaints everything when it
+ * is released; a client that drives the bundle directly (the test suites) does not, and left its last frame on the screen until a window happened to redraw.  Capture and release the Rage's
+ * display ourselves (nothing else holds it: a captured display is the app's, released by the app) so the window server repaints the whole desktop. */
+void mach64_desktop_refresh(void)
+{
+    CGDirectDisplayID ids[16]; CGDisplayCount n = 0, i;
+    if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess) return;
+    for (i = 0; i < n; i++) {
+        io_service_t s = CGDisplayIOServicePort(ids[i]);
+        CFTypeRef t = s ? IORegistryEntryCreateCFProperty(s, CFSTR("IOAccelTypes"), kCFAllocatorDefault, 0) : NULL;
+        int hit = 0;
+        if (t) {
+            if (CFGetTypeID(t) == CFStringGetTypeID()) hit = CFStringFind((CFStringRef)t, CFSTR("ATIRagePro"), 0).location != kCFNotFound;
+            CFRelease(t);
+        }
+        if (!hit && !(n == 1 && !s)) continue;                       /* not the Rage's display (the single-display Lombard falls through) */
+        if (CGDisplayIsCaptured(ids[i])) return;                     /* held by a full-screen app: its release repaints */
+        if (CGDisplayCapture(ids[i]) == kCGErrorSuccess) CGDisplayRelease(ids[i]);
+        return;
+    }
 }

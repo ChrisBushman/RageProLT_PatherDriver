@@ -418,11 +418,18 @@ static int present_rects(mach64_priv *p)
         {   /* A window in front of ours (DVD Player's translucent controller) is drawn by the window server by blending over whatever the framebuffer holds beneath it.  We never write
              * under a covered area, so that was stale black.  Whenever the covered set changes (appears, moves, fades, goes away) present the whole window once, so the video is
              * underneath, then go back to clipped presents.  RAGE_NO_COVER_FILL=1 turns this off. */
-            static int nf = -1; uint32_t sig = 0x9e3779b9u * (uint32_t)(n + 1); int k;
+            static int nf = -1; uint32_t sig = 0x9e3779b9u * (uint32_t)(n + 1); int k, had = n > 0;
             if (nf < 0) nf = getenv("RAGE_NO_COVER_FILL") ? 1 : 0;
             for (k = 0; k < n; k++) sig = sig * 31u + (uint32_t)(unsigned short)vr[k][0] + ((uint32_t)(unsigned short)vr[k][1] << 11) + ((uint32_t)(unsigned short)vr[k][2] << 3) + ((uint32_t)(unsigned short)vr[k][3] << 17);
-            if (!nf && n > 0 && sig != p->cov_sig) { if (n > 1 || vr[0][2] != W || vr[0][3] != H || p->cov_sig) { n = 1; vr[0][0] = (short)p->win_x; vr[0][1] = (short)p->win_y; vr[0][2] = (short)W; vr[0][3] = (short)H; } }
-            if (n > 0) p->cov_sig = sig;
+            if (!nf && n > 0 && sig != p->cov_sig && (n > 1 || vr[0][2] != W || vr[0][3] != H || p->cov_sig)) {
+                /* ...but only under the app's OWN windows: a window of another process in front (a prompt, the Dock) was painted by the window server once and is not repainted, so
+                 * filling over it left stale 3D pixels inside its rectangle until the window server happened to redraw it. */
+                short fr[16][4]; int fn = mach64_cgs_visible_rects_foreign(p->cgs_win, p->cgs_surf, (int)p->win_x, (int)p->win_y, W, H, fr, 16), k2;
+                if (fn < 0) { fn = 1; fr[0][0] = (short)p->win_x; fr[0][1] = (short)p->win_y; fr[0][2] = (short)W; fr[0][3] = (short)H; }
+                for (k2 = 0; k2 < fn; k2++) { vr[k2][0] = fr[k2][0]; vr[k2][1] = fr[k2][1]; vr[k2][2] = fr[k2][2]; vr[k2][3] = fr[k2][3]; }
+                n = fn;
+            }
+            if (had) p->cov_sig = sig;
         }
         if (g_ptrace_fn) ptrace_log(p, n, vr);
         if (n == 0 || n == -2) return 0;                              /* completely covered, or the window is not on screen (blitting it would leave stale pixels the window server never repaints) */
@@ -461,6 +468,7 @@ static void present_impl(gld_context *ctx)
     mach64_flush_batch(ctx);
     if (!mach64_mode_check(ctx)) return;
     if (p->offscreen) { rgb_fence(&p->rb); mach64_offscreen_flush(p); p->presents++; return; }       /* off-screen: into the app's memory, never onto the scanout */
+    if (!p->win_mode) p->scan_dirty = 1;                              /* full screen: the window server knows nothing of these pixels (see mach64_desktop_refresh) */
     {   static const char *dd = (const char *)1; static unsigned ndump;      /* debug: RAGE_DUMP=<dir> writes the render target (before the present) as a PPM every 25th present, and a line of statistics to <dir>/dump.log */
         if (dd == (const char *)1) dd = getenv("RAGE_DUMP");
         if (dd && p->rb.col_off && p->fb_w <= 1024u && p->fb_h <= 1024u && (p->presents % 25u) == 0u && ndump < 80u) {
