@@ -13,6 +13,7 @@
  */
 #include "gld.h"
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,6 +70,18 @@ static void rage_fill_descriptor(gld_context *ctx)
         *(uint16_t *)(uintptr_t)(descp + 0xae) = 2;            /* texture-image/coordinate units: GLEngine rejects glActiveTexture(GL_TEXTURE1) without it (the +0xac MAX_TEXTURE_UNITS alone is not enough) */
     }
 }
+/* Resolve a QE display-surface id to its rectangle on the Rage's display.  Sets pv->surf_mode/sx/sy and returns the size; 0 = not a known surface (or it does not fit the display). */
+static int surf_attach(mach64_priv *pv, uint32_t id, uint32_t *w, uint32_t *h)
+{
+    uint32_t x, y, sw, sh, gen, dw = 0, dh = 0, dbpp = 0;
+    if (rgb_surf_bounds(&pv->rb, id, &x, &y, &sw, &sh, &gen) || !sw || !sh) return 0;
+    if (rgb_display(&pv->rb, &dw, &dh, &dbpp) || x >= dw || y >= dh) return 0;
+    if (x + sw > dw) sw = dw - x;
+    if (y + sh > dh) sh = dh - y;
+    pv->surf_mode = 1; pv->sx = x; pv->sy = y; pv->surf_id = id; pv->surf_gen = gen;
+    *w = sw; *h = sh;
+    return 1;
+}
 int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags)
 {
     mach64_priv *pv;
@@ -97,7 +110,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
         rgb_fence(&pv->rb);
         mach64_surf_unregister(pv);
         rgb_release(&pv->rb);
-        pv->attached = 0; pv->win_mode = 0; pv->offscreen = 0; pv->win_x = pv->win_y = 0; pv->bk_scale = 0; pv->win_w = pv->win_h = 0;
+        pv->attached = 0; pv->win_mode = 0; pv->offscreen = 0; pv->surf_mode = 0; pv->win_x = pv->win_y = 0; pv->bk_scale = 0; pv->win_w = pv->win_h = 0;
         if (type == 0x35) {          /* CGL off-screen drawable: descriptor words = width, height, rowbytes, base address (cgl_offscreen on the G4); never shown on the scanout */
             if (!d[0] || !d[1] || d[0] > 2048 || d[1] > 2048 || !d[3] || d[2] < d[0] * 4u) return 0x2715;      /* not a layout we understand: refuse so GLEngine uses another renderer */
             width = d[0]; height = d[1]; pv->offscreen = 1; pv->off_rowbytes = d[2]; pv->off_base = d[3];
@@ -106,6 +119,9 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
             /* a window: the descriptor carries CGS ids, the true content rectangle comes from CGS (resolved once; the position drifts per call) */
             width = (uint32_t)ww; height = (uint32_t)wh; pv->win_mode = 1; pv->win_x = (uint32_t)wx; pv->win_y = (uint32_t)wy;
             pv->cgs_win = d[1]; pv->cgs_surf = d[2];
+        } else if (type == 0x50 && d[0] == 0 && d[1] == 0 && d[2] != 0 && surf_attach(pv, d[2], &width, &height)) {
+            /* A Quartz Extreme display-surface update (CGXGLAccelAccess): word 2 is the IOAccel surface id (word 3 is uninitialised stack).  WindowServer has just set the surface's shape to the
+             * dirty region (display-local, y down) and renders with viewport (0,0,w,h) / ortho = that rectangle, so the drawable is that sub-rectangle of the display, not the whole screen. */
         } else if (mach64_cgs_off_display()) {
             /* The window exists but lies on ANOTHER display (a screen saver / app on the GeForce's screen whose context CGL gave us).  Drawing it into our
              * scanout interleaves two animations (flicker) at the wrong scale; refuse so GLEngine uses another renderer for it. */

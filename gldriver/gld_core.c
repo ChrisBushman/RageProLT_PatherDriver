@@ -161,13 +161,25 @@ static int build_surface_impl(gld_context *ctx)
         uint32_t dw = 0, dh = 0, dbpp = 2u, want = 2u;
         if (!rgb_display(&p->rb, &dw, &dh, &dbpp) && dbpp == 4u) want = 4u;
         p->scr_w = dw; p->scr_h = dh;
-        p->fs_scale = (!p->win_mode && !p->offscreen && dw && dh && (p->fb_w < dw || p->fb_h < dh)) ? 1u : 0u;      /* FS_SCALE: a smaller full-screen drawable is stretched to the scanout */
+        p->fs_scale = (!p->win_mode && !p->offscreen && !p->surf_mode && dw && dh && (p->fb_w < dw || p->fb_h < dh)) ? 1u : 0u;      /* FS_SCALE: a smaller full-screen drawable is stretched to the scanout */
         if (p->offscreen) want = 4u;                                                                   /* off-screen: full-precision ARGB8888 target (falls back to 16 bpp below if the VRAM does not allow it) */
         if (p->fs_scale || p->bk_scale) want = 2u;                                                                    /* a 4 KB-pitch 32 bpp texture is ~30x slower to sample (387 ms vs 13 ms per 1024x768, measured): stretch from a 16 bpp target */
         p->use_ovl = (p->fs_scale && rgb_overlay_wanted(&p->rb, p->fb_w)) ? 1u : 0u;                  /* overlay present: no engine time per frame; falls back to the quad if the kernel refuses */
         p->rb.dbl = (int)p->use_ovl; p->rb.ovl_fail = 0;
         p->rb.pot_pitch = (p->fs_scale || p->bk_scale) ? 1u : 0u;                                      /* the quad samples the target as a power-of-two texture */
-        {   int attempt;
+        /* A single-buffered context draws to the FRONT buffer, which is the screen: whatever is already there stays, blending combines with it, nothing is presented later.  Emulating that
+         * with a private target that starts black and is copied over the scanout at every glFlush erased everything the context did not redraw -- the Quartz Extreme compositor, which
+         * composites layer by layer onto the desktop, painted a black desktop.  So a single-buffered, un-scaled, full-screen context renders into the display block itself
+         * (RAGE_GL_SET_TARGET_SCANOUT); if the kernel does not offer it (older kext) the private-target path below is used as before. */
+        p->direct = 0;
+        if (!p->win_mode && !p->offscreen && !p->dbuf && !p->fs_scale && !p->bk_scale && dw && dh && (p->surf_mode || (p->fb_w == dw && p->fb_h == dh)) && (dbpp == 2u || dbpp == 4u) && !getenv("RAGE_NO_DIRECT")) {
+            rc = rgb_surface_scanout(&p->rb, 1);
+            if (!rc) p->direct = 1;
+            /* a QE display surface is a sub-rectangle of the scanout target: the hardware clip is that rectangle (the target, scissor and Z stay display-sized and display-addressed) */
+            if (!rc && p->surf_mode) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
+        }
+        if (p->surf_mode && !p->direct) { p->surf_mode = 0; p->attached = 0; return 0x2720; }   /* no way to show a display surface from a private target: let GLEngine pick another renderer */
+        if (!p->direct) {   int attempt;
             for (attempt = 0; attempt < 2; attempt++) {
                 p->rb.pot_pitch = (p->fs_scale || p->bk_scale) ? 1u : 0u;
                 rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, want, 1);
@@ -186,7 +198,7 @@ static int build_surface_impl(gld_context *ctx)
     if (p->win_mode) surf_register(p);
     mach64_zs_reset(p);
     p->frame_new = 1;
-    p->init_clear = 1;
+    p->init_clear = p->direct ? 0 : 1;            /* a private target is undefined at first and starts cleared; the display block already holds the picture */
     p->dirty |= MACH64_DIRTY_STATE;
     return 0;
 }
@@ -206,7 +218,7 @@ static int mode_check_impl(gld_context *ctx)
     if (g & 1u) return 0;
     if (g != p->mode_gen) {
         p->batch.n = 0;                         /* anything queued targeted the old surface */
-        p->rb.col_off = p->rb.z_off = p->rb.col_alt = 0;      /* the kernel dropped them with the old mode (the overlay was disabled by its will-change hook) */
+        p->rb.col_off = p->rb.z_off = p->rb.col_alt = 0; p->rb.direct = 0;      /* the kernel dropped them with the old mode (the overlay was disabled by its will-change hook) */
         p->rb.ovl_on = 0;
         mach64_tex_invalidate_all();
         if (mach64_build_surface(ctx)) return 0;
@@ -281,8 +293,10 @@ static void colour_clear(gld_context *ctx, const int *box)
         c565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
     }
     mach64_flush_batch(ctx);
-    if (box) { if (box[2] > box[0] && box[3] > box[1]) rgb_fill(&p->rb, box[0], box[1], box[2] - box[0], box[3] - box[1], c565); }
-    else rgb_fill(&p->rb, 0, 0, (int)p->fb_w, (int)p->fb_h, c565);
+    {   int ox = p->surf_mode ? (int)p->sx : 0, oy = p->surf_mode ? (int)p->sy : 0;     /* a QE display surface is a sub-rectangle of the scanout target */
+        if (box) { if (box[2] > box[0] && box[3] > box[1]) rgb_fill(&p->rb, ox + box[0], oy + box[1], box[2] - box[0], box[3] - box[1], c565); }
+        else rgb_fill(&p->rb, ox, oy, (int)p->fb_w, (int)p->fb_h, c565);
+    }
     p->dirty |= MACH64_DIRTY_STATE;                /* the kernel fill reprogrammed the engine for 2D */
 }
 
@@ -493,6 +507,7 @@ static void present_impl(gld_context *ctx)
     mach64_flush_batch(ctx);
     if (!mach64_mode_check(ctx)) return;
     if (p->offscreen) { rgb_fence(&p->rb); mach64_offscreen_flush(p); p->presents++; return; }       /* off-screen: into the app's memory, never onto the scanout */
+    if (p->direct) { (void)rgb_present(&p->rb, 0, 0, 1, 1, 0, 0); p->presents++; return; }   /* the kernel only waits for the engine and flushes its pixel cache: the batch just flushed already drew on the screen */                         /* front-buffer rendering: the batch just flushed already drew on the screen; no copy, and the window server knows these pixels (it composited them) */
     if (!p->win_mode) p->scan_dirty = 1;                              /* full screen: the window server knows nothing of these pixels (see mach64_desktop_refresh) */
     {   static const char *dd = (const char *)1; static unsigned ndump;      /* debug: RAGE_DUMP=<dir> writes the render target (before the present) as a PPM every 25th present, and a line of statistics to <dir>/dump.log */
         if (dd == (const char *)1) dd = getenv("RAGE_DUMP");

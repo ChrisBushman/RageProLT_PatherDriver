@@ -18,6 +18,7 @@
 struct rage_ctx {
     uint32_t owner;                    /* 0 = slot free */
     uint32_t tgt_off, tgt_pitch, tgt_bpp, tgt_w, tgt_h;   /* tgt_bpp 0 = no target set */
+    uint32_t tgt_scan;                 /* the target IS the live display block (setScanoutTarget): present/swap are no-ops/refused */
     uint32_t tgt_555;                  /* 16 bpp target is ARGB1555 (the scanout is 15 bit) rather than RGB565; fixed when the target is set */
     uint32_t sc_l, sc_r, sc_t, sc_b;
     uint32_t z_off, z_pitch, z_set;
@@ -125,6 +126,7 @@ public:
     void         releaseOwner(uint32_t owner);
     IOReturn     vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch = 0);
     IOReturn     vramFree(uint32_t owner, uint32_t offset, uint32_t epoch = RAGE_EPOCH_ANY);
+    IOReturn     surfBoundsById(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen);   /* RAGE_GL_SURF_BOUNDS */
     IOReturn     texBlocks(uint32_t owner, uint32_t *list, uint32_t cap, uint32_t *count, uint32_t *epoch);   /* RAGE_GL_TEX_BLOCKS */
     uint32_t     fBindClock;                                                                                 /* counts SUBMIT_EX calls: the age unit of the reclaim planner */
 
@@ -132,6 +134,7 @@ public:
     IOReturn     engineEnable(void);                 /* reads the chip: only once the boot init is known to have run (BUS_EXT_REG_EN, CRTC on); resets + initialises the engine */
     IOReturn     reserveDisplay(void);               /* reserves the scanout buffer (from the live CRTC) and the cursor/framebuffer block at the top */
     IOReturn     setRenderTarget(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t bpp, uint32_t w, uint32_t h);
+    IOReturn     setScanoutTarget(uint32_t owner);
     IOReturn     setScissor(uint32_t owner, int32_t l, int32_t r, int32_t t, int32_t b);
     IOReturn     setZBuffer(uint32_t owner, uint32_t off, uint32_t pitch_px);
     IOReturn     setTexture(uint32_t owner, uint32_t index, uint32_t off, uint32_t fmt);   /* index 0..10 = TEX_n_OFF, 11 = SECONDARY_TEX_OFF; off 0xffffffff unbinds */

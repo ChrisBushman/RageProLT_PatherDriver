@@ -18,6 +18,7 @@
 #include <IOKit/IOKitLib.h>
 #include <string.h>
 #include <stdio.h>
+#include <crt_externs.h>
 
 /* Private CGS API (Panther), signatures reversed from CoreGraphics. */
 typedef int CGSConnectionID; typedef int CGSWindowID; typedef int CGSSurfaceID;
@@ -29,6 +30,21 @@ extern int CGSGetOnScreenWindowList(CGSConnectionID cid, CGSConnectionID target,
 extern int CGSGetSurfaceBounds(CGSConnectionID cid, CGSWindowID wid, CGSSurfaceID sid, CGRect *b);
 extern int CGSGetWindowOwner(CGSConnectionID cid, CGSWindowID wid, CGSConnectionID *owner);
 
+/* WindowServer loads this bundle too, to draw the display surface itself (CGXGLAccelAccess -> gldAttachDrawable).  _CGSDefaultConnection() there
+ * makes WindowServer open a client connection to ITSELF with mach_msg from its only service thread: a self-deadlock (sampled Dec 13: CGXRedrawDisplay ->
+ * gldAttachDrawable -> mach64_cgs_resolve_bounds -> CGSNewConnection -> mach_msg, hung forever).  Inside WindowServer there is no window to look up:
+ * report "no connection" so every caller takes its full-screen path. */
+static int in_windowserver(void)
+{
+    static int in_ws = -1;
+    if (in_ws < 0) {
+        const char *n = **_NSGetArgv(), *b = n ? strrchr(n, '/') : 0;
+        b = b ? b + 1 : n;
+        in_ws = (b && !strcmp(b, "WindowServer")) ? 1 : 0;
+    }
+    return in_ws;
+}
+static CGSConnectionID cgs_conn(void) { return in_windowserver() ? 0 : _CGSDefaultConnection(); }
 
 /* The display THIS driver scans out.  CGS and CGDisplayBounds use one global desktop (the Rage can be any display, e.g. at x=3840 beside a
  * 4K main display); the blit destination and the fullscreen size are relative to / those of the Rage's own display, which is the one whose
@@ -72,7 +88,7 @@ int mach64_cgs_resolve_bounds(uint32_t window_id, uint32_t surface_id, int allow
                               int *ox, int *oy, int *ow, int *oh)
 {
     g_off_display = 0;                          /* set again by to_display_local if THIS window is on another display */
-    CGSConnectionID cid = _CGSDefaultConnection();
+    CGSConnectionID cid = cgs_conn();
     CGSWindowID wins[256]; int nwin = 0, i, j;
     g_off_display = 0;
     if (!cid) return 0;
@@ -158,7 +174,7 @@ int mach64_display_size(int *w, int *h)
 static int visible_rects(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr, int foreign_only)
 {
     CGSConnectionID own = -1;
-    CGSConnectionID cid = _CGSDefaultConnection();
+    CGSConnectionID cid = cgs_conn();
     CGSWindowID wins[256]; int nwin = 0, i, n = 1, pos = -1;
     CGRect fr = {{0,0},{0,0}}, sb = {{0,0},{0,0}};
     int gx, gy, dx, dy;
@@ -214,6 +230,7 @@ int mach64_cgs_visible_rects_foreign(uint32_t window_id, uint32_t surface_id, in
 void mach64_desktop_refresh(void)
 {
     CGDirectDisplayID ids[16]; CGDisplayCount n = 0, i;
+    if (in_windowserver()) return;                                   /* WindowServer repaints its own display; CGDisplayCapture from inside it is a self-call */
     if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess) return;
     for (i = 0; i < n; i++) {
         io_service_t s = CGDisplayIOServicePort(ids[i]);

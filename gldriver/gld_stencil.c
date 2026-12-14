@@ -422,6 +422,12 @@ int mach64_zs_cpu_draw(gld_context *ctx, const m64_vertex *va, const m64_vertex 
     x[0] = (int16_t)((uint32_t)va->x_y >> 16); y[0] = (int16_t)((uint32_t)va->x_y & 0xffffu); zq[0] = (uint32_t)va->z >> 15;
     x[1] = (int16_t)((uint32_t)vb->x_y >> 16); y[1] = (int16_t)((uint32_t)vb->x_y & 0xffffu); zq[1] = (uint32_t)vb->z >> 15;
     x[2] = (int16_t)((uint32_t)vc->x_y >> 16); y[2] = (int16_t)((uint32_t)vc->x_y & 0xffffu); zq[2] = (uint32_t)vc->z >> 15;
+    if (p->surf_mode) {   /* a QE display surface: the vertices carry the surface origin (m64_org: the hardware path draws into the whole scanout target), but this rasteriser, its planes and the colour window
+                           * (win_get_bpp adds sx / sy itself) work in SURFACE-LOCAL pixels.  Without this a surface at (12,697) 1000x71 clamped its rows 697..767 to 0..70 and drew nothing: every opaque
+                           * pass of a partial QE update vanished and the blended layers piled up on the old pixels (the cloudy white dock). */
+        int64_t ox4 = (int64_t)p->sx * 4, oy4 = (int64_t)p->sy * 4; int k;
+        for (k = 0; k < 3; k++) { x[k] -= ox4; y[k] -= oy4; }
+    }
     area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
     if (!area) return 0;
     front = p->nonpoly ? 1 : (((area < 0) != 0) == (z->front_ccw != 0));      /* y is flipped: a y-up CCW triangle has negative area here */

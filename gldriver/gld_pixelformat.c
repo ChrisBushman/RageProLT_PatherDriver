@@ -19,6 +19,8 @@
 #include "../common/cgl_attribs.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <unistd.h>
 
 /* Captured valid config nodes (words [1..12]; [0]=next, set at runtime).  From
  * the live pf-list dump -- these are configs the framework's matcher accepts.
@@ -26,7 +28,7 @@
  * capture; we zero it so the framework never derefs a pointer into a renderer
  * that isn't ours. */
 #define GLD_NODE_WORDS 13
-#define GLD_NNODES     4
+#define GLD_NNODES     6
 /* node[0x08] = the config CAPABILITY bitmask.  The scorer disqualifies a node
  * unless request[0x08] is a SUBSET (andc. request,~node -> reject), so node[0x08]
  * must advertise every capability any request can ask for.  Bits recovered by
@@ -57,6 +59,11 @@ static const uint32_t gld_node_templates[GLD_NNODES][GLD_NODE_WORDS] = {
   { 0, 0x00021042, GLD_NODE_ACCEL, 0, 0x00000200, GLD_NODE_CBPP32, 0x00001000, 0x00000001, 4, 0,0,0, 7 },
   { 0, 0x00021048, GLD_NODE_ACCEL, 0, 0x00004000, GLD_NODE_CBPP32, 0x00001000, 0x00000001, 4, 0,0,0, 7 },
   { 0, 0x00021000, GLD_NODE_ACCEL, 0, 0x00008000, 0x20000000, 0x00001000, 0x00000080, 4, 0,0,0, 7 },
+  /* Quartz Extreme nodes (quartz-acceleration-study.md 1.4): the compositor asks for a Window format with 8/8/8 colour, NO depth, NO stencil, NO aux and accepts the head renderer only if it
+   * offers one such node in a 16-bit (ARGB1555 0x400) and one in a 32-bit (ARGB8888 0x8000) colour mode: node[0x18] = 1 (the 0-bit depth mode), node[0x1c] = 1 (0-bit stencil), halfword @0x22 = 0
+   * (aux buffers), display mask in node[0x30].  Last in the list, so an application's ordinary request still scores the older nodes first. */
+  { 0, 0x00021050, GLD_NODE_ACCEL, 0, 0x00000400, 0x00008000, 0x00000001, 0x00000001, 0, 0,0,0, 0xff },
+  { 0, 0x00021051, GLD_NODE_ACCEL, 0, 0x00008000, GLD_NODE_CBPP32, 0x00000001, 0x00000001, 0, 0,0,0, 0xff },
 };
 
 int gldChoosePixelFormat(void **pf_out, const int *attribs)
@@ -80,6 +87,9 @@ int gldChoosePixelFormat(void **pf_out, const int *attribs)
         node[i] = (uint32_t *)calloc(1, 0x40);
         if (!node[i]) return 0x2720;
         memcpy(node[i], gld_node_templates[i], GLD_NODE_WORDS * 4);
+        /* display-mask word: the displays this renderer drives (g_gld_display_mask, learnt in gldInitializeLibrary).  WindowServer picks, for display i, the first nodes in the combined list whose mask has bit i
+         * without checking which renderer they belong to, so a node claiming displays that are not ours steals them.  Unknown (0): the older nodes keep their captured value, the QE nodes are offered for no display. */
+        if (g_gld_display_mask) node[i][12] = g_gld_display_mask; else if (i >= 4) node[i][12] = 0;
         if (want_db) {
 #ifdef GLD_DBUF
             /* Mark the config DOUBLE-BUFFERED via node[0x0c] bit 3 -- the field

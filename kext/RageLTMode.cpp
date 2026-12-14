@@ -209,6 +209,11 @@ IOReturn RageLTDevice::presentEx(uint32_t owner, uint32_t sx, uint32_t sy, uint3
     IOLockLock(fLock);
     { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
     d = fDisp;
+    if (c.tgt_scan) {                                                                  /* the target IS the scanout (front-buffer rendering): there is nothing to copy, and a self-blit would be undefined ... */
+        if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }              /* ... but the frame is not on the screen until the engine is idle and its destination pixel cache is written back (see RAGE_FLUSH_DST_CACHE): */
+        RAGE_FLUSH_DST_CACHE();                                                        /* without this the last primitives of every flush stay in the cache and show up only when later drawing pushes them out (stale dock icons) */
+        IOLockUnlock(fLock); return kIOReturnSuccess;
+    }
     if (!fDispReserved || (d.depth != 3 && d.depth != 4 && d.depth != 6)) { IOLockUnlock(fLock); return kIOReturnUnsupported; }
     pixw = d.depth == 6 ? RAGE_PIXW_8888 : d.depth == 3 ? RAGE_PIXW_555 : RAGE_PIXW_565;
     if (d.bpp == 2 && c.tgt_bpp == 2 && (c.tgt_555 != 0) != (d.depth == 3)) { IOLockUnlock(fLock); return kIOReturnNotReady; }   /* the mode changed depth under this target: the client must rebuild it */
@@ -255,7 +260,7 @@ IOReturn RageLTDevice::swapTarget(uint32_t owner, uint32_t dstOff)
     IOLockLock(fLock);
     { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
     bytes = c.tgt_bpp == 4 ? 4u : 2u;
-    if ((dstOff & 7u) || dstOff == c.tgt_off || !c.tgt_w || !c.tgt_h || (c.tgt_bpp != 2 && c.tgt_bpp != 4) ||
+    if (c.tgt_scan || (dstOff & 7u) || dstOff == c.tgt_off || !c.tgt_w || !c.tgt_h || (c.tgt_bpp != 2 && c.tgt_bpp != 4) ||
         !rage_vram_owns(&fVram, dstOff, (uint64_t)c.tgt_pitch * bytes * c.tgt_h, owner)) { IOLockUnlock(fLock); return kIOReturnBadArgument; }
     pixw = c.tgt_bpp == 4 ? RAGE_PIXW_8888 : c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565;
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }

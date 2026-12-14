@@ -17,6 +17,8 @@
  * (Point size / line width come from the gli -- GLI_POINT_SIZE / GLI_LINE_WIDTH.)
  */
 #include "gld.h"
+#include <unistd.h>
+#include <stdio.h>
 
 /* incoming gli-vertex field offsets (recovered) */
 #define VOFF_S     0x00
@@ -52,7 +54,7 @@ static inline void env_add_fold(m64_vertex *o)
     o->spec_argb = (o->spec_argb & 0xff000000u) | (r << 16) | (g << 8) | b;
     o->argb |= 0x00ffffffu;
 }
-void mach64_read_vertex(const void *vp, m64_vertex *o, float fb_h)
+void mach64_read_vertex(const void *vp, m64_vertex *o, m64_org fb_h)
 {
     const unsigned char *v = (const unsigned char *)vp;
     float x = *(const float *)(v + GVOFF_X);
@@ -74,7 +76,8 @@ void mach64_read_vertex(const void *vp, m64_vertex *o, float fb_h)
     uint32_t wa = *(const uint32_t *)(v + 0x3c), wr = *(const uint32_t *)(v + GVOFF_R), wg = *(const uint32_t *)(v + GVOFF_G), wb_ = *(const uint32_t *)(v + GVOFF_B), argb;
     if (c_ok && wa == c_a && wr == c_r && wg == c_g && wb_ == c_b) argb = c_argb;
     else { argb = (rage_f2byte(wa) << 24) | (rage_f2byte(wr) << 16) | (rage_f2byte(wg) << 8) | rage_f2byte(wb_); c_a = wa; c_r = wr; c_g = wg; c_b = wb_; c_argb = argb; c_ok = 1; }
-    mach64_pack_vertex(o, x, fb_h - y, depth, w, argb);  /* GL y-up -> FB y-down */
+    if (mach64_black_rgb) argb &= 0xff000000u;
+    mach64_pack_vertex(o, x + fb_h.ox, fb_h.fh - y, depth, w, argb);  /* GL y-up -> FB y-down */
     /* Per-vertex texcoords.  GLEngine hands us PERSPECTIVE-PREMULTIPLIED coords: +0x80/+0x84
      * hold S/w and T/w, and +0x0c holds 1/w (HW-proven via the cube test).  But the mach64
      * setup engine (with TEX_ST_DIRECT clear, our config) expects RAW S,T and does the
@@ -94,7 +97,7 @@ void mach64_read_vertex(const void *vp, m64_vertex *o, float fb_h)
      * copies exactly these fields), un-premultiplied by the same 1/w.  The hardware has ONE W per vertex plus SECONDARY_W, both = 1/w. */
     if (mach64_tex_vofs[1]) {
         float sw = *(const float *)(v + mach64_tex_vofs[1]), tw = *(const float *)(v + mach64_tex_vofs[1] + 4);
-        float rs = sw * rw, rt = tw * rw;
+        float rs = sw * rw * mach64_tex_mscale2[0] + mach64_tex_mbias2[0], rt = tw * rw * mach64_tex_mscale2[1] + mach64_tex_mbias2[1];
         __builtin_memcpy(&o->s2, &rs, 4); __builtin_memcpy(&o->t2, &rt, 4); o->w2 = o->w;
     }
     /* GL_FOG: the LT Pro sources the interpolated fog factor from the SPECULAR alpha
@@ -121,7 +124,7 @@ void mach64_read_vertex(const void *vp, m64_vertex *o, float fb_h)
 /* Pack an m64_vertex at gli-screen (gx,gy), taking colour/depth/w from vp.
  * Used to expand points/lines into quads (the mach64 setup engine only does
  * triangles), same y-flip + colour fold as mach64_read_vertex. */
-static void pack_at(const void *vp, float gx, float gy, float fb_h, m64_vertex *o,
+static void pack_at(const void *vp, float gx, float gy, m64_org fb_h, m64_vertex *o,
                     int tex_w, int tex_h)
 {
     const unsigned char *v = (const unsigned char *)vp;
@@ -131,7 +134,7 @@ static void pack_at(const void *vp, float gx, float gy, float fb_h, m64_vertex *
                   | (chan(*(const float *)(v + GVOFF_R)) << 16)
                   | (chan(*(const float *)(v + GVOFF_G)) <<  8)
                   |  chan(*(const float *)(v + GVOFF_B));
-    mach64_pack_vertex(o, gx, fb_h - gy, depth, w, argb);   /* zeros o->s/o->t */
+    mach64_pack_vertex(o, gx + fb_h.ox, fb_h.fh - gy, depth, w, argb);   /* zeros o->s/o->t */
     /* Per-vertex texcoords, so a TEXTURED point/line samples the vertex's texcoord rather
      * than texel (0,0).  GLEngine stores S/w,T/w at +0x80/+0x84 and 1/w at +0x0c (= w here),
      * so un-premultiply to raw S,T -- same as mach64_read_vertex.  draw_point passes the same
@@ -151,7 +154,7 @@ static void pack_at(const void *vp, float gx, float gy, float fb_h, m64_vertex *
     }
     if (mach64_tex_vofs[1]) {      /* secondary unit: same un-premultiply, no inset (points/lines sample the vertex coordinate directly) */
         float sw = *(const float *)(v + mach64_tex_vofs[1]), tw = *(const float *)(v + mach64_tex_vofs[1] + 4);
-        float rs = (w != 0.0f) ? sw / w : sw, rt = (w != 0.0f) ? tw / w : tw;
+        float rs = ((w != 0.0f) ? sw / w : sw) * mach64_tex_mscale2[0] + mach64_tex_mbias2[0], rt = ((w != 0.0f) ? tw / w : tw) * mach64_tex_mscale2[1] + mach64_tex_mbias2[1];
         __builtin_memcpy(&o->s2, &rs, 4); __builtin_memcpy(&o->t2, &rt, 4); o->w2 = o->w;
     }
     if (mach64_fog_on || mach64_fog_cpu) o->spec_argb = chan(*(const float *)(v + 0x4c)) << 24;     /* fog factor, as mach64_read_vertex (points and lines are fogged too) */
@@ -167,7 +170,7 @@ static void pack_at(const void *vp, float gx, float gy, float fb_h, m64_vertex *
 #define GLI_OFFSET_EN     0x66f0
 static float gli_f(gld_context *ctx, uint32_t off) { uint32_t b = mach64_gli_u32(ctx, off); float f; __builtin_memcpy(&f, &b, 4); return f; }      /* halfword: 0x900 GL_CW, 0x901 GL_CCW */
 
-#define FBH_OF(ctx) ((float)*(const uint32_t *)((const unsigned char *)(ctx) + 0x1f4))
+#define FBH_OF(ctx) m64_org_of(ctx)
 /* Read a gli float field (glPointSize@0x6630 / glLineWidth@0x6394), defaulting
  * to 1.0.  Returns the GL size clamped to a sane minimum. */
 static float gli_size(gld_context *ctx, uint32_t off)
@@ -218,7 +221,7 @@ static float pt_half(gld_context *ctx, const void *vp, float base_half)
 #define GLI_POINT_SMOOTH 0x6650
 static void set_alpha(m64_vertex *o, uint32_t a) { o->argb = (o->argb & 0x00ffffffu) | (a << 24); }
 static void smooth_tri(gld_context *ctx, m64_vertex *a, m64_vertex *b, m64_vertex *c) { mach64_draw_triangle(ctx, a, b, c); }
-static void draw_point_smooth(gld_context *ctx, const void *vp, float fb_h, float r)
+static void draw_point_smooth(gld_context *ctx, const void *vp, m64_org fb_h, float r)
 {
     mach64_priv *p = MACH64_PRIV(ctx); const unsigned char *v = (const unsigned char *)vp;
     float x = *(const float *)(v + GVOFF_X), y = *(const float *)(v + GVOFF_Y), ri = r - 0.5f, ro = r + 0.5f;
@@ -242,7 +245,7 @@ static void draw_point_smooth(gld_context *ctx, const void *vp, float fb_h, floa
     }
     p->nonpoly = 0;
 }
-static void draw_line_smooth(gld_context *ctx, const void *v0, const void *v1, float fb_h, float wdt)
+static void draw_line_smooth(gld_context *ctx, const void *v0, const void *v1, m64_org fb_h, float wdt)
 {
     mach64_priv *p = MACH64_PRIV(ctx); const unsigned char *a = (const unsigned char *)v0, *b = (const unsigned char *)v1;
     float x0 = *(const float *)(a + GVOFF_X), y0 = *(const float *)(a + GVOFF_Y), x1 = *(const float *)(b + GVOFF_X), y1 = *(const float *)(b + GVOFF_Y);
@@ -267,7 +270,7 @@ static void draw_line_smooth(gld_context *ctx, const void *v0, const void *v1, f
  * s is the half-extent (GL point size is the diameter). */
 #define GLI_POINT_SPRITE 0x6650     /* bit 16 = GL_POINT_SPRITE (bit 24 = GL_POINT_SMOOTH) */
 #define GLI_COORD_REPLACE 0x6658    /* unit 0: GL_COORD_REPLACE */
-static void draw_point(gld_context *ctx, const void *vp, float fb_h, float s)
+static void draw_point(gld_context *ctx, const void *vp, m64_org fb_h, float s)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (mach64_gli_u32(ctx, GLI_POINT_SMOOTH) & 0x01000000u) { draw_point_smooth(ctx, vp, fb_h, s); return; }
@@ -296,7 +299,7 @@ static void draw_point(gld_context *ctx, const void *vp, float fb_h, float s)
 
 /* One line v0->v1 -> a width-2 quad, offset perpendicular to the major axis
  * (offset in Y for x-major lines, in X for y-major), per Mesa mach64_draw_line. */
-static void draw_line_solid(gld_context *ctx, const void *v0, const void *v1, float fb_h, float wdt);
+static void draw_line_solid(gld_context *ctx, const void *v0, const void *v1, m64_org fb_h, float wdt);
 #define GLI_STIPPLE_FACTOR 0x6398   /* glLineStipple factor (word), pattern in the high half of +0x639c; +0x63a0 bit 24 = GL_LINE_STIPPLE */
 #define GLI_STIPPLE_EN     0x63a0
 /* Vertex v0 + t * (v1 - v0) over every float of the gli vertex (x, y, 1/w, z, colour, texcoords: all linear in screen space). */
@@ -306,7 +309,7 @@ static void vlerp(unsigned char *o, const unsigned char *a, const unsigned char 
 }
 /* A stippled line: walk the major axis one pixel at a time, bit (i / factor) & 15 of the pattern (LSB first) decides on/off; each run of on pixels is a
  * solid segment between interpolated vertices. */
-static void draw_line(gld_context *ctx, const void *v0, const void *v1, float fb_h, float wdt)
+static void draw_line(gld_context *ctx, const void *v0, const void *v1, m64_org fb_h, float wdt)
 {
     uint32_t pat, fac; float x0, y0, x1, y1, len; int n, i, run = -1;
     if (!(mach64_gli_u32(ctx, GLI_STIPPLE_EN) & 0x01000000u)) { draw_line_solid(ctx, v0, v1, fb_h, wdt); return; }
@@ -326,7 +329,7 @@ static void draw_line(gld_context *ctx, const void *v0, const void *v1, float fb
     }
 }
 static void draw_line_solid(gld_context *ctx, const void *v0, const void *v1,
-                      float fb_h, float wdt)
+                      m64_org fb_h, float wdt)
 {
     float x0 = *(const float *)((const unsigned char *)v0 + GVOFF_X);
     float y0 = *(const float *)((const unsigned char *)v0 + GVOFF_Y);
@@ -408,7 +411,7 @@ static int pm_mode(gld_context *ctx, const void *g0, const void *g1, const void 
 }
 static void pm_outline(gld_context *ctx, const void *const *gv, uint32_t n, int mode)
 {
-    float fb_h = FBH_OF(ctx), w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f, s = gli_size(ctx, GLI_POINT_SIZE) * 0.5f; uint32_t i;
+    m64_org fb_h = FBH_OF(ctx); float w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f, s = gli_size(ctx, GLI_POINT_SIZE) * 0.5f; uint32_t i;
     /* GL_POLYGON_OFFSET_LINE (+0x66f0 bit 24) / _POINT (+0x66ec bit 0): z += factor * max slope of the polygon + units * r, r = one chip depth step (2 / 65535) */
     int off = (mode == 2) ? (int)(mach64_gli_u32(ctx, 0x66ecu) & 1u) : (int)((mach64_gli_u32(ctx, GLI_OFFSET_EN) >> 24) & 1u);
     if (off && n >= 3) {
@@ -486,7 +489,7 @@ static void emit_tri_rv(gld_context *ctx, const m64_vertex *r0, const m64_vertex
 
 static void emit_tri(gld_context *ctx, const void *base, uint32_t a, uint32_t b, uint32_t c)
 {
-    m64_vertex v0, v1, v2; float fb_h = FBH_OF(ctx);
+    m64_vertex v0, v1, v2; m64_org fb_h = FBH_OF(ctx);
     mach64_read_vertex(VTX(base, a), &v0, fb_h);
     mach64_read_vertex(VTX(base, b), &v1, fb_h);
     mach64_read_vertex(VTX(base, c), &v2, fb_h);
@@ -515,7 +518,7 @@ static void emit_tri(gld_context *ctx, const void *base, uint32_t a, uint32_t b,
 void mach64_render_elt_tris(gld_context *ctx, const void *v, uint32_t n)
 {
     const uint32_t *pa = (const uint32_t *)v;
-    float fb_h = (float)*(const uint32_t *)((const unsigned char *)ctx + 0x1f4);
+    m64_org fb_h = FBH_OF(ctx);
     m64_vertex v0, vq[2];
     uint32_t i;
     PRIM_SANE(n);
@@ -554,7 +557,7 @@ void mach64_render_tri_strip(gld_context *ctx, const void *v, uint32_t n)
     mach64_sync_depth_from_gli(ctx);   /* Z_CNTL follows the app's GL depth state */
     mach64_bind_texture(ctx);          /* upload+program texture if bound */
     if (n < 3) return;
-    {   m64_vertex q[3]; float fb_h = FBH_OF(ctx);        /* rolling window of 3 converted vertices: each vertex is read once */
+    {   m64_vertex q[3]; m64_org fb_h = FBH_OF(ctx);        /* rolling window of 3 converted vertices: each vertex is read once */
         mach64_read_vertex(VTX(v, 0), &q[0], fb_h);
         mach64_read_vertex(VTX(v, 1), &q[1], fb_h);
         for (i = 2; i < n; i++) {
@@ -572,7 +575,7 @@ void mach64_render_tri_fan(gld_context *ctx, const void *v, uint32_t n)
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);          /* upload+program texture if bound */
     if (n < 3) return;
-    {   m64_vertex a, q[2]; float fb_h = FBH_OF(ctx);      /* apex converted once, each perimeter vertex once */
+    {   m64_vertex a, q[2]; m64_org fb_h = FBH_OF(ctx);      /* apex converted once, each perimeter vertex once */
         mach64_read_vertex(VTX(v, 0), &a, fb_h);
         mach64_read_vertex(VTX(v, 1), &q[1], fb_h);
         for (i = 2; i < n; i++) {
@@ -603,7 +606,7 @@ void mach64_render_tri_fan_slot(gld_context *ctx, const void *apex,
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);
     if (m < 2 || !apex || !perim) return;
-    {   m64_vertex a, q[2]; float fb_h = FBH_OF(ctx);
+    {   m64_vertex a, q[2]; m64_org fb_h = FBH_OF(ctx);
         mach64_read_vertex(apex, &a, fb_h);
         mach64_read_vertex(perim, &q[0], fb_h);
         for (i = 1; i < m; i++) {
@@ -628,7 +631,7 @@ void mach64_render_quads(gld_context *ctx, const void *v, uint32_t n)
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);          /* upload+program texture if bound */
     for (i = 0; i + 4 <= n; i += 4) {            /* quad -> 2 tris (4 vertex conversions, not 6) */
-        m64_vertex q[4]; float fb_h = FBH_OF(ctx); int k;
+        m64_vertex q[4]; m64_org fb_h = FBH_OF(ctx); int k;
         int pmode = pm_mode(ctx, VTX(v, i), VTX(v, i+1), VTX(v, i+2));
         if (pmode) { const void *g[4]; for (k = 0; k < 4; k++) g[k] = VTX(v, i + k); pm_outline(ctx, g, 4, pmode); continue; }     /* the 4 edges, no diagonal */
         for (k = 0; k < 4; k++) mach64_read_vertex(VTX(v, i + k), &q[k], fb_h);
@@ -644,7 +647,7 @@ void mach64_render_quad_strip(gld_context *ctx, const void *v, uint32_t n)
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);          /* upload+program texture if bound */
     for (i = 0; i + 4 <= n; i += 2) {            /* strip quad -> 2 tris */
-        m64_vertex q[4]; float fb_h = FBH_OF(ctx); int k;
+        m64_vertex q[4]; m64_org fb_h = FBH_OF(ctx); int k;
         for (k = 0; k < 4; k++) mach64_read_vertex(VTX(v, i + k), &q[k], fb_h);
         emit_tri_rv(ctx, &q[0], &q[1], &q[2], VTX(v, i), VTX(v, i+1), VTX(v, i+2));
         emit_tri_rv(ctx, &q[2], &q[1], &q[3], VTX(v, i+2), VTX(v, i+1), VTX(v, i+3));
@@ -661,13 +664,13 @@ void mach64_render_quad_strip(gld_context *ctx, const void *v, uint32_t n)
  * sample stale texture bits).  pack_at now carries per-vertex texcoords, so a
  * TEXTURED point samples its vertex's texel (uniform across the point) and a
  * TEXTURED line interpolates the texture along its length. -- */
-#define FB_H(ctx) ((float)*(const uint32_t *)((const unsigned char *)(ctx) + 0x1f4))
+#define FB_H(ctx) m64_org_of(ctx)
 
 /* gli offsets recovered by diffing point-size/line-width configs (tools/
  * mach64_ptlnstate): glPointSize float @0x6630, glLineWidth float @0x6394. */
 void mach64_render_points(gld_context *ctx, const void *v, uint32_t n)
 {
-    float fb_h = FB_H(ctx), s = gli_size(ctx, GLI_POINT_SIZE) * 0.5f; uint32_t i;
+    m64_org fb_h = FB_H(ctx); float s = gli_size(ctx, GLI_POINT_SIZE) * 0.5f; uint32_t i;
     PRIM_SANE(n);
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);          /* honour current texture state (usu. off) */
@@ -675,7 +678,7 @@ void mach64_render_points(gld_context *ctx, const void *v, uint32_t n)
 }
 void mach64_render_lines(gld_context *ctx, const void *v, uint32_t n)
 {
-    float fb_h = FB_H(ctx), w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f; uint32_t i;
+    m64_org fb_h = FB_H(ctx); float w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f; uint32_t i;
     PRIM_SANE(n);
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);
@@ -683,7 +686,7 @@ void mach64_render_lines(gld_context *ctx, const void *v, uint32_t n)
 }
 void mach64_render_line_strip(gld_context *ctx, const void *v, uint32_t n)
 {
-    float fb_h = FB_H(ctx), w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f; uint32_t i;
+    m64_org fb_h = FB_H(ctx); float w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f; uint32_t i;
     PRIM_SANE(n);
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);
@@ -704,7 +707,7 @@ static int elt_is_ptr(uint32_t p) { return p > 0x10000u && p <= M64_UADDR_MAX; }
 void mach64_render_elt_points(gld_context *ctx, const void *v, uint32_t n)
 {
     const uint32_t *pa = (const uint32_t *)v;
-    float fb_h = FB_H(ctx), s = gli_size(ctx, GLI_POINT_SIZE) * 0.5f; uint32_t i;
+    m64_org fb_h = FB_H(ctx); float s = gli_size(ctx, GLI_POINT_SIZE) * 0.5f; uint32_t i;
     PRIM_SANE(n);
     if (!v) return;
     mach64_sync_depth_from_gli(ctx);
@@ -715,7 +718,7 @@ void mach64_render_elt_points(gld_context *ctx, const void *v, uint32_t n)
 void mach64_render_elt_lines(gld_context *ctx, const void *v, uint32_t n)
 {
     const uint32_t *pa = (const uint32_t *)v;
-    float fb_h = FB_H(ctx), w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f; uint32_t i;
+    m64_org fb_h = FB_H(ctx); float w = gli_size(ctx, GLI_LINE_WIDTH) * 0.5f; uint32_t i;
     PRIM_SANE(n);
     if (!v) return;
     mach64_sync_depth_from_gli(ctx);

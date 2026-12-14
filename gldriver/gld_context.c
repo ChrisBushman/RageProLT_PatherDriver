@@ -7,14 +7,15 @@
 #include <string.h>
 #include "gld.h"
 
-#define MACH64_CAP_FLAGS    0x00002540   /* +0x08 flag word (unchanged value; was mis-named renderer_id) */
+/* +0x08 flag word.  0x1000 is the bit CoreGraphics' Quartz Extreme check tests on the head renderer (docs/re-notes/quartz-acceleration-study.md 1.4; the Radeon driver sets it, the Rage 128 does not). */
+#define MACH64_CAP_FLAGS    (0x00002540 | 0x00001000)
 #define MACH64_RENDERER_ID  0x00001100   /* +0x04; Apple: Rage128 0x1000, Radeon 0x1200, unused 0x1100 */
 extern void mach64_tex_ctx_gone(rgb_t *rb);
 
 int gldGetRendererInfo(gld_renderer_info *out, uint32_t renderer_mask)
 {
     rgb_t b; uint32_t g, f, vram = 0, fl;
-    (void)renderer_mask;
+    if (g_gld_display_mask && renderer_mask && !(renderer_mask & g_gld_display_mask)) return 0x2719;   /* not one of our displays: tell the framework to use another renderer for it */
     if (rgb_open(&b)) return 0x2719;                     /* no device / engine not live */
     { uint32_t e = 0; g = 0; f = 0; fl = 0;
       (void)IOConnectMethodScalarIScalarO(b.conn, 0 /* RAGE_GL_INFO */, 0, 4, &g, &f, &e, &fl); vram = e; }

@@ -29,12 +29,14 @@ static void state_at(const unsigned char *g, unsigned o_align, unsigned o_rowlen
 #define ACCUM_CLEAR_OFF 0x6310   /* gli offset of the glClearAccum colour (floats r,g,b,a) -- set from the gli diff */
 #endif
 /* a window of framebuffer rows held in memory: fb rows [fr0, fr0+nr), each pitch px of uint16 */
-typedef struct { uint16_t *buf; int fr0, nr; uint32_t pitch; uint32_t off; uint32_t bpp; } pxwin;   /* buf is bytes of 2 or 4 byte pixels (bpp) */
+typedef struct { uint16_t *buf; int fr0, nr; uint32_t pitch; uint32_t off; uint32_t bpp; uint32_t ox; } pxwin;      /* ox: x origin of the drawable in the target (QE display surface), 0 otherwise */   /* buf is bytes of 2 or 4 byte pixels (bpp) */
 
 static int win_get_bpp(mach64_priv *p, uint32_t off, int fr0, int nr, pxwin *w, uint32_t bpp)
 {
     uint32_t pb = p->rb.pitch * bpp, done = 0, total, chunk; int rows;
-    w->buf = 0; w->fr0 = fr0; w->nr = nr; w->pitch = p->rb.pitch; w->off = off; w->bpp = bpp;
+    w->buf = 0; w->fr0 = fr0; w->nr = nr; w->pitch = p->rb.pitch; w->bpp = bpp;
+    w->ox = p->surf_mode ? p->sx : 0u;
+    w->off = off + (p->surf_mode ? p->sy * pb : 0u);                  /* a QE display surface starts sy rows down the (display-sized) target */
     if (nr <= 0) return 0;
     total = pb * (uint32_t)nr;
     w->buf = (uint16_t *)malloc(total);
@@ -43,7 +45,7 @@ static int win_get_bpp(mach64_priv *p, uint32_t off, int fr0, int nr, pxwin *w, 
     chunk = pb * (uint32_t)rows;
     while (done < total) {
         uint32_t n = total - done < chunk ? total - done : chunk;
-        if (rgb_readback2(&p->rb, off + (uint32_t)fr0 * pb + done, (unsigned char *)w->buf + done, n, XFER_FOR(bpp))) { free(w->buf); w->buf = 0; return -1; }
+        if (rgb_readback2(&p->rb, w->off + (uint32_t)fr0 * pb + done, (unsigned char *)w->buf + done, n, XFER_FOR(bpp))) { free(w->buf); w->buf = 0; return -1; }
         done += n;
     }
     return 0;
@@ -68,7 +70,7 @@ static unsigned char *win_px(pxwin *w, int H, int x, int gy, int W)
 {
     int fr = H - 1 - gy;
     if (x < 0 || x >= W || fr < w->fr0 || fr >= w->fr0 + w->nr) return 0;
-    return (unsigned char *)w->buf + ((uint32_t)(fr - w->fr0) * w->pitch + (uint32_t)x) * w->bpp;
+    return (unsigned char *)w->buf + ((uint32_t)(fr - w->fr0) * w->pitch + (uint32_t)x + w->ox) * w->bpp;
 }
 static inline uint32_t px_ld(const pxwin *w, const unsigned char *q) { return w->bpp == 4u ? *(const uint32_t *)(const void *)q : *(const uint16_t *)(const void *)q; }
 static inline void px_st(const pxwin *w, unsigned char *q, uint32_t v) { if (w->bpp == 4u) *(uint32_t *)(void *)q = v; else *(uint16_t *)(void *)q = (uint16_t)v; }

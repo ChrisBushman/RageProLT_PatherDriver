@@ -94,3 +94,9 @@ alpha_ramp_cgl: alpha_ramp_cgl.c
 	cc -o $@ alpha_ramp_cgl.c -framework ApplicationServices -framework OpenGL
 alpha_mag_cgl: alpha_mag_cgl.c
 	cc -o $@ alpha_mag_cgl.c -framework ApplicationServices -framework OpenGL
+qe_layer: qe_layer.c
+	cc -o $@ qe_layer.c -framework ApplicationServices -framework OpenGL
+qe_cycle: qe_cycle.c
+	cc -o $@ qe_cycle.c -framework ApplicationServices -framework OpenGL
+qe_vp: qe_vp.c
+	cc -o $@ qe_vp.c -framework ApplicationServices -framework OpenGL

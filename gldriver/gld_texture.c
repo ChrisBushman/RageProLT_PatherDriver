@@ -8,6 +8,8 @@
  */
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <unistd.h>
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include "gld.h"
@@ -27,7 +29,7 @@
  * TEX_r_OFF); nlevels = number of loaded mip levels (1 = base only).  clamp_s/t =
  * the app's GL_TEXTURE_WRAP_S/T is a clamp mode (not GL_REPEAT). */
 typedef struct {
-    uint32_t key, off, w, h, rsize, has_alpha;
+    uint32_t key, off, w, h, rsize, has_alpha, alpha_only;
     uint32_t mip_off[12];
     int      nlevels;
     uint32_t clamp_s, clamp_t;
@@ -138,8 +140,9 @@ void mach64_tex_invalidate_all(void)
         if (g_slots[i].key) { heap_free(g_slots[i].owner, g_slots[i].off); g_slots[i].off = 0; g_slots[i].rsize = 0; g_slots[i].owner = 0; g_slots[i].h1 = g_slots[i].h2 = g_slots[i].hlen = 0; }
 }
 
-static void           *g_pending[16];   /* texobjs image-dirtied, to upload next draw */
-static void           *g_pending_ctx[16]; /* the context that queued each one: only that context's draws take it (GL serialises a context, not the process; another context's thread must never touch a texture that may be deleted under it) */
+#define M64_PENDING_MAX 1024   /* Quartz Extreme dirties dozens of layer textures between two draws (22 sub-image updates on one texture, 67 live textures in a dock hover): a 16-entry queue silently dropped the rest and their VRAM copies stayed stale */
+static void           *g_pending[M64_PENDING_MAX];   /* texobjs image-dirtied, to upload next draw */
+static void           *g_pending_ctx[M64_PENDING_MAX]; /* the context that queued each one: only that context's draws take it (GL serialises a context, not the process; another context's thread must never touch a texture that may be deleted under it) */
 static int             g_npending;
 
 static uint32_t tex_align(uint32_t bytes) { return (bytes + 31u) & ~31u; }
@@ -262,7 +265,7 @@ void mach64_texture_dirtied(void *ctx, void *texobj)
     if (!texobj) return;
     TEX_LOCK();
     for (i = 0; i < g_npending; i++) if (g_pending[i] == texobj) { g_pending_ctx[i] = ctx; TEX_UNLOCK(); return; }
-    if (g_npending < 16) { g_pending_ctx[g_npending] = ctx; g_pending[g_npending++] = texobj; }
+    if (g_npending < M64_PENDING_MAX) { g_pending_ctx[g_npending] = ctx; g_pending[g_npending++] = texobj; }
     TEX_UNLOCK();
 }
 /* a texture that is deleted must not stay queued: the next draw would read the freed object (DVD Player crash, mach64_upload+0x26c, garbage state pointer) */
@@ -327,6 +330,25 @@ static uint32_t tex_texel_argb(const unsigned char *src, uint32_t i, uint16_t fm
         unsigned v = ((unsigned)src[i*2] << 8) | src[i*2 + 1];
         return (((v & 0xfu) * 17u) << 24) | ((((v >> 12) & 0xfu) * 17u) << 16) | ((((v >> 8) & 0xfu) * 17u) << 8) | (((v >> 4) & 0xfu) * 17u);
     }
+    if (type == 0x8366u) {                       /* GL_UNSIGNED_SHORT_1_5_5_5_REV: A15 R14..10 G9..5 B4..0 (BE u16) -- what the QE compositor uploads its 16 bpp desktop as */
+        unsigned v = ((unsigned)src[i*2] << 8) | src[i*2 + 1];
+        unsigned r5 = (v >> 10) & 0x1fu, g5 = (v >> 5) & 0x1fu, b5 = v & 0x1fu;
+        return ((v & 0x8000u) ? 0xff000000u : 0u) | (((r5 << 3) | (r5 >> 2)) << 16) | (((g5 << 3) | (g5 >> 2)) << 8) | ((b5 << 3) | (b5 >> 2));
+    }
+    if (type == 0x8365u) {                       /* GL_UNSIGNED_SHORT_4_4_4_4_REV: A15..12 R G B3..0 */
+        unsigned v = ((unsigned)src[i*2] << 8) | src[i*2 + 1];
+        return ((((v >> 12) & 0xfu) * 17u) << 24) | ((((v >> 8) & 0xfu) * 17u) << 16) | ((((v >> 4) & 0xfu) * 17u) << 8) | ((v & 0xfu) * 17u);
+    }
+    if (type == 0x8364u) {                       /* GL_UNSIGNED_SHORT_5_6_5_REV: B15..11 G10..5 R4..0 */
+        unsigned v  = ((unsigned)src[i*2] << 8) | src[i*2 + 1];
+        unsigned b5 = (v >> 11) & 0x1fu, g6 = (v >> 5) & 0x3fu, r5 = v & 0x1fu;
+        return 0xff000000u | ((((r5 << 3) | (r5 >> 2))) << 16) | (((g6 << 2) | (g6 >> 4)) << 8) | ((b5 << 3) | (b5 >> 2));
+    }
+    if (type == 0x8032u || type == 0x8362u) {    /* GL_UNSIGNED_BYTE_3_3_2: R7..5 G4..2 B1..0; _2_3_3_REV: B7..6 G5..3 R2..0 */
+        unsigned v = src[i], r3, g3, b2;
+        if (type == 0x8032u) { r3 = v >> 5; g3 = (v >> 2) & 7u; b2 = v & 3u; } else { b2 = v >> 6; g3 = (v >> 3) & 7u; r3 = v & 7u; }
+        return 0xff000000u | ((((r3 << 5) | (r3 << 2) | (r3 >> 1))) << 16) | ((((g3 << 5) | (g3 << 2) | (g3 >> 1))) << 8) | ((b2 << 6) | (b2 << 4) | (b2 << 2) | b2);
+    }
     if (type == 0x8034u) {                       /* GL_UNSIGNED_SHORT_5_5_5_1: R15..11 G B A0 */
         unsigned v = ((unsigned)src[i*2] << 8) | src[i*2 + 1];
         unsigned r5 = (v >> 11) & 0x1fu, g5 = (v >> 6) & 0x1fu, b5 = (v >> 1) & 0x1fu;
@@ -342,8 +364,9 @@ static uint32_t tex_texel_argb(const unsigned char *src, uint32_t i, uint16_t fm
         return 0xff000000u|(L<<16)|(L<<8)|L; }
     case 0x8049u: { unsigned I = src[i];                   /* GL_INTENSITY */
         return (I<<24)|(I<<16)|(I<<8)|I; }
-    case 0x1906u: { unsigned A = src[i];                   /* GL_ALPHA */
-        return (A<<24); }
+    case 0x1906u: { unsigned A = src[i];                   /* GL_ALPHA: the texture contributes only alpha, the colour passes through unchanged -- white RGB, so the chip's colour*texel product leaves it as it is
+                                                            * (black RGB zeroed the colour: Quartz Extreme draws every window as an RGB texture on unit 0 and a GL_ALPHA mask on unit 1) */
+        return (A<<24)|0x00ffffffu; }
     case 0x190Au: { const unsigned char *px = src + i*2;   /* GL_LUMINANCE_ALPHA */
         unsigned L = px[0], A = px[1]; return (A<<24)|(L<<16)|(L<<8)|L; }
     default:      { const unsigned char *px = src + i*3;   /* GL_RGB (and fallback) */
@@ -358,6 +381,7 @@ static uint32_t tex_texel_hw16(const unsigned char *src, uint32_t i, uint16_t fm
     unsigned v = 0;
     if (hwfmt == 11u || hwfmt == 12u) return (unsigned)src[i*2] | ((unsigned)src[i*2 + 1] << 8);   /* GL_APPLE_ycbcr_422: VRAM bytes = source bytes */
     if (type == 0x8363u && hwfmt == 4u)  { v = ((unsigned)src[i*2] << 8) | src[i*2 + 1]; return v; }                                   /* 5_6_5 -> RGB565: identical */
+    if (type == 0x8366u && hwfmt == 3u)  return ((unsigned)src[i*2] << 8) | src[i*2 + 1];                                              /* 1_5_5_5_REV -> ARGB1555: identical */                                              /* 1_5_5_5_REV -> ARGB1555: identical */
     if (type == 0x8033u && hwfmt == 15u) { v = ((unsigned)src[i*2] << 8) | src[i*2 + 1];                                              /* RGBA4444 -> ARGB4444 */
         return ((v & 0xfu) << 12) | (((v >> 12) & 0xfu) << 8) | (((v >> 8) & 0xfu) << 4) | ((v >> 4) & 0xfu); }
     if (type == 0x8034u && hwfmt == 3u)  { v = ((unsigned)src[i*2] << 8) | src[i*2 + 1];                                              /* RGB5_A1 -> ARGB1555 */
@@ -412,7 +436,10 @@ static uint32_t tex_src_bytes(uint32_t w, uint32_t h, uint16_t fmt, uint16_t typ
     uint32_t bpp;
     if (fmt >= 0x83F0u && fmt <= 0x83F3u) return ((w + 3u) / 4u) * ((h + 3u) / 4u) * (fmt == 0x83F0u || fmt == 0x83F1u ? 8u : 16u);     /* S3TC blocks */
     if (fmt == 0x1902u) return w * h * (type == 0x1406u || type == 0x1405u ? 4u : type == 0x1403u ? 2u : 1u);
-    if (type == 0x8363u || type == 0x8033u || type == 0x8034u) bpp = 2;
+    /* packed types are one texel per word regardless of the format (GL spec 3.6.4): the QE compositor uploads its 16 bpp desktop as BGRA + UNSIGNED_SHORT_1_5_5_5_REV (0x8366);
+     * sized as the format default (4) the client-storage repack walked rows at twice the real pitch and read past WindowServer's layer buffer (segfault, Dec 13) */
+    if (type == 0x8032u || type == 0x8362u) bpp = 1;
+    else if (type == 0x8363u || type == 0x8364u || type == 0x8033u || type == 0x8365u || type == 0x8034u || type == 0x8366u) bpp = 2;
     else switch (fmt) { case 0x1900u: bpp = 1; break; case 0x1908u: case 0x80E1u: bpp = 4; break; case 0x1909u: case 0x1906u: case 0x8049u: bpp = 1; break; case 0x190Au: case 0x85B9u: bpp = 2; break; default: bpp = 3; }
     return w * h * bpp;
 }
@@ -747,6 +774,10 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
             for (i = 0; i < n && px[i * 4 + 3] == 0xffu; i++) {}
             if (i == n) alpha0 = 0;
         }
+        /* The client's pixel format says nothing about whether the TEXTURE has alpha: GLEngine keeps the base format (GL_RGB 0x1907 / GL_RGBA 0x1908 ...) in the low half of
+         * state word 0 (found by diffing uploads that differ only in internalformat, tools/ragegl/tex_ifmt.c; the exact internal format is the high half of state+0x54).
+         * The QE compositor uploads its RGB desktop layer as BGRA/1_5_5_5_REV with the unused top bit CLEAR: read as alpha the whole layer was transparent (black desktop). */
+        if ((f0 == 0x80E1u || f0 == 0x1908u) && *(const uint16_t *)(s + 2) == 0x1907u) alpha0 = 0;
         int attempt;
         hwfmt = 6u; bpt = 4u; slot = 0;
         { mach64_tex_slot *pre; TEX_LOCK(); pre = slot_find(tex_key(texobj)); pre_used = (pre && pre->rsize && pre->owner == g_cur && pre->gen == mach64_batch_gen); TEX_UNLOCK(); }
@@ -783,6 +814,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
+        slot->alpha_only = (f0 == 0x1906u);        /* GL_ALPHA: no colour of its own (see the two-unit swap in bind_texture_full) */
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
     }
     slot->nlevels   = nlevels;
@@ -892,6 +924,8 @@ static uint32_t unit_bound(gld_context *ctx, uint32_t u, uint32_t en)      /* th
 #define GLI_BLEND_ENABLE   0x6304
 #define GLI_BLEND_EN_BIT   0x01000000u
 #define GLI_BLEND_FUNC     0x62e8
+/* one halfword of the (big-endian) gli at byte offset off */
+static uint32_t gli_half(gld_context *ctx, uint32_t off) { uint32_t w = mach64_gli_u32(ctx, off & ~3u); return (off & 2u) ? (w & 0xffffu) : (w >> 16); }
 
 /* Map a GL blend factor to the mach64 ALPHA_BLEND_SRC field (SCALE_3D_CNTL
  * [18:16]) / ALPHA_BLEND_DST field ([21:19]) (values from mesa_mach64_reg.h).
@@ -962,6 +996,8 @@ static uint32_t g_cube_state;
 static uint32_t g_vol_state;   /* GL_TEXTURE_3D bound on unit 0 (also sets mach64_tex_cube: the third coordinate rides in the vertex, the CPU shades it) */
 static void vol_cache_drop(uint32_t state);  /* its state object (level records at +0x9c + face * 0x12c) */
 int mach64_tex_noinset;
+int mach64_black_rgb;
+float mach64_tex_mscale2[2] = { 1.0f, 1.0f }, mach64_tex_mbias2[2] = { 0.0f, 0.0f };
 float mach64_tex_mscale[2] = { 1.0f, 1.0f }, mach64_tex_mbias[2] = { 0.0f, 0.0f };      /* per-draw S/T coordinate map of the bound texture (see mach64_upload) */
 int mach64_spec_mode = 0;
 int mach64_env_add = 0;       /* GL_TEXTURE_ENV_MODE GL_ADD on this draw: primary colour rides the specular add, the diffuse colour becomes white */
@@ -1125,7 +1161,7 @@ static int bind_texture_full(gld_context *ctx)
             g_protect[u] = ((en & GLI_TEXANY_BITS) && bt > 0x10000 && bt <= M64_UADDR_MAX) ? *(const uint32_t *)(uintptr_t)(bt + 0x30) : 0;
         } }
     int punit;
-    uint32_t wl, hl, tex_on, env, light_fcn, new_scale_3d, blend, lop_mix = 0;
+    uint32_t wl, hl, tex_on, env, light_fcn, new_scale_3d, blend, lop_mix = 0; int tex_alpha;
     int changed, lop_on, hw_mip, mt;
     uint32_t lod_n;
     /* Upload any image-dirtied textures (their state objects are populated by
@@ -1239,7 +1275,7 @@ static int bind_texture_full(gld_context *ctx)
      * gli+0x15748+u*0x14 (all recovered with tools/mach64_mtexscan: the software context's gli, diffed while unit 1 was enabled / bound).
      * Both units enabled with textures bound -> ONE-pass compositing (primary = unit 0, secondary = unit 1); only unit 1 enabled -> it simply
      * becomes the primary map (its coordinates are read from the unit-1 vertex fields). */
-    mach64_tex_cpu2d = 0; mach64_tex_vofs[0] = 0x80u; mach64_tex_vofs[1] = 0u; mach64_tex_mscale[0] = mach64_tex_mscale[1] = 1.0f; mach64_tex_mbias[0] = mach64_tex_mbias[1] = 0.0f; mach64_tex_noinset = 0; mach64_tex_cube = 0; g_cube_state = 0; g_vol_state = 0;
+    mach64_tex_cpu2d = 0; mach64_tex_vofs[0] = 0x80u; mach64_tex_vofs[1] = 0u; mach64_tex_mscale[0] = mach64_tex_mscale[1] = 1.0f; mach64_tex_mbias[0] = mach64_tex_mbias[1] = 0.0f; mach64_tex_mscale2[0] = mach64_tex_mscale2[1] = 1.0f; mach64_tex_mbias2[0] = mach64_tex_mbias2[1] = 0.0f; mach64_black_rgb = 0; mach64_tex_noinset = 0; mach64_tex_cube = 0; g_cube_state = 0; g_vol_state = 0;
     {   mach64_tex_slot *ub[2]; int u;
         for (u = 0; u < 2; u++) {
             uint32_t en = mach64_gli_u32(ctx, GLI_TEX2D_ENABLE + (uint32_t)u * GLI_UNIT_STRIDE);
@@ -1297,6 +1333,14 @@ static int bind_texture_full(gld_context *ctx)
         else if (ub[1]) { bound = ub[1]; punit = 1; }
         if (bound2) mach64_tex_vofs[1] = 0x90u;
         mach64_tex_vofs[0] = 0x80u + (uint32_t)punit * 0x10u;
+        /* A GL_ALPHA map on the secondary unit over a colour map without alpha (the Quartz Extreme window: RGB on unit 0, mask on unit 1).  Measured on the chip (tests/suite multitex_mask): the alpha that reaches the
+         * blender comes from the PRIMARY map only (TEX_MAP_AEN); COMP_ALPHA of the secondary map has no effect.  The mask has white RGB, so the unit roles can be exchanged without changing the colour:
+         * primary = mask (its alpha blends), secondary = colour map, composite modulate gives colour map x white.  The two vertex coordinate sets swap with them. */
+        if (bound && bound2 && bound2->alpha_only && !bound->has_alpha && !bound->alpha_only) {
+            mach64_tex_slot *tmp = bound; bound = bound2; bound2 = tmp;
+            mach64_tex_vofs[0] = 0x90u; mach64_tex_vofs[1] = 0x80u;
+        }
+        if (bound2) { mach64_tex_mscale2[0] = bound2->wscale[0]; mach64_tex_mscale2[1] = bound2->wscale[1]; mach64_tex_mbias2[0] = bound2->wbias[0]; mach64_tex_mbias2[1] = bound2->wbias[1]; }
         if (bound) { mach64_tex_noinset = bound->noinset; mach64_tex_mscale[0] = bound->wscale[0]; mach64_tex_mscale[1] = bound->wscale[1]; mach64_tex_mbias[0] = bound->wbias[0]; mach64_tex_mbias[1] = bound->wbias[1]; }
     }
     tex_on = bound != 0;
@@ -1354,7 +1398,17 @@ static int bind_texture_full(gld_context *ctx)
          * software-rasterises them via Mesa, which we can't through Apple's GLEngine).  Best
          * hardware approximation is MODULATE.  (See docs/re-notes/texture-blend-audit.md.) */
         case 0x0104:          light_fcn = 1u << 22; mach64_env_add = 1; break;   /* GL_ADD: Cp + Ct = Ct * white + specular(Cp) */
-        case 0x8570:          light_fcn = 0u << 22; break;   /* GL_COMBINE (Sonic R GL_ADD_SIGNED overbright): vertex colour ~0.5 grey => Cp+Ct-0.5 ~= Ct => REPLACE (MODULATE halves the brightness) */
+        case 0x8570:          light_fcn = 0u << 22;
+            /* GL_COMBINE with a MODULATE RGB function (Quartz Extreme's layers: PREVIOUS x TEXTURE, the vertex colour is the opacity or the black of a shadow) is the hardware's MODULATE.
+             * Only the other functions (Sonic R's ADD_SIGNED overbright) keep the REPLACE approximation above. */
+            if ((mach64_gli_u32(ctx, GLI_TEX_ENV_MODE + (uint32_t)punit * GLI_UNIT_STRIDE + 4u) >> 16) == 0x2100u) light_fcn = 1u << 22;
+            /* A GL_ALPHA texture's colour is (0,0,0): a COMBINE that modulates it (Quartz Extreme's window shadows and glyph masks) yields colour 0 with the texture's alpha.  Its texels are stored white
+             * (right for GL_MODULATE, where an alpha texture leaves the colour alone), so draw MODULATE with the vertex RGB forced to 0 and the vertex alpha kept. */
+            if (bound->alpha_only && !bound2) {
+                uint32_t fnw = mach64_gli_u32(ctx, GLI_TEX_ENV_MODE + (uint32_t)punit * GLI_UNIT_STRIDE + 4u), srw = mach64_gli_u32(ctx, GLI_TEX_ENV_MODE + (uint32_t)punit * GLI_UNIT_STRIDE + 8u);
+                if ((fnw >> 16) == 0x2100u && ((srw >> 16) == 0x1702u || (srw & 0xffffu) == 0x1702u)) { light_fcn = 1u << 22; mach64_black_rgb = 1; }
+            }
+            break;   /* GL_COMBINE (Sonic R GL_ADD_SIGNED overbright): vertex colour ~0.5 grey => Cp+Ct-0.5 ~= Ct => REPLACE (MODULATE halves the brightness) */
         default:              light_fcn = 1u << 22; break;
     }
 
@@ -1387,10 +1441,23 @@ static int bind_texture_full(gld_context *ctx)
         blend = 1u << 16;                     /* SRC_ONE | DST_ZERO = opaque */
     }
 
+    /* Does the texel alpha take part in the fragment alpha?  Only the texture environment says: GL_COMBINE carries an explicit alpha function and alpha sources (gli per unit, halfwords:
+     * 0x6752 alpha function, 0x675a / 0x675c / 0x675e alpha source 0 / 1 / 2).  Quartz Extreme switches it between the passes of ONE layer: pass 0 modulates PREVIOUS (the vertex colour,
+     * i.e. the opacity) with the TEXTURE alpha, but pass 1 -- the part WindowServer declared opaque -- modulates it with CONSTANT (white), so the texel alpha there must be ignored: the texture
+     * of an opaque region need not have alpha 255 there.  The chip multiplies the texel alpha by the vertex alpha when TEX_MAP_AEN is set and uses the vertex alpha alone when it is clear
+     * (measured with tools/ragegl/qe_layer: a GL_ALPHA map at opacity 128 blends at 0x7f where the map is opaque).  Single-texture draws only: with two units the primary map is the
+     * mask picked by the swap above. */
+    tex_alpha = bound->has_alpha;
+    if (!bound2 && env == 0x8570u) {
+        uint32_t ub = (uint32_t)punit * GLI_UNIT_STRIDE, af = gli_half(ctx, 0x6752u + ub), a0 = gli_half(ctx, 0x675au + ub), a1 = gli_half(ctx, 0x675cu + ub), tx = 0x1702u, t0 = 0x84c0u + (uint32_t)punit;
+        int uses0 = (a0 == tx || a0 == t0), uses1 = (a1 == tx || a1 == t0);
+        if (af == 0x2100u) tex_alpha = bound->has_alpha && (uses0 || uses1);       /* MODULATE: the product has the texture alpha only if one factor is the texture */
+        else if (af == 0x1e01u) tex_alpha = bound->has_alpha && uses0;             /* REPLACE: argument 0 alone */
+    }
     new_scale_3d = 0x1u | (1u << 1) | (1u << 3) | (1u << 4)
                  | (2u << 6) | blend | light_fcn
                  | (1u << 24)                               /* MIP_MAP_DISABLE unless hw_mip clears it */
-                 | (bound->has_alpha ? (1u << 30) : 0u)     /* TEX_MAP_AEN */
+                 | (tex_alpha ? (1u << 30) : 0u)            /* TEX_MAP_AEN: the blend alpha comes from the PRIMARY map only (see the mask swap above) */
                  | (bound->bilinear_mag ? 0x02000000u : 0u); /* BILINEAR_TEX_EN: GL_LINEAR mag filter */
     /* MIP_MAP_DISABLE starts set; the hw_mip path below clears it for a complete mip chain, and
      * TEX_BLEND_FCN [27:26] (the min/mip filter; BILINEAR_TEX_EN above is the mag filter) is chosen there too. */

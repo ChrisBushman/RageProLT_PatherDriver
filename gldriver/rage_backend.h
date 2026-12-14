@@ -29,6 +29,7 @@ typedef struct {
     uint32_t epoch;               /* the kernel reclaim epoch this client last validated its texture slots against (rgb_tex_blocks sets it) */
     int      tex_reclaim;         /* the kext has texture reclaim: RAGE_GL_TEX_BLOCKS, 2-input FREE, SUBMIT_EX status */
     uint32_t nremap; struct rgb_remap_s { uint32_t lo, len, delta; int unbind; } remap[512];   /* replay remap (rgb_set_remap) */
+    int      direct;              /* the colour target is the LIVE DISPLAY BLOCK (rgb_surface_scanout): col_off is the scanout base, NOT an allocation, and is never freed */
     int      ovl_fail;            /* the kernel refused the overlay (busy, unsupported ...): stay on the quad present */
 } rgb_t;
 typedef struct rgb_remap_s rgb_remap;
@@ -38,6 +39,7 @@ typedef struct rgb_remap_s rgb_remap;
 int  rgb_open(rgb_t *b);                                           /* 0 or an IOKit error */
 void rgb_close(rgb_t *b);
 int  rgb_surface(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, int with_z);   /* allocate colour (+Z), make it the target; frees the previous one */
+int  rgb_surface_scanout(rgb_t *b, int with_z);                       /* front-buffer rendering: make the live display block the colour target (+ own Z); nonzero = unsupported/refused, nothing changed */
 int  rgb_scissor(rgb_t *b, int l, int r, int t, int bt);
 /* Forward a host-order packet stream (mach64_emit.h) as a validated batch.  Kernel-owned registers (target/Z/scissor/texture offsets/pixel
  * width) are routed to the matching kernel calls instead of being written; anything else not on the allow-list is counted in b->dropped. */
@@ -46,7 +48,8 @@ int  rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status);   /* *statu
 int  rgb_fill(rgb_t *b, int x, int y, int w, int h, uint32_t rgb565);
 uint32_t rgb_gen(rgb_t *b);                                         /* current display generation (odd = mode change in progress) */
 int  rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear);   /* target rect -> scanout rect through the 3D engine */
-int  rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp);   /* live scanout size and depth */
+int  rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp);
+int  rgb_surf_bounds(rgb_t *b, uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, uint32_t *gen);   /* QE display surface id -> its current shape bounds (display pixels, y down); non-zero = no such surface / old kext */   /* live scanout size and depth */
 void rgb_release(rgb_t *b);                                         /* free the colour and Z blocks */
 int  rgb_clear_z(rgb_t *b, uint32_t value);                        /* fill the bound Z buffer */
 int  rgb_clear_z_rect(rgb_t *b, int x, int y, int w, int h, uint32_t value);   /* fill a rectangle of it (0.7+ kext; nonzero on an older one) */

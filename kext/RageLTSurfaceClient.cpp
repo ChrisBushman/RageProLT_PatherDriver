@@ -14,7 +14,7 @@ OSDefineMetaClassAndStructors(RageLTSurfaceClient, IOUserClient)
 #endif
 #if RAGE_SURF_TRACE
 static unsigned gStrace;
-#define STRACE(...) do { if (gStrace++ < 800) IOLog("RageLT: surf " __VA_ARGS__); } while (0)
+#define STRACE(...) do { if (gStrace++ < 6000) IOLog("RageLT: surf " __VA_ARGS__); } while (0)
 #else
 #define STRACE(...) do { } while (0)
 #endif
@@ -42,6 +42,23 @@ void RageLTDevice::surfSetIDMode(int slot, uint32_t id, uint32_t mode)
     STRACE("slot %d set_id_mode id 0x%x mode 0x%x\n", slot, (unsigned)id, (unsigned)mode);
     IOLockLock(fLock); fSurf[slot].id = id; fSurf[slot].mode = mode; fSurf[slot].gen++; IOLockUnlock(fLock);
 }
+/* RAGE_GL_SURF_BOUNDS: the newest slot carrying this id that has a shape.  WindowServer sets the shape immediately before the attach that names the id (CGXAcquireDisplayDeviceSurface). */
+IOReturn RageLTDevice::surfBoundsById(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen)
+{
+    IOReturn r = kIOReturnNotFound; uint32_t k, best = 0;
+    IOLockLock(fLock);
+    for (k = 0; k < RAGE_MAX_SURF; k++) {
+        if (!fSurf[k].used || fSurf[k].id != id || fSurf[k].bounds.w <= 0 || fSurf[k].bounds.h <= 0) continue;
+        if (r != kIOReturnSuccess || (int32_t)(fSurf[k].gen - best) > 0) {
+            best = fSurf[k].gen; r = kIOReturnSuccess;
+            *xy = ((uint32_t)(uint16_t)fSurf[k].bounds.x) | ((uint32_t)(uint16_t)fSurf[k].bounds.y << 16);
+            *wh = ((uint32_t)(uint16_t)fSurf[k].bounds.w) | ((uint32_t)(uint16_t)fSurf[k].bounds.h << 16);
+            *gen = best;
+        }
+    }
+    IOLockUnlock(fLock);
+    return r;
+}
 IOReturn RageLTDevice::surfSetShape(int slot, const IOAccelDeviceRegion *rgn, uint32_t size)
 {
     uint32_t n, i;
@@ -50,7 +67,7 @@ IOReturn RageLTDevice::surfSetShape(int slot, const IOAccelDeviceRegion *rgn, ui
     if (n > (size - sizeof(IOAccelDeviceRegion)) / sizeof(IOAccelBounds)) return kIOReturnBadArgument;
 #if RAGE_SURF_TRACE
     STRACE("slot %d set_shape size %u bounds %d,%d %dx%d nrects %u\n", slot, (unsigned)size, (int)rgn->bounds.x, (int)rgn->bounds.y, (int)rgn->bounds.w, (int)rgn->bounds.h, (unsigned)n);
-    for (i = 0; i < n && i < 8; i++) STRACE("   rect %u: %d,%d %dx%d\n", (unsigned)i, (int)rgn->rect[i].x, (int)rgn->rect[i].y, (int)rgn->rect[i].w, (int)rgn->rect[i].h);
+    for (i = 0; i < n && i < 40; i++) STRACE("   rect %u: %d,%d %dx%d\n", (unsigned)i, (int)rgn->rect[i].x, (int)rgn->rect[i].y, (int)rgn->rect[i].w, (int)rgn->rect[i].h);
 #endif   /* the claimed count must fit the bytes we were given */
     {   /* keep the WHOLE region (RAGE_SURF_RGN_MAX rectangles at most) for the overlay key fill; allocated outside the lock */
         IOAccelBounds *nb = 0, *old; uint32_t oldN;

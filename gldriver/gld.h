@@ -97,8 +97,11 @@ typedef struct {
     uint32_t   batchbuf[GLD_BATCH_DWORDS];
     unsigned char *gc;             /* GLEngine's gc for this context (pixel-store state) */
     uint32_t   dbuf;               /* double-buffered pixel format          */
+    uint32_t   direct;             /* front-buffer rendering: the colour target is the live display block (single-buffered full-screen context) -- no private target, no initial clear, no present copy */
     uint32_t   cbpp;               /* colour bytes per pixel of the render target: 2 (RGB565/1555) or 4 (ARGB8888, scanout 32 bpp); set when the surface is built */
     uint32_t   fb_w, fb_h;         /* drawable size */
+    uint32_t   surf_mode;          /* 1 = QE display-surface attach: the drawable is the sub-rectangle (sx,sy,fb_w,fb_h) of the display, drawn into the scanout directly; vertex coordinates get +sx,+sy */
+    uint32_t   sx, sy, surf_id, surf_gen;   /* the surface rectangle's origin on the display (top-left, y down) and the WindowServer surface id / shape generation it came from */
     uint32_t   win_x, win_y;       /* window content origin on the Rage's display (present destination) */
     uint32_t   win_mode;           /* 1 = a window (present at win_x,win_y), 0 = full screen */
     uint32_t   bk_set, bk_w, bk_h; /* CGL parameter 0x12a {7, w, h} (gldSetInteger): the app renders at w x h and expects the system to scale that surface to the window (Apple DVD Player / AltiVec DVD driver: 720x480 into a larger window) */
@@ -240,6 +243,8 @@ void mach64_texture_deleted(gld_context *ctx, void *texobj);
 int      mach64_bind_texture(gld_context *ctx);
 void     mach64_tex_select_lod(gld_context *ctx, float pix_area, float uv_area);
 extern float mach64_tex_mscale[2], mach64_tex_mbias[2];
+extern int mach64_black_rgb;   /* draw the textured fragment with vertex RGB 0 (GL_COMBINE of a GL_ALPHA texture: its colour is 0) */
+extern float mach64_tex_mscale2[2], mach64_tex_mbias2[2];   /* the same coordinate map for the secondary map */
 extern int mach64_tex_noinset;
 extern int mach64_tex_cube;
 extern int mach64_tex_cpu2d;      /* the 2D texture bound for this draw has no VRAM: the CPU rasteriser shades it */
@@ -256,7 +261,17 @@ void mach64_desktop_refresh(void);   /* make the window server repaint the Rage 
 int mach64_cgs_visible_rects_foreign(uint32_t window_id, uint32_t surface_id, int lx, int ly, int w, int h, short (*out)[4], int maxr);   /* minus only other processes' windows in front */
 int mach64_cgs_off_display(void);
 
-void mach64_read_vertex(const void *v, m64_vertex *out, float fb_h);
+/* Target-pixel origin of the drawable: the y flip height (drawable height + origin y) and the x origin.  A QE surface is a sub-rectangle of the display (ox,oy); everything else has 0,0. */
+typedef struct { float ox, fh; } m64_org;
+static __inline__ m64_org m64_org_of(gld_context *ctx)
+{
+    mach64_priv *p = MACH64_PRIV(ctx); m64_org o;
+    o.fh = (float)*(const uint32_t *)((const unsigned char *)ctx + 0x1f4);      /* drawable height */
+    o.ox = 0.0f;
+    if (p && p->surf_mode) { o.ox = (float)p->sx; o.fh += (float)p->sy; }        /* screen row = sy + (h - y) */
+    return o;
+}
+void mach64_read_vertex(const void *v, m64_vertex *out, m64_org fb_h);
 void mach64_render_points     (gld_context *, const void *, uint32_t);
 void mach64_render_lines      (gld_context *, const void *, uint32_t);
 void mach64_render_line_strip (gld_context *, const void *, uint32_t);
@@ -281,6 +296,7 @@ int  gldSetInteger(gld_context *ctx, uint32_t pname, int value);
 void gldInitDispatch(gld_context *ctx, void *table, void *outinfo);
 int  gldFlushBuffer(gld_context *ctx, void *drawable);
 void *gldInitializeLibrary(void *iface, void *a2, void *a3, void *a4, void *a5);
+extern uint32_t g_gld_display_mask;   /* bits of the framework's display list that this renderer drives; 0 = unknown (gld_glue.c) */
 void gldTerminateLibrary(void);
 int  gldGetRendererInfo(gld_renderer_info *out, uint32_t renderer_mask);
 int  gldChoosePixelFormat(void **pf, const int *attribs);

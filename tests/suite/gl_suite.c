@@ -355,13 +355,16 @@ static unsigned count_nz(unsigned off) { unsigned n = 0, q; for (q = 0; q < W * 
  * Fake GLEngine texture object, laid out as the plugin reads it: texobj[0x30] -> state object; state+0x10 = (WRAP_S<<16)|WRAP_T,
  * +0x16/+0x18 = MIN/MAG filter (u16), +0x5e = base LOD, level records from +0x9c (0x14 bytes each: u16 w,h; +0xc u16 format;
  * +0xe u16 type; +0x10 u32 pixel pointer).  Mipmaps: see mktex_mip/t_tex_mip (software level selection; the hardware mip chain and TEX_BLEND_FCN stay unused). */
+static unsigned g_tex_base, g_tex_type;     /* test overrides: the state's base format / the level's pixel type (0 = derive / UNSIGNED_BYTE) */
 static void *mktex(int w, int h, unsigned fmt, const unsigned char *data, unsigned wrap, unsigned minf, unsigned magf)
 {
     unsigned char *st = calloc(1, 0x400), *t = calloc(1, 0x40), *r = st + 0x9c;
     *(uint16_t *)(st + 0x3e) = 1000;                                 /* GL_TEXTURE_MAX_LEVEL default, set by GLEngine at texture creation (0xc18cc) */
-    *(uint32_t *)st = 0x10030000u | 0x1907u;                         /* state word 0: target nibble 3 = 2D (2 = rectangle, 0 = cube map), as GLEngine writes it */
+    /* state word 0: target nibble 3 = 2D (2 = rectangle, 0 = cube map), low half = the texture's BASE format as GLEngine writes it (0x1907 GL_RGB, 0x1908 GL_RGBA: found by diffing real uploads that differ only in
+     * internalformat, tools/ragegl/tex_ifmt.c).  Derived from the client format here (RGBA / BGRA data = an RGBA texture); g_tex_base overrides it (RGB internal format with RGBA client data). */
+    *(uint32_t *)st = 0x10030000u | (g_tex_base ? g_tex_base : (fmt == 0x1908u || fmt == 0x80E1u) ? 0x1908u : 0x1907u);
     *(uint32_t *)(st + 0x10) = wrap; *(uint16_t *)(st + 0x16) = (uint16_t)minf; *(uint16_t *)(st + 0x18) = (uint16_t)magf;
-    *(uint16_t *)(r + 0) = (uint16_t)w; *(uint16_t *)(r + 2) = (uint16_t)h; *(uint16_t *)(r + 0xc) = (uint16_t)fmt; *(uint16_t *)(r + 0xe) = 0x1401;
+    *(uint16_t *)(r + 0) = (uint16_t)w; *(uint16_t *)(r + 2) = (uint16_t)h; *(uint16_t *)(r + 0xc) = (uint16_t)fmt; *(uint16_t *)(r + 0xe) = (uint16_t)(g_tex_type ? g_tex_type : 0x1401);
     *(uint32_t *)(r + 0x10) = (uint32_t)(uintptr_t)data;
     *(uint32_t *)(t + 0x30) = (uint32_t)(uintptr_t)st;
     return t;
@@ -576,6 +579,63 @@ static void t_multitex(void)
     free(da); free(db);
 }
 
+
+/* The Quartz Extreme window pattern: unit 0 = opaque RGB colour map (REPLACE), unit 1 = GL_ALPHA mask (MODULATE), source-alpha blending over the background.  Mask 0 shows the background, mask 255 the map. */
+static void t_multitex_mask(void)
+{
+    static unsigned char rgb[8 * 8 * 3], m[8 * 8]; int x, y; void *tc, *tm; unsigned l, r;
+    for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = rgb + (y * 8 + x) * 3; p[0] = 0; p[1] = 255; p[2] = 0; m[y * 8 + x] = x < 4 ? 0 : 255; }
+    tc = mktex(8, 8, 0x1907, rgb, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+    tm = mktex(8, 8, 0x1906, m, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+    default_state(); texreset1(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
+    bindtex(tc, GL_REPLACE_ENV); bindtex1(tm, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+    tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
+    l = px(36, 84); r = px(132, 84);
+    printf("    (mask: left 0x%08x (expect blue), right 0x%08x (expect green))\n", l, r);
+    CHECK("multitex mask: GL_ALPHA 0 on unit 1 shows the background", isclr_mt(l, 0, 0, 255));
+    CHECK("multitex mask: GL_ALPHA 255 on unit 1 shows the colour map", isclr_mt(r, 0, 255, 0));
+    texreset1(); texreset(); mach64_texture_deleted(0, tc);
+    {   /* the same two-unit draw with blending OFF */
+        static unsigned char rgb2[8 * 8 * 3]; void *t2;
+        for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = rgb2 + (y * 8 + x) * 3; p[0] = 0; p[1] = 255; p[2] = 0; }
+        t2 = mktex(8, 8, 0x1907, rgb2, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+        default_state(); texreset1(); bindtex(t2, GL_REPLACE_ENV); bindtex1(tm, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+        tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
+        l = px(36, 84); r = px(132, 84);
+        printf("    (blend off, RGB + mask: left 0x%08x right 0x%08x)\n", l, r);
+        CHECK("multitex mask, blending off: both halves show the colour map (the mask only matters when blending)", isclr_mt(l, 0, 255, 0) && isclr_mt(r, 0, 255, 0));
+        texreset1(); texreset(); mach64_texture_deleted(0, t2);
+    }
+    {   /* the compositor's real parameters: 128x128 maps, GL_LINEAR filtering, a non-primary colour */
+        static unsigned char rgbL[128 * 128 * 3], mL[128 * 128]; void *tcl, *tml; int i;
+        for (i = 0; i < 128 * 128; i++) { rgbL[i * 3] = 200; rgbL[i * 3 + 1] = 100; rgbL[i * 3 + 2] = 50; mL[i] = (unsigned char)(((i % 128) < 64) ? 0 : 255); }
+        tcl = mktex(128, 128, 0x1907, rgbL, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
+        tml = mktex(128, 128, 0x1906, mL, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
+        default_state(); texreset1(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
+        bindtex(tcl, GL_REPLACE_ENV); bindtex1(tml, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+        tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
+        l = px(30, 84); r = px(138, 84);
+        printf("    (LINEAR 128x128: left 0x%08x (expect blue) right 0x%08x (expect 200,100,50))\n", l, r);
+        CHECK("multitex mask, LINEAR 128x128: mask 0 shows the background", isclr_mt(l, 0, 0, 255));
+        CHECK("multitex mask, LINEAR 128x128: mask 255 shows the colour map colour", isclr_mt(r, 200, 100, 50));
+        texreset1(); texreset(); mach64_texture_deleted(0, tcl); mach64_texture_deleted(0, tml);
+    }
+    {   /* exactly the compositor's state: unit 0 GL_COMBINE (0x8570), unit 1 GL_MODULATE, blend ONE / ONE_MINUS_SRC_ALPHA (premultiplied), a premultiplied colour map */
+        static unsigned char rgbP[128 * 128 * 3], mP[128 * 128]; void *tcp, *tmp2; int i;
+        for (i = 0; i < 128 * 128; i++) { int on = (i % 128) >= 64; rgbP[i * 3] = on ? 200 : 0; rgbP[i * 3 + 1] = on ? 100 : 0; rgbP[i * 3 + 2] = on ? 50 : 0; mP[i] = on ? 255 : 0; }
+        tcp = mktex(128, 128, 0x1907, rgbP, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
+        tmp2 = mktex(128, 128, 0x1906, mP, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
+        default_state(); texreset1(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0001u << 16) | 0x0303u);
+        bindtex(tcp, 0x8570u); bindtex1(tmp2, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+        tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
+        l = px(30, 84); r = px(138, 84);
+        printf("    (premultiplied COMBINE: left 0x%08x (expect blue) right 0x%08x (expect 200,100,50))\n", l, r);
+        CHECK("multitex mask, premultiplied blend + GL_COMBINE: mask 0 shows the background", isclr_mt(l, 0, 0, 255));
+        CHECK("multitex mask, premultiplied blend + GL_COMBINE: mask 255 shows the colour map colour", isclr_mt(r, 200, 100, 50));
+        texreset1(); texreset(); mach64_texture_deleted(0, tcp); mach64_texture_deleted(0, tmp2);
+    }
+    mach64_texture_deleted(0, tm);
+}
 
 static void t_multitex_min(void)
 {   /* two 128x128 textures, heavily minified (16x16 pixels), nearest and LINEAR filters: must not wedge the engine, and must draw (non-black) */
@@ -928,6 +988,42 @@ static int edge_blended(int y)
 {
     int x, mixed = 0; for (x = 40; x < 128; x++) { unsigned c = px(x, y); if (!(isclr(c, 255, 0, 0) || isclr(c, 0, 255, 0))) mixed++; } return mixed;
 }
+/* The texture's base format, not the client's pixel format, decides whether it has alpha (GL spec: an RGB internal format discards the client alpha).  The Quartz Extreme compositor uploads its
+ * RGB desktop layer as BGRA / UNSIGNED_SHORT_1_5_5_5_REV with the unused top bit clear: taken as alpha, the whole layer was transparent (black desktop). */
+static void t_tex_base_format(void)
+{
+    static unsigned char d[8 * 8 * 4], h[8 * 8 * 2]; int x, y; void *t; unsigned l, c;
+    for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 4; p[0] = 0; p[1] = 255; p[2] = 0; p[3] = 0; }       /* RGBA green, alpha 0 everywhere */
+    g_tex_base = 0x1907u; t = mktex(8, 8, 0x1908, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); g_tex_base = 0;
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
+    bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0x000000ffu);
+    tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    l = px(84, 84);
+    printf("    (RGB internal format, RGBA client data with alpha 0, blend on over blue: 0x%08x)\n", l);
+    CHECK("RGB base format: client alpha 0 is ignored, the texel is opaque (green, not the blue background)", isclr(l, 0, 255, 0));
+    for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = h + (y * 8 + x) * 2; p[0] = 0x22; p[1] = 0x17; }           /* big-endian 0x2217: bit 15 clear, R 8 G 16 B 23 (1_5_5_5_REV) */
+    g_tex_base = 0x1907u; g_tex_type = 0x8366u; t = mktex(8, 8, 0x80E1, h, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); g_tex_base = 0; g_tex_type = 0;
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
+    bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0x00ff0000u);
+    tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    c = px(84, 84);
+    printf("    (BGRA / UNSIGNED_SHORT_1_5_5_5_REV 0x2217, RGB base format, blend on over red: 0x%08x, expect about 42,86,bd)\n", c);
+    CHECK("BGRA / 1_5_5_5_REV with the alpha bit clear and an RGB base format: opaque, decoded as R8 G16 B23 (66,132,189)", isclr(c, 66, 132, 189));
+}
+
+/* GL_ALPHA texture under GL_MODULATE: colour = fragment colour, alpha = fragment alpha * texel alpha (GL spec table 3.20).  The Quartz Extreme compositor's window mask is such a texture. */
+static void t_tex_alpha_only(void)
+{
+    static unsigned char d[8 * 8]; int x, y; void *t; unsigned c;
+    for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) d[y * 8 + x] = 255;
+    t = mktex(8, 8, 0x1906, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
+    default_state(); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+    tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffff0000u);                          /* red fragment colour */
+    c = px(84, 84);
+    printf("    (GL_ALPHA 255 modulate, red fragment over blue: 0x%08x)\n", c);
+    CHECK("GL_ALPHA texture, GL_MODULATE: the fragment colour passes through (red, not black)", isclr(c, 255, 0, 0));
+}
+
 static void t_tex_alpha_bilinear(void)
 {
     static unsigned char d[8 * 8 * 4]; int x, y, m_plain, m_blend; void *t;
@@ -1735,7 +1831,7 @@ static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"stencil_agree", t_stencil_agree}, {"stencil_random", t_stencil_random}, {"stencil_persist", t_stencil_persist}, {"stencil_clear", t_stencil_clear}, {"stencil_scissor", t_stencil_scissor},
     {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube}, {"cpufallback", t_cpufallback},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
-    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"tex_many512", t_tex_many512}, {"tex_then_untextured_batch", t_tex_then_untextured_batch}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
+    {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"tex_many512", t_tex_many512}, {"tex_then_untextured_batch", t_tex_then_untextured_batch}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"multitex_mask", t_multitex_mask}, {"tex_alpha", t_tex_alpha}, {"tex_base_format", t_tex_base_format}, {"tex_alpha_only", t_tex_alpha_only}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
     {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear}, {"fog_blend", t_fog_blend},
 };
 

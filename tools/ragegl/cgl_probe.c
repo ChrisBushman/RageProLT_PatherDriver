@@ -4,6 +4,9 @@
 #include <OpenGL/OpenGL.h>
 #include <mach-o/dyld.h>
 #include <string.h>
+#include <dlfcn.h>
+/* CGDisplayUsesOpenGLAcceleration is not in the 10.3.9 headers/exports: look it up at run time (-2 = symbol absent) */
+static int qe_active(CGDirectDisplayID d) { int (*f)(CGDirectDisplayID) = (int (*)(CGDirectDisplayID))dlsym(RTLD_DEFAULT, "CGDisplayUsesOpenGLAcceleration"); if (!f) f = (int (*)(CGDirectDisplayID))dlsym(RTLD_DEFAULT, "_CGDisplayUsesOpenGLAcceleration"); return f ? f(d) : -2; }
 int main(void)
 {
     CGDirectDisplayID ids[8]; CGDisplayCount n = 0, i;
@@ -11,6 +14,7 @@ int main(void)
     for (i = 0; i < n; i++) {
         CGRect b = CGDisplayBounds(ids[i]); CGOpenGLDisplayMask mask = CGDisplayIDToOpenGLDisplayMask(ids[i]);
         CGLRendererInfoObj info; long nr = 0, j;
+        printf("display %u: CGDisplayUsesOpenGLAcceleration = %d (Quartz Extreme active on this display), builtin %d, depth %d bpp\n", (unsigned)ids[i], qe_active(ids[i]), (int)CGDisplayIsBuiltin(ids[i]), (int)CGDisplayBitsPerPixel(ids[i]));
         printf("display %u: %dx%d at %d,%d mask 0x%x\n", (unsigned)ids[i], (int)b.size.width, (int)b.size.height, (int)b.origin.x, (int)b.origin.y, (unsigned)mask);
         if (CGLQueryRendererInfo(mask, &info, &nr)) { printf("  CGLQueryRendererInfo failed\n"); continue; }
         for (j = 0; j < nr; j++) {

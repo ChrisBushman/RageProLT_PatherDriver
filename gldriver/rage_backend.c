@@ -61,7 +61,8 @@ int rgb_surface(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, int with_z)
     bytes = pitch * h * bpp; zbytes = pitch * h * 2u;
     (void)rgb_gen(b);                                  /* refresh b->flags: the target format follows the scanout depth */
     rgb_overlay_off(b);                                 /* the scaler must stop reading before its blocks are freed */
-    if (b->col_off) { rgb_free_raw(b, b->col_off); b->col_off = 0; }
+    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_off);
+    b->col_off = 0; b->direct = 0;
     if (b->col_alt) { rgb_free_raw(b, b->col_alt); b->col_alt = 0; }
     if (b->z_off) { rgb_free_raw(b, b->z_off); b->z_off = 0; }
     kr = rgb_alloc_raw(b, bytes, 0u, &off);
@@ -80,15 +81,46 @@ int rgb_surface(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, int with_z)
     return 0;
 }
 
+/* Front-buffer rendering (see RAGE_GL_SET_TARGET_SCANOUT): the colour target is the display block itself, so what is on screen stays and nothing has to be presented.  The Z buffer
+ * is still ours (sized to the display).  Any failure leaves the previous surface state untouched except that old blocks are released first, like rgb_surface. */
+int rgb_surface_scanout(rgb_t *b, int with_z)
+{
+    uint32_t g = 0, w = 0, h = 0, pitch = 0, bpp = 0, base = 0, zoff = 0; kern_return_t kr;
+    (void)rgb_gen(b);
+    kr = CALL(RAGE_GL_DISPLAY, 0, 6, &g, &w, &h, &pitch, &bpp, &base);
+    if (kr) return (int)kr;
+    if (!base || !w || !h || (bpp != 2 && bpp != 4) || (pitch & 7u) || pitch < w) return KERN_NOT_SUPPORTED;     /* base 0 would read as "no surface" everywhere */
+    rgb_overlay_off(b);
+    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_off);
+    if (b->col_alt) rgb_free_raw(b, b->col_alt);
+    if (b->z_off) rgb_free_raw(b, b->z_off);
+    b->col_off = b->col_alt = b->z_off = 0; b->direct = 0;
+    if (with_z) { kr = rgb_alloc_raw(b, pitch * h * 2u, 0u, &zoff); if (kr) return (int)kr; }
+    kr = IOConnectMethodScalarIScalarO(b->conn, RAGE_GL_SET_TARGET_SCANOUT, 0, 0);
+    if (!kr && with_z) kr = CALL(RAGE_GL_SET_Z, 2, 0, zoff, pitch);
+    if (kr) { if (zoff) rgb_free_raw(b, zoff); return (int)kr; }
+    b->col_off = base; b->z_off = zoff; b->w = w; b->h = h; b->pitch = pitch; b->bpp = bpp; b->direct = 1;
+    b->fmt555 = (bpp == 2 && (b->flags & RAGE_INFO_TGT555)) ? 1 : 0;
+    return 0;
+}
+
 uint32_t rgb_gen(rgb_t *b)
 { uint32_t g = 0, f = 0, e = 0, fl = 0; if (CALL(RAGE_GL_INFO, 0, 4, &g, &f, &e, &fl)) return 1u; b->features = f; b->flags = fl; return g; }
 int rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp)
 { uint32_t g, ww, hh, pitch, bb, base; kern_return_t kr = CALL(RAGE_GL_DISPLAY, 0, 6, &g, &ww, &hh, &pitch, &bb, &base); if (kr) return (int)kr; if (w) *w = ww; if (h) *h = hh; if (bpp) *bpp = bb; return 0; }
+int rgb_surf_bounds(rgb_t *b, uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, uint32_t *gen)
+{
+    uint32_t xy = 0, wh = 0, g = 0; kern_return_t kr = CALL(RAGE_GL_SURF_BOUNDS, 1, 3, id, &xy, &wh, &g);
+    if (kr) return (int)kr;
+    *x = xy & 0xffffu; *y = xy >> 16; *w = wh & 0xffffu; *h = wh >> 16; *gen = g;
+    return 0;
+}
 void rgb_release(rgb_t *b)
 {
     rgb_overlay_off(b);
     if (b->col_alt) { rgb_free_raw(b, b->col_alt); b->col_alt = 0; }
-    if (b->col_off) { rgb_free_raw(b, b->col_off); b->col_off = 0; }
+    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_off);      /* a scanout target is the display's, not ours to free */
+    b->col_off = 0; b->direct = 0;
     if (b->z_off) { rgb_free_raw(b, b->z_off); b->z_off = 0; }
 }
 int rgb_scissor(rgb_t *b, int l, int r, int t, int bt)

@@ -74,7 +74,7 @@ IOReturn RageLTDevice::setRenderTarget(uint32_t owner, uint32_t off, uint32_t pi
     IOLockLock(fLock);
     if ((bpp == 2 || bpp == 4) && w && h && w <= pitch_px && !(pitch_px & 7u) && pitch_px <= 8184u && !(off & 7u) && h <= 8191u &&
         rage_vram_owns(&fVram, off, (uint32_t)len, owner) && len < 0x800000u && (c = ctxFor(owner, true)) != 0) {
-        c->tgt_off = off; c->tgt_pitch = pitch_px; c->tgt_bpp = bpp; c->tgt_w = w; c->tgt_h = h;
+        c->tgt_off = off; c->tgt_pitch = pitch_px; c->tgt_bpp = bpp; c->tgt_w = w; c->tgt_h = h; c->tgt_scan = 0;
         c->tgt_555 = (bpp == 2 && fDisp.depth == 3) ? 1u : 0u;
         c->sc_l = 0; c->sc_r = w - 1; c->sc_t = 0; c->sc_b = h - 1;      /* default scissor = the whole target */
         c->z_set = 0;
@@ -82,6 +82,29 @@ IOReturn RageLTDevice::setRenderTarget(uint32_t owner, uint32_t off, uint32_t pi
     }
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_MARK, owner, 0xe0050000u, off, (pitch_px << 8) | bpp, (w << 16) | (h & 0xffffu), r == kIOReturnSuccess ? 0u : 1u);
+    return r;
+}
+
+/* Front-buffer rendering: the target is the display block itself.  The block is reserved in the allocator for the display (reserveDisplay), so no client can own it; it is
+ * therefore not checked with rage_vram_owns but taken from the live CRTC values (fDisp), exactly what the mode tracking maintains.  A client can already put any pixels on the
+ * scanout with RAGE_GL_PRESENT, so this grants nothing new; the hardware clip (scissor, clamped to the target) keeps every primitive inside the display.  Mode changes clear
+ * every context's target (modeWillChange), so a stale scanout target can never survive a re-layout. */
+IOReturn RageLTDevice::setScanoutTarget(uint32_t owner)
+{
+    struct rage_ctx *c; IOReturn r = kIOReturnUnsupported;
+    if (fModeGen & 1u) return kIOReturnNotReady;
+    IOLockLock(fLock);
+    if (!fDispReserved) r = kIOReturnNotReady;
+    else if ((fDisp.depth == 3 || fDisp.depth == 4 || fDisp.depth == 6) && fDisp.w && fDisp.h && fDisp.pitch_px && !(fDisp.pitch_px & 7u) && fDisp.pitch_px <= 8184u && !(fDisp.base & 7u) &&
+             (c = ctxFor(owner, true)) != 0) {
+        c->tgt_off = fDisp.base; c->tgt_pitch = fDisp.pitch_px; c->tgt_bpp = fDisp.depth == 6 ? 4u : 2u; c->tgt_w = fDisp.w; c->tgt_h = fDisp.h; c->tgt_scan = 1;
+        c->tgt_555 = fDisp.depth == 3 ? 1u : 0u;
+        c->sc_l = 0; c->sc_r = c->tgt_w - 1; c->sc_t = 0; c->sc_b = c->tgt_h - 1;
+        c->z_set = 0;
+        r = kIOReturnSuccess;
+    }
+    IOLockUnlock(fLock);
+    logEvent(RAGE_EV_MARK, owner, 0xe0050001u, fDisp.base, (fDisp.pitch_px << 8) | fDisp.bpp, (fDisp.w << 16) | (fDisp.h & 0xffffu), r == kIOReturnSuccess ? 0u : 1u);
     return r;
 }
 
@@ -274,6 +297,7 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
     }
     seq = ++fFenceSubmitted;
     rc = waitFence(seq);
+   
     IOLockUnlock(fLock);
     return rc;
 }

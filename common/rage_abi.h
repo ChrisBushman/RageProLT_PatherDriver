@@ -63,7 +63,12 @@ enum {
     RAGE_GL_OVL_SET_DST = 36,  /* RAGE_FEAT_OVERLAY + YUV overlay on: in 2 {dstX | dstY << 16, dstW | dstH << 16}: move/resize the destination rectangle of the running YUV overlay (owner only; the rectangle must lie inside the display; rewrites only the window and scale registers, no blanking) */
     RAGE_GL_CLEAR_Z_RECT = 37, /* in 5 {x, y, w, h, value}: fill a rectangle of the bound 16-bit Z buffer (clipped to the target) with value; the same engine fill as CLEAR_Z. Absent on kexts older than 0.7 (the call fails: fall back to a CPU copy) */
     RAGE_GL_TEX_BLOCKS = 38,   /* QE reclaim (docs/re-notes/qe-vram-reclaim-design.md 3.3): in 2 {user address of uint32[], capacity (1..RAGE_TEX_BLOCKS_MAX)}, out 2 {count, epoch}: the offsets of every texture-class block the caller still owns (ascending), and the caller's reclaim epoch read in the same lock hold. Absent on kexts older than this: the bundle then runs without reclaim handling */
-    RAGE_GL_SEL_COUNT = 39
+    RAGE_GL_SET_TARGET_SCANOUT = 39, /* in 0: make the LIVE DISPLAY BLOCK (scanout base, pitch, depth, size from the CRTC) this context's render target: front-buffer rendering for a single-buffered full-screen
+                                      * context (nothing is cleared, no whole-target copy is needed, whatever is on screen stays).  Resets scissor and Z binding like SET_TARGET.  RAGE_GL_PRESENT of such a target is a
+                                      * no-op success, RAGE_GL_SWAP_TARGET is refused.  Fails (not ready / unsupported) while the display is not reserved or is not 16/32 bpp; absent on older kexts (the bundle falls back) */
+    RAGE_GL_SURF_BOUNDS = 40,  /* QE display surfaces: in 1 {surface id as given in the attach descriptor word 2}, out 3 {x | y << 16, w | h << 16, shape generation}: the bounds WindowServer last set with set_shape on the
+                                * IOAccel surface carrying that id (display-local pixels, y down).  QE renders each update into such a surface: GL viewport (0,0,w,h) = this rectangle of the display.  Fails (not found) if no surface has the id or it has no shape yet */
+    RAGE_GL_SEL_COUNT = 41
 };
 #define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
 #define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */
