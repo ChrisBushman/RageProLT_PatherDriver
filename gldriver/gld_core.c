@@ -173,9 +173,9 @@ static int build_surface_impl(gld_context *ctx)
          * (RAGE_GL_SET_TARGET_SCANOUT); if the kernel does not offer it (older kext) the private-target path below is used as before. */
         p->direct = 0;
         p->qe_priv = 0; p->qe_dirty = 0; p->qe_need = 0;
-        if (p->surf_mode && !p->win_mode && !p->offscreen && dw && dh && (dbpp == 2u || dbpp == 4u) && access("/Library/RageProLT/qe-compose", F_OK) == 0) {
+        if (p->surf_mode && !p->win_mode && !p->offscreen && dw && dh && (dbpp == 2u || dbpp == 4u) && access("/Library/RageProLT/qe-no-compose", F_OK) != 0) {
             /* Off-screen compose: the layers of one update (desktop tiles, bar, icons) are drawn into a private display-sized target (same addressing as the display, so the origin/scissor logic is
-             * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  /Library/RageProLT/qe-compose enables it (EXPERIMENT, off by default).  The target is pre-filled with the screen rectangle (rgb_copy_from_scanout) so
+             * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  On by default; /Library/RageProLT/qe-no-compose disables it.  The target is pre-filled with the screen rectangle (rgb_copy_from_scanout) so
              * that pixels the update does not draw (a 2D window-move copy has already moved them on the display) survive the blit back. */
             p->rb.pot_pitch = 0;
             rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);

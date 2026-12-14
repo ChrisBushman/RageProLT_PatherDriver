@@ -1812,7 +1812,7 @@ int mach64_env_needs_cpu(uint32_t gli)
     if (mode != ENV_COMBINE) return 0;
     {   uint32_t rf = w[0x6750 / 4] >> 16, af = w[0x6750 / 4] & 0xffffu;
         /* Quartz Extreme's single-unit layers are COMBINE MODULATE/MODULATE; the hardware path (light_fcn above) already draws them, so they need no CPU pass. */
-        {   static int qhw = -1; if (qhw < 0) qhw = (access("/Library/RageProLT/qe-hw-combine", F_OK) == 0);   /* EXPERIMENT, off by default: the file sends QE's COMBINE MODULATE layers through the hardware path */
+        {   static int qhw = -1; if (qhw < 0) qhw = (access("/Library/RageProLT/qe-no-hw-combine", F_OK) != 0);   /* EXPERIMENT, off by default: the file sends QE's COMBINE MODULATE layers through the hardware path */
             if (qhw && rf == ENV_MODULATE && (af == ENV_MODULATE || af == ENV_REPLACE)) return 0; }
         /* ADD_SIGNED (+ MODULATE/REPLACE alpha) has no exact hardware form: the chip approximates it (Sonic R's overbright path).  Exact needs the CPU compositor, which costs a
          * kernel round trip per triangle: Sonic R's title screen crawled with it (measured Nov 25), so the hardware approximation is the DEFAULT.

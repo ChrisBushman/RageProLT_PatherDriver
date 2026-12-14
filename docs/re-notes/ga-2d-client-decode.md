@@ -299,3 +299,11 @@ Refusing it (the first scope) made the HW copy fail; `CGXAccessDisplayDeviceSurf
 destination = surface coordinates + shape origin (measured from live drags: `src 130,73 dst 28,8 (shape 103,65)` = a 1-pixel shift), source = display coordinates for op 0x09 / destination coordinates for 0x0d
 (`rage2d_op.sdisp`), clipped to the shape rectangle and the display. A region copy arrives as several rectangles (top strip, middle, bottom strip) that must behave as one simultaneous copy:
 `orderCopyRuns` reorders each run so no copy overwrites a later copy's source (without it the strips smeared). Lines on a surface are dropped (WindowServer sends none).
+
+## 12. QE runtime switches (P5)
+
+Both are ON by default; create the file to switch one OFF (checked once per process, `/Library/RageProLT/`):
+- `qe-no-compose` — QE updates draw straight onto the scanout instead of a private display-sized target. Compose copies the update's region rectangles in at the first draw (after WindowServer's 2D window-move copy, which runs between attach and first draw) and blits only those back at flush, so half-drawn intermediate states are never visible.
+- `qe-no-hw-combine` — QE's GL_COMBINE MODULATE layers go to the CPU rasteriser instead of the hardware path (hardware roughly halves dock-magnification update time).
+
+Known rig artifact: continuing a session after a full-screen `gl_suite` hold (cgmode) mis-draws moved windows, with or without compose; a fresh session is clean. Cause not established.
