@@ -94,7 +94,7 @@ QE's VRAM use becomes a cache: tiles live in WindowServer's memory (client stora
 * **P1** host-testable allocator reclaim in `common/rage_vram.h` + tests (no kernel, no hardware).
 * **P2** verify the open questions by reading code only: batch replay after a refused submit; CPU path sampling from stored vs GLEngine image; spare output scalars in SUBMIT_EX.
 * **P3** kernel + user-space protocol (3.1, 3.3), `gl_suite` on the G4.
-* **P4** CPU fallback (3.4) and its measurement.
+* **P4** CPU fallback (3.4) and its measurement. DONE (Dec 13), see section 10.
 * **P5** QE enable experiment and measurement (3.6, study section 6).
 
 ## 8. Results of P1 and P2 (Dec 13)
@@ -126,3 +126,31 @@ QE's VRAM use becomes a cache: tiles live in WindowServer's memory (client stora
 **Evidence method note:** the failing counts equalled the "batches dropped" counter exactly; a bounded in-memory event ring (refresh drops, replay records, bind stamps, parse results, state emission) printed at the first refusal located defects 4 and 5; it was removed afterwards. `RAGE_RECLAIM_STATS=1` still prints the per-process summary and any dropped batch.
 
 **Known limits (for P4):** when no cold block can be reclaimed the upload fails and the draw is untextured; a batch refused six times in a row is dropped (counted in `mach64_nreplay_dropped`). The kernel reclaims textures the user-space has bound but not yet submitted (they look cold to it); the replay hides this, but a bind-time hint to the kernel would avoid the re-upload. The epoch moves on every reclaim of any block of ours, so most batches under heavy reclaim cost one extra submit; a small per-owner ring of reclaimed spans would let the kernel accept batches whose textures are unaffected.
+
+## 10. Results of P4 (Dec 13): CPU fallback when nothing can be reclaimed
+
+**Answers to the open questions of 3.4 and P2-2.** (1) The CPU rasteriser samples ARGB8888 images (`m64_cpuenv.img`). A slot that lost its VRAM block does NOT keep a usable host copy (`cpu_free` runs on eviction), so the fallback builds one: `tex_texel_argb` over GLEngine's own image, at full precision (not the stored ARGB4444). (2) The rasteriser is chosen per draw: `mach64_zs_cpu_draw` runs when the stencil mode is 2 or a texture environment needs the CPU; the new `mach64_tex_cpu2d` flag adds "the bound 2D texture has no VRAM".
+
+**Implementation.**
+* `gld_texture.c`: when `slot_alloc` fails even after reclaim and eviction (the heap, not the slot table), `slot_cpu_only` gives the texture a slot with no block (`cpu_only`), and the upload keeps every level host-side (`cpu`, `cpul[]`, ARGB8888). Video (YCbCr / strided) textures are excluded: they still fail as before. An unchanged re-upload of a `cpu_only` slot is skipped like a resident one; every 200 binds the driver retries for VRAM (`cpu_retry`).
+* `bind_texture_full`: a bound `cpu_only` slot sets `mach64_tex_cpu2d`, counts the bind and traces it (`GLD_TRACE tex: key ... sampled on the CPU`), and returns before any hardware texture state is programmed. A two-unit draw that involves a `cpu_only` texture is drawn untextured (counted and traced: `multitexture skipped`).
+* `gld_core.c` `mach64_tri` sends the triangle to the new `mach64_zs_cpu_tex_draw` (gld_stencil.c), which forces stencil mode 2 for that triangle and restores it. `mach64_zs_prepare` no longer returns early without a chip Z buffer for the CPU mode (a context with no Z buffer would otherwise have had its CPU draws dropped: `zs_cpu_draw` needs the planes).
+* The CPU path now picks bilinear per triangle: the min filter when the triangle minifies, the mag filter otherwise (`bsel`, `bil_min`, `bil_mag`). This also changes the existing CPU-shaded draws (GL_BLEND env, cube, combine) for the better; gl_suite normal is unchanged.
+* Point sprites on a CPU-sampled texture (the expansion was gated on the hardware-textured flag).
+* Counters in the `RAGE_RECLAIM_STATS` line: cpu-only textures, cpu-sampled binds, retries that got VRAM, build failures, multitexture skipped.
+* Test knob: `RAGE_FORCE_CPU_TEX=1` (or `mach64_force_cpu_tex` in tests) makes every texture take the no-VRAM path. `tools/ragegl/vram_hog.c` pins VRAM from a second process.
+
+**Evidence** (`~/g5logs/qe-p4-dec13/`): gl_suite normal 337 passed / 0 failed (329 earlier + 8 new `cpufallback` checks); reclaim_test 23/0; fb_layout, cursor_guard, ovl_gate pass; host tests pass (vram_reclaim_test 25 checks); 3-process reclaim_stress 1920 draws / 0 bad / 0 batches dropped; 2-process stress with VRAM pinned 960 draws / 0 bad. The `cpufallback` test covers the natural trigger with no knob (every free block pinned from the same connection, a 1024x1024 texture drawn 1:1: CPU path taken, 0 of 667 sampled pixels wrong), a pixel-exact 1:1 NEAREST quad, RGBA modulate + alpha blend with the 8-bit alpha (the hardware stores 4 bits: banded), LINEAR magnification and minification.
+
+**Cost** (256x256 RGBA texture, alpha blended, partly clipped by the 256 px test target, 8 draws): hardware 2.58 ms/draw, CPU-sampled 59.4 ms/draw, about 23x. A full-window tile (1024x768, 12x the pixels) is therefore on the order of 0.7 s on the G4. Usable as a correctness fallback for a rare event, not for steady state: the soak must show it rare (the counter exists for that).
+
+**Forced run** (every texture CPU-sampled, 22 differences of 334 checks), classified:
+* two-unit draws, 9 checks (multitex, 16-bit secondary): the documented limit above.
+* YCbCr, 4: video textures are never CPU-fallback.
+* specular, 1: the CPU path does not add the separate specular colour (not established whether anything QE-related uses it).
+* alpha-edge LINEAR, 2: the tests assert the chip's limit (texel alpha not filtered); the CPU path filters it, which is what GL specifies.
+* mipmap / LOD, 6: trilinear blending is not implemented on the CPU (nearest level per triangle) and the LOD-bias tests assert the chip's level choice; a compositor does not use mip levels.
+* clipped-polygon half-texel (slot 0x48), 1: the test expects the chip's half-texel inset; the CPU path is GL-exact (the 1:1 test above is pixel exact). Not a defect in the fallback; not proven independently of the 1:1 test.
+
+**Known limits.** Two-unit draws involving a CPU-only texture are untextured (counted). Specular and trilinear are missing on the CPU path. Each CPU-sampled triangle flushes the batch and reads/writes the colour buffer through the CPU, so many small triangles are slower than one big one.
+

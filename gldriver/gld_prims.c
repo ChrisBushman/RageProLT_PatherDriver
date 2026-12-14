@@ -280,7 +280,7 @@ static void draw_point(gld_context *ctx, const void *vp, float fb_h, float s)
     pack_at(vp, x - s, y + s, fb_h, &c, tw, th);
     pack_at(vp, x + s, y + s, fb_h, &d, tw, th);
     if (pt_fade_q8 != 256) { m64_vertex *q[4] = { &a, &b, &c, &d }; int k; for (k = 0; k < 4; k++) set_alpha(q[k], (((q[k]->argb >> 24) * (uint32_t)pt_fade_q8) + 128) >> 8); }
-    if (p->hw.textured && (mach64_gli_u32(ctx, GLI_POINT_SPRITE) & 0x00010000u) && (mach64_gli_u32(ctx, GLI_COORD_REPLACE) & 1u)) {     /* GL_POINT_SPRITE + GL_COORD_REPLACE: (s,t) run over the point, t = 0 at the top */
+    if ((p->hw.textured || mach64_tex_cpu2d) && (mach64_gli_u32(ctx, GLI_POINT_SPRITE) & 0x00010000u) && (mach64_gli_u32(ctx, GLI_COORD_REPLACE) & 1u)) {     /* GL_POINT_SPRITE + GL_COORD_REPLACE: (s,t) run over the point, t = 0 at the top */
         m64_vertex *q[4] = { &a, &b, &c, &d }; static const float cs[4] = { 0.0f, 1.0f, 0.0f, 1.0f }, ct[4] = { 1.0f, 1.0f, 0.0f, 0.0f }; int k;
         for (k = 0; k < 4; k++) {
             float rs = cs[k] * mach64_tex_mscale[0] + mach64_tex_mbias[0], rt = ct[k] * mach64_tex_mscale[1] + mach64_tex_mbias[1];

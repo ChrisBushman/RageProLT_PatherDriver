@@ -340,6 +340,7 @@ int mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_verte
     }
     mach64_frame_start(ctx);
     if (!p->attached) return 0;
+    if (mach64_tex_cpu2d && p->zs_mode != 2) return mach64_zs_cpu_tex_draw(ctx, v0, v1, v2);     /* texture without VRAM: CPU-shaded (design 3.4) */
     mach64_zs_prepare(ctx);                          /* put the stencil/depth planes where this draw needs them */
     if (p->zs_mode == 2) return mach64_zs_cpu_draw(ctx, v0, v1, v2);
     mach64_zs_note_hw(ctx);

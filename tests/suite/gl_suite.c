@@ -13,7 +13,9 @@
 #include <unistd.h>
 #include <sys/time.h>
 #include <string.h>
+#include <IOKit/IOKitLib.h>
 #include "gld.h"
+#include "rage_abi.h"
 
 extern unsigned g_gld_force_w, g_gld_force_h;
 #define W 256
@@ -1651,11 +1653,87 @@ static void t_elt_matches_flat(void)
     free(d);
 }
 
+
+/* ---- P4: a texture that has no VRAM is sampled on the CPU (docs/re-notes/qe-vram-reclaim-design.md 3.4).  mach64_force_cpu_tex makes every upload take that path, so the
+ * result can be checked against an analytic model of what the pixels must be. ---- */
+extern int mach64_force_cpu_tex; extern uint32_t mach64_cpu_binds(void);
+static void t_cpufallback(void)
+{
+    int saved = mach64_force_cpu_tex, x, y, bad, NN = 32; unsigned char *d = malloc((size_t)NN * NN * 3), *a4 = malloc(16 * 16 * 4); void *tx; uint32_t b0;
+    for (y = 0; y < NN; y++) for (x = 0; x < NN; x++) { unsigned char *p = d + (y * NN + x) * 3; p[0] = (unsigned char)(x * 37); p[1] = (unsigned char)(y * 61); p[2] = (unsigned char)((x ^ y) * 29); }
+    mach64_force_cpu_tex = 1;
+    /* 1:1 NEAREST: every pixel is its own texel (a one-texel error is >= 29 on some channel, far over the 565 tolerance) */
+    tx = mktex(NN, NN, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
+    default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0); b0 = mach64_cpu_binds();
+    tquad(40, 40, 40 + NN, 40 + NN, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    for (bad = 0, y = 0; y < NN; y++) for (x = 0; x < NN; x++) if (!isclr(px(40 + x, 40 + y), (unsigned char)(x * 37), (unsigned char)(y * 61), (unsigned char)((x ^ y) * 29))) bad++;
+    printf("    (1:1 NEAREST: %d of %d pixels wrong, cpu binds +%u)\n", bad, NN * NN, (unsigned)(mach64_cpu_binds() - b0));
+    CHECK("cpu texture: the draw really took the CPU path", mach64_cpu_binds() > b0);
+    CHECK("cpu texture: 1:1 NEAREST quad is pixel exact", bad == 0);
+    CHECK("cpu texture: outside the quad untouched", px(30, 30) == 0 && px(40 + NN + 4, 40 + NN + 4) == 0);
+    /* RGBA with alpha ramping along x, MODULATE by white, SRC_ALPHA / ONE_MINUS_SRC_ALPHA over blue */
+    for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { unsigned char *p = a4 + (y * 16 + x) * 4; p[0] = 200; p[1] = 100; p[2] = 50; p[3] = (unsigned char)(x * 16 + 8); }
+    tx = mktex(16, 16, 0x1908, a4, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(tx, GL_MODULATE_ENV); sync(); clear_rt(0xff0000ffu);
+    tquad(40, 100, 56, 116, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    for (bad = 0, y = 0; y < 16; y += 5) for (x = 0; x < 16; x++) {
+        int al = x * 16 + 8, r = (200 * al) / 255, g = (100 * al) / 255, b = (50 * al + 255 * (255 - al)) / 255; unsigned c = px(40 + x, 100 + y);
+        if (!(abs(ch(c, 16) - r) <= 16 && abs(ch(c, 8) - g) <= 16 && abs(ch(c, 0) - b) <= 16)) bad++;
+    }
+    printf("    (RGBA blend: %d of 64 sampled pixels outside tolerance; col 8: 0x%08x)\n", bad, px(48, 100));
+    CHECK("cpu texture: RGBA modulate + alpha blend matches the model (8-bit alpha, no banding)", bad == 0);
+    /* 2x LINEAR magnification of a two-colour texture: the seam blends, the interiors stay pure */
+    for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 3; p[0] = x < 4 ? 255 : 0; p[1] = 0; p[2] = x < 4 ? 0 : 255; }
+    tx = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
+    default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0);
+    tquad(40, 140, 56, 156, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    { int mixed = 0; for (x = 0; x < 16; x++) { unsigned c = px(40 + x, 148); if (ch(c, 16) > 40 && ch(c, 0) > 40) mixed++; }
+      printf("    (LINEAR 2x: left 0x%08x right 0x%08x, %d blended columns)\n", px(41, 148), px(54, 148), mixed);
+      CHECK("cpu texture: LINEAR magnification blends the seam only", isclr(px(41, 148), 255, 0, 0) && isclr(px(54, 148), 0, 0, 255) && mixed >= 1 && mixed <= 6); }
+    {   /* cost of a window-sized tile: 256x256 RGBA, 1:1, alpha blended, 8 draws, hardware vs CPU (informational) */
+        unsigned char *big = malloc(256 * 256 * 4); int pass, i; double ms[2] = { 0, 0 };
+        for (i = 0; i < 256 * 256; i++) { big[i * 4] = (unsigned char)i; big[i * 4 + 1] = (unsigned char)(i >> 8); big[i * 4 + 2] = 90; big[i * 4 + 3] = 200; }
+        for (pass = 0; pass < 2; pass++) {
+            struct timeval t0, t1; void *bt; mach64_force_cpu_tex = pass;
+            bt = mktex(256, 256, 0x1908, big, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
+            default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(bt, GL_MODULATE_ENV); sync(); clear_rt(0xff202020u);
+            tquad(10, 10, 266, 266, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); (void)px(20, 20);             /* warm up: upload + first draw */
+            gettimeofday(&t0, 0);
+            for (i = 0; i < 8; i++) tquad(10, 10, 266, 266, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+            mach64_flush_batch(ctx); (void)px(20, 20);
+            gettimeofday(&t1, 0); ms[pass] = ((t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_usec - t0.tv_usec) / 1000.0) / 8.0;
+        }
+        printf("    (256x256 blended tile: hardware %.2f ms/draw, CPU-sampled %.2f ms/draw = %.0fx)\n", ms[0], ms[1], ms[0] > 0.0 ? ms[1] / ms[0] : 0.0); free(big);
+    }
+    {   /* the natural trigger, no test knob: every free VRAM block is pinned (plain allocations are never reclaimed), then a 256x256 texture is drawn.  The heap cannot take it, so it must
+         * be sampled on the CPU, correctly, and the pinned blocks go back afterwards. */
+        static uint32_t hoff[4100], hsz[4100]; uint32_t hn = 0, step = 256u * 1024u, off, ep, c0; unsigned char *big = malloc(1024 * 1024 * 4); void *bt; int i, hbad = 0, nchk = 0, k;
+        mach64_force_cpu_tex = 0;
+        while (step >= 4096u && hn < 4096) {
+            if (IOConnectMethodScalarIScalarO(P->rb.conn, RAGE_GL_ALLOC, 2, 2, step, 4096u, &off, &ep)) { step >>= 1; continue; }
+            hoff[hn] = off; hsz[hn] = step; hn++;
+        }
+        for (i = 0; i < 1024 * 1024; i++) { big[i * 4] = (unsigned char)((i & 1023) * 37); big[i * 4 + 1] = (unsigned char)((i >> 10) * 61); big[i * 4 + 2] = 90; big[i * 4 + 3] = 255; }
+        bt = mktex(1024, 1024, 0x1908, big, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
+        default_state(); bindtex(bt, GL_REPLACE_ENV); sync(); clear_rt(0); c0 = mach64_cpu_binds();
+        tquad(10, 10, 210, 210, 0.0f, 0.0f, 200.0f / 1024.0f, 200.0f / 1024.0f, 0xffffffffu);                  /* 1:1: pixel (x,y) shows texel (x,y) of a 1024x1024 texture (2 MB stored: more than anything evictable) */
+        for (y = 0; y < 200; y += 9) for (x = 0; x < 200; x += 7) { nchk++; if (!isclr(px(10 + x, 10 + y), (unsigned char)(x * 37), (unsigned char)(y * 61), 90)) hbad++; }
+        printf("    (VRAM exhausted by %u pinned blocks: cpu binds +%u, %d of %d sampled pixels wrong)\n", hn, (unsigned)(mach64_cpu_binds() - c0), hbad, nchk);
+        CHECK("cpu texture: with VRAM pinned full the draw falls back to the CPU by itself", mach64_cpu_binds() > c0);
+        CHECK("cpu texture: ... and the pixels are right (never silently untextured)", hbad == 0 && nchk > 100);
+        for (k = (int)hn - 1; k >= 0; k--) (void)IOConnectMethodScalarIScalarO(P->rb.conn, RAGE_GL_FREE, 2, 0, hoff[k], RAGE_EPOCH_ANY);
+        free(big);
+    }
+    {   int m = 0, pp = 0; mach64_force_cpu_tex = 1; minlin_run(32, 0x2601, &m, &pp);
+        CHECK("cpu texture: LINEAR minification blends (2:1)", m >= 8 && m > pp); }
+    mach64_force_cpu_tex = saved; texreset(); free(d); free(a4);
+}
+
 static const struct { const char *name; void (*fn)(void); } TESTS[] = {
     {"stencil_raster_rule", t_stencil_raster_rule}, {"stencil_ops", t_stencil_ops}, {"stencil_funcs", t_stencil_funcs}, {"stencil_masks", t_stencil_masks},
     {"stencil_depth", t_stencil_depth}, {"stencil_volume", t_stencil_volume}, {"stencil_twoside", t_stencil_twoside}, {"stencil_watertight", t_stencil_watertight},
     {"stencil_agree", t_stencil_agree}, {"stencil_random", t_stencil_random}, {"stencil_persist", t_stencil_persist}, {"stencil_clear", t_stencil_clear}, {"stencil_scissor", t_stencil_scissor},
-    {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube},
+    {"polymode", t_polymode}, {"polyoffset", t_polyoffset}, {"linestipple", t_linestipple}, {"smooth", t_smooth}, {"envadd", t_envadd}, {"query", t_query}, {"mirror", t_mirror}, {"wrapmodes", t_wrapmodes}, {"accum", t_accum}, {"cblend", t_cblend}, {"cputex", t_cputex}, {"s3tc", t_s3tc}, {"paletted", t_paletted}, {"copytexsub", t_copytexsub}, {"pointsprite", t_pointsprite}, {"npot", t_npot}, {"rect", t_rect}, {"cube", t_cube}, {"cpufallback", t_cpufallback},
     {"gouraud", t_gouraud}, {"flat", t_flat}, {"colormask", t_colormask}, {"depth", t_depth}, {"blend", t_blend},
     {"alphatest", t_alphatest}, {"cliff", t_cliff}, {"prims", t_prims}, {"pixelops", t_pixelops}, {"gourbig", t_gourbig}, {"clear", t_clear}, {"prims2", t_prims2}, {"fog", t_fog}, {"stipple", t_stipple}, {"logicop", t_logicop}, {"tex_replace", t_tex_replace}, {"tex_many", t_tex_many}, {"tex_many512", t_tex_many512}, {"tex_then_untextured_batch", t_tex_then_untextured_batch}, {"multitex", t_multitex}, {"dstalpha", t_dstalpha}, {"texfmt8", t_texfmt8}, {"texfmt", t_texfmt}, {"texfmt_fallback", t_texfmt_fallback}, {"texfmt_mt", t_texfmt_mt}, {"specular", t_specular}, {"multitex_min", t_multitex_min}, {"tex_alpha", t_tex_alpha}, {"tex_wrap", t_tex_wrap}, {"tex_filter", t_tex_filter}, {"tex_alpha_edge", t_tex_alpha_edge}, {"tex_alpha_decal_probe", t_tex_alpha_decal_probe}, {"tex_alpha_bilinear", t_tex_alpha_bilinear}, {"tex_churn", t_tex_churn}, {"tex_highptr", t_tex_highptr}, {"tex_mip", t_tex_mip}, {"tex_mip_nonsq", t_tex_mip_nonsq}, {"tex_bit8", t_tex_bit8}, {"tex_lodbias", t_tex_lodbias}, {"tex_mip_prims", t_tex_mip_prims}, {"tex_mip_fog", t_tex_mip_fog}, {"tex_mip_gouraud", t_tex_mip_gouraud}, {"tex_hwmip", t_tex_hwmip}, {"tex_minlin", t_tex_minlin}, {"multictx", t_multictx},
     {"elt_matches_flat", t_elt_matches_flat}, {"scissor_clear", t_scissor_clear}, {"fog_blend", t_fog_blend},

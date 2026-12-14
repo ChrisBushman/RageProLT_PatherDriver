@@ -56,6 +56,8 @@ gldcore_test: gldcore_test.c ../../gldriver/rage_backend.c ../../gldriver/rage_b
 	cc $(CFLAGS) -I../../gldriver -std=gnu99 -o $@ gldcore_test.c ../../gldriver/rage_backend.c ../../common/mach64_emit.c -framework IOKit -framework CoreFoundation
 reclaim_test: reclaim_test.c ../../gldriver/rage_backend.c ../../gldriver/rage_backend.h ../../common/mach64_emit.c ../../common/rage_abi.h
 	cc $(CFLAGS) -I../../gldriver -std=gnu99 -o $@ reclaim_test.c ../../gldriver/rage_backend.c ../../common/mach64_emit.c -framework IOKit -framework CoreFoundation
+vram_hog: vram_hog.c ../../gldriver/rage_backend.c ../../gldriver/rage_backend.h ../../common/mach64_emit.c ../../common/rage_abi.h
+	cc $(CFLAGS) -I../../gldriver -std=gnu99 -o $@ vram_hog.c ../../gldriver/rage_backend.c ../../common/mach64_emit.c -framework IOKit -framework CoreFoundation
 reclaim_stress: reclaim_stress.c
 	cc -o $@ reclaim_stress.c -framework ApplicationServices -framework OpenGL
 bundle_test: bundle_test.c $(BUNDLE_SRC) ../../gldriver/gld.h

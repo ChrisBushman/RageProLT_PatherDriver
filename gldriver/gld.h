@@ -215,7 +215,7 @@ void     mach64_dispatch_render_ctl(gld_context *, uint32_t, uint32_t, uint32_t,
 /* gld_pixels.c / control slots */
 void mach64_ctl00(gld_context *, uint32_t op, float value);   /* table[0x00] = glAccum (GL_ACCUM 0x100, LOAD 0x101, RETURN 0x102, MULT 0x103, ADD 0x104) */
 void mach64_accum_clear(gld_context *);
-typedef struct m64_cpuenv_s { const struct m64_cpuenv_s *e2; int nlev; const uint32_t *limg[12]; int lw[12], lh[12]; const uint32_t *img; int w, h, wsh, clamp_s, clamp_t, bil, has_a, cube, vol, depth, clamp_r; const uint32_t *vimg; const uint32_t *face[6]; uint32_t mode, rgbf, alf, src[3], asrc[3], op[3], aop[3]; int rscale, ascale, ec[4]; } m64_cpuenv;
+typedef struct m64_cpuenv_s { const struct m64_cpuenv_s *e2; int nlev; const uint32_t *limg[12]; int lw[12], lh[12]; const uint32_t *img; int w, h, wsh, clamp_s, clamp_t, bil, has_a, cube, vol, depth, clamp_r; const uint32_t *vimg; const uint32_t *face[6]; uint32_t mode, rgbf, alf, src[3], asrc[3], op[3], aop[3]; int rscale, ascale, ec[4]; int bsel, bil_mag, bil_min; } m64_cpuenv;   /* bsel: bil is chosen per triangle, bil_min when the triangle minifies, bil_mag otherwise */
 int mach64_cpu_env(gld_context *, m64_cpuenv *);
 int mach64_env_needs_cpu(uint32_t gli);
 int mach64_copy_tex_sub(gld_context *, void *texobj, int face, uint32_t level, uint32_t xoff, uint32_t yoff, int zoff, uint32_t srcx, uint32_t srcy, int w, int h);
@@ -242,6 +242,8 @@ void     mach64_tex_select_lod(gld_context *ctx, float pix_area, float uv_area);
 extern float mach64_tex_mscale[2], mach64_tex_mbias[2];
 extern int mach64_tex_noinset;
 extern int mach64_tex_cube;
+extern int mach64_tex_cpu2d;      /* the 2D texture bound for this draw has no VRAM: the CPU rasteriser shades it */
+int mach64_zs_cpu_tex_draw(gld_context *ctx, const m64_vertex *va, const m64_vertex *vb, const m64_vertex *vc);
 extern int mach64_fog_cpu, mach64_fog_on, mach64_spec_mode, mach64_flat_on, mach64_env_add;
 extern int mach64_fog_pre;                 /* GL_FOG with GL_BLEND on: the chip cannot fog and blend (one alpha channel), so the fog is folded into the vertex colours: 0 off, 1 untextured, 2 textured (modulate), 3 textured replace-like (RGB texture) and 4 (RGBA texture): modulate by the fog factor with a white diffuse */
 extern uint32_t mach64_fog_pre_rgb;        /* GL_FOG_COLOR as 0x00RRGGBB for mach64_fog_pre */

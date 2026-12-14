@@ -322,9 +322,10 @@ void mach64_zs_sync(gld_context *ctx, uint32_t gli)
 void mach64_zs_prepare(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx); zs_state *z = (zs_state *)p->zs;
-    if (!z || !p->rb.z_off) return;
+    if (!z) return;
+    if (p->zs_mode == 2) { plane_to_cpu(ctx, z, PL_S); if (z->depth_en) plane_to_cpu(ctx, z, PL_D); return; }   /* CPU shading needs its planes with or without a chip Z buffer */
+    if (!p->rb.z_off) return;
     if (p->zs_mode == 1) { plane_to_hw(ctx, z, PL_S); return; }
-    if (p->zs_mode == 2) { plane_to_cpu(ctx, z, PL_S); if (z->depth_en) plane_to_cpu(ctx, z, PL_D); return; }
     if (z->depth_en) plane_to_hw(ctx, z, PL_D);
 }
 /* a hardware draw is about to run: the chip's copy of whatever it holds changes if the Z write is on */
@@ -397,6 +398,17 @@ static void cb_load(gld_context *ctx, cb_state *c)
                             } \
                             if (cbs.fog) { int64_t fq = (fga + ((int64_t)1 << 37)) >> 38; int fv, ch; if (fq < 0) fq = 0; else if (fq > 255) fq = 255; fv = (int)fq; \
                                 for (ch = 0; ch < 3; ch++) { int v = (int)((out >> (8 * ch)) & 255u); v = (v * fv + cbs.fogc[2 - ch] * (255 - fv) + 127) / 255; out = (out & ~(255u << (8 * ch))) | ((uint32_t)v << (8 * ch)); } }      /* GL_FOG: factor interpolated from the vertex fog value (GLEngine evaluates the mode), blended against the fog colour */
+/* One triangle whose texture has no VRAM: run the CPU rasteriser for it whatever the stencil/depth mode is, then put the mode back. */
+int mach64_zs_cpu_tex_draw(gld_context *ctx, const m64_vertex *va, const m64_vertex *vb, const m64_vertex *vc)
+{
+    mach64_priv *p = MACH64_PRIV(ctx); zs_state *z = zs_get(p); int saved = p->zs_mode, sv_env, rc;
+    if (!z) return 0;
+    sv_env = z->envcpu; z->envcpu = 1; p->zs_mode = 2;
+    mach64_zs_prepare(ctx);
+    rc = mach64_zs_cpu_draw(ctx, va, vb, vc);
+    z->envcpu = sv_env; p->zs_mode = saved;
+    return rc;
+}
 int mach64_zs_cpu_draw(gld_context *ctx, const m64_vertex *va, const m64_vertex *vb, const m64_vertex *vc)
 {
     mach64_priv *p = MACH64_PRIV(ctx); zs_state *z = (zs_state *)p->zs;
@@ -436,9 +448,16 @@ int mach64_zs_cpu_draw(gld_context *ctx, const m64_vertex *va, const m64_vertex 
     cbs.tex = 0;
     fx_rcp_init();
     for (i = 0; i < 3; i++) { int64_t a4 = A[i] < 0 ? -4 * A[i] : 4 * A[i]; if (a4) fx_inv_setup(&einv[i], a4); }      /* covered range of each row from the edge equations: reciprocal per edge, no divide */
-    if ((z->cb || z->envcpu) && maxy >= miny && ((!p->hw.textured && !mach64_tex_cube) ? z->cb != 0 : (mach64_cpu_env(ctx, &cbs.env) != 0 && (cbs.tex = 1)))) {
+    if ((z->cb || z->envcpu) && maxy >= miny && ((!p->hw.textured && !mach64_tex_cube && !mach64_tex_cpu2d) ? z->cb != 0 : (mach64_cpu_env(ctx, &cbs.env) != 0 && (cbs.tex = 1)))) {
         mach64_flush_batch(ctx); cbw = mach64_cb_open(ctx, miny, maxy - miny + 1); cb_load(ctx, &cbs); { uint32_t af = mach64_gli_u32(ctx, 0x62e4u), ru = mach64_gli_u32(ctx, 0x62e0u); float rf; __builtin_memcpy(&rf, &ru, 4); at_on = (af & 0x100u) != 0; afunc = af >> 16; aref = rf <= 0.0f ? 0u : rf >= 1.0f ? 255u : (uint32_t)(rf * 255.0f + 0.5f); if (afunc < 0x200 || afunc > 0x207) at_on = 0; } cb_prepare(&cbs, mach64_cb_is555(ctx)); cbs.fmt32 = mach64_cb_is32(ctx);        /* blend factors and COMBINE selectors resolved once per draw */
         { const m64_vertex *t = vb; vq[0] = va; vq[1] = (swapped ? vc : vb); vq[2] = (swapped ? t : vc); }
+        if (cbs.tex && cbs.env.bsel && !cbs.env.cube && !cbs.env.vol) {                              /* GL_LINEAR is per direction: min filter when this triangle minifies, mag filter otherwise */
+            float a, r, s0[3], t0[3]; int q;
+            for (q = 0; q < 3; q++) { s0[q] = gld_flt((uint32_t)vq[q]->s); t0[q] = gld_flt((uint32_t)vq[q]->t); }
+            a = (s0[1] - s0[0]) * (t0[2] - t0[0]) - (s0[2] - s0[0]) * (t0[1] - t0[0]); if (a < 0.0f) a = -a;
+            r = a * (float)cbs.env.lw[0] * (float)cbs.env.lh[0];
+            cbs.env.bil = (r > (float)area / 16.0f) ? cbs.env.bil_min : cbs.env.bil_mag;
+        }
         if (cbs.tex && !cbs.env.cube && !cbs.env.vol && cbs.env.nlev > 1) {                          /* mipmapped texture: pick this triangle's level */
             float s0[3], t0[3]; int q; float pix2 = (float)area / 16.0f;
             for (q = 0; q < 3; q++) { s0[q] = gld_flt((uint32_t)vq[q]->s); t0[q] = gld_flt((uint32_t)vq[q]->t); }

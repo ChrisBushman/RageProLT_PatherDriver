@@ -46,6 +46,8 @@ typedef struct {
     uint32_t gen;                          /* mach64_batch_gen when last bound: still referenced by the pending (unsubmitted) batch if == current */
     void    *texobj;                       /* GLEngine texobj, for re-upload after eviction */
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
+    uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
+    uint32_t cpu_retry;                    /* binds left before the next attempt to get VRAM for a cpu_only slot */
     uint32_t pinned;                       /* a reclaim replay is running and the batch being replayed refers to this slot's block: never an eviction victim */
 } mach64_tex_slot;
 static mach64_tex_slot g_slots[MACH64_TEX_SLOTS];
@@ -68,9 +70,10 @@ static replay_ent g_replay[REPLAY_MAX]; static uint32_t g_replay_n;
 static uint32_t g_blk[RAGE_TEX_BLOCKS_MAX]; static uint32_t g_nblk;
 static uint32_t g_nreclaim_refresh, g_nreplay_lost;
 static uint32_t g_nallocfail;
+static uint32_t g_ncpu_slots, g_ncpu_draws, g_ncpu_retry_ok, g_ncpu_multi_skip, g_ncpu_fail;   /* CPU-sampled (no VRAM) textures, design 3.4 */
 extern uint32_t mach64_nreplay, mach64_nreplay_dropped;
 __attribute__((destructor)) static void reclaim_report(void)
-{ if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: refreshes %u, replays %u, batches dropped %u, textures lost in replay %u, final alloc failures %u, evictions %u\n", g_nreclaim_refresh, mach64_nreplay, mach64_nreplay_dropped, g_nreplay_lost, g_nallocfail, g_nevict); }
+{ if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: refreshes %u, replays %u, batches dropped %u, textures lost in replay %u, final alloc failures %u, evictions %u, cpu-only textures %u, cpu-sampled binds %u, cpu retries ok %u, cpu build failures %u, multitexture skipped %u\n", g_nreclaim_refresh, mach64_nreplay, mach64_nreplay_dropped, g_nreplay_lost, g_nallocfail, g_nevict, g_ncpu_slots, g_ncpu_draws, g_ncpu_retry_ok, g_ncpu_fail, g_ncpu_multi_skip); }
 static uint32_t g_tex_epoch;      /* (defined below with its comment) */
 static int blk_has(uint32_t off)
 {
@@ -79,7 +82,12 @@ static int blk_has(uint32_t off)
     return 0;
 }
 static uint32_t g_moved;
+int mach64_tex_cpu2d;                          /* the 2D texture bound on unit 0 has no VRAM: the CPU shades it (set by every bind) */
+#define CPU_RETRY_BINDS 200u
+uint32_t mach64_cpu_binds(void);
+int mach64_force_cpu_tex = -1;                 /* test knob: nonzero = every texture takes the no-VRAM path (RAGE_FORCE_CPU_TEX=1 sets it at first use; tests may set it directly) */
 uint32_t mach64_tex_moved(void) { return g_moved; }
+uint32_t mach64_cpu_binds(void) { return g_ncpu_draws; }
 static void tex_refresh(rgb_t *rb, uint32_t just_allocated)
 {
     int i;
@@ -215,6 +223,21 @@ static mach64_tex_slot *slot_alloc_locked(uint32_t key, uint32_t w, uint32_t h, 
  * + heap).  The returned slot is used unlocked by the caller, which is safe because a slot
  * belongs to one texture key: concurrent uploads target different keys/slots (two threads
  * modifying the SAME bound texture is a GL user error). */
+/* A slot with no VRAM block, for a texture the heap cannot hold even after reclaim and eviction: its levels live host-side (cpu/cpul) and the CPU rasteriser samples them. */
+static mach64_tex_slot *slot_cpu_only(uint32_t key)
+{
+    mach64_tex_slot *s; int i;
+    TEX_LOCK();
+    s = slot_find(key);
+    if (s) { if (s->rsize) { heap_free(s->owner, s->off); } }
+    else {
+        for (i = 0; i < MACH64_TEX_SLOTS; i++) if (!g_slots[i].key) { s = &g_slots[i]; break; }
+        if (!s) s = slot_reclaim();
+    }
+    if (s) { s->key = key; s->off = 0; s->rsize = 0; s->owner = 0; }
+    TEX_UNLOCK();
+    return s;
+}
 static mach64_tex_slot *slot_alloc(uint32_t key, uint32_t w, uint32_t h, uint32_t nbytes)
 {
     mach64_tex_slot *s;
@@ -498,7 +521,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     uint32_t state, base_lod, total, cur, hwfmt, bpt;
     const unsigned char *s;
     mach64_tex_slot *slot;
-    int nlevels = 0, L, pre_used = 0, maxlim = 12, bclamp_s = 0, bclamp_t = 0; uint32_t bord = 0, bw0 = 0, bh0 = 0;
+    int nlevels = 0, L, pre_used = 0, cpu_only = 0, maxlim = 12, bclamp_s = 0, bclamp_t = 0; uint32_t bord = 0, bw0 = 0, bh0 = 0;
     uint32_t tex_new_h1 = 0, tex_new_h2 = 0, tex_new_hl = 0;   /* hash of the image being uploaded (stored in the slot on success) */
     int rect = 0, wmode_s = 0, wmode_t = 0; float wscale_s = 1.0f, wscale_t = 1.0f, wbias_s = 0.0f, wbias_t = 0.0f; unsigned char *mir_bufs[12] = { 0 }, *dec_bufs[12] = { 0 };
 
@@ -566,7 +589,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
             h1 ^= *(const uint32_t *)(s + 0x10) * 0x9e3779b1u; h1 ^= (*(const uint32_t *)(s + 0x1c) ^ (*(const uint32_t *)(s + 0x20) << 3) ^ (*(const uint32_t *)(s + 0x24) << 6) ^ (*(const uint32_t *)(s + 0x28) << 9)) * 0x85ebca6bu;   /* the wrap modes and border colour shape the stored image */
             h2 ^= (((uint32_t)lvl[0].type << 16) | (uint16_t)lvl[0].fmt) * 0xc2b2ae35u;   /* the source layout picks the stored format: identical bytes uploaded as another type must not be skipped as 'unchanged' (a 16-bit slot would be read as 32-bit) */
             TEX_LOCK(); ex = slot_find(tex_key(texobj));
-            if (ex && ex->rsize && ex->owner == g_cur && ex->hlen == hl && ex->h1 == h1 && ex->h2 == h2 && ex->w == lvl[0].w && ex->h == lvl[0].h && ex->nlevels == nlevels) {
+            if (ex && ((ex->rsize && ex->owner == g_cur) || ex->cpu_only) && ex->hlen == hl && ex->h1 == h1 && ex->h2 == h2 && ex->w == lvl[0].w && ex->h == lvl[0].h && ex->nlevels == nlevels) {
                 ex->texobj = texobj; ex->tick = ++g_tick; TEX_UNLOCK();
                 return 1;
             }
@@ -740,7 +763,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
             total = 0;
             for (L = 0; L < nlevels; L++) { lvl[L].bytes = tex_align(lvl[L].w * lvl[L].h * bpt); total += lvl[L].bytes; }
             g_evict_used = 0;
-            slot = slot_alloc(tex_key(texobj), lvl[0].w, lvl[0].h, total);
+            { if (mach64_force_cpu_tex < 0) mach64_force_cpu_tex = getenv("RAGE_FORCE_CPU_TEX") != 0; slot = mach64_force_cpu_tex ? 0 : slot_alloc(tex_key(texobj), lvl[0].w, lvl[0].h, total); }   /* RAGE_FORCE_CPU_TEX=1: test knob, every texture takes the no-VRAM path */
             if (slot || bpt == 2u || lvl[0].w < 2) break;
             hwfmt = alpha0 ? 15u : 4u; bpt = 2u;                 /* heap full as ARGB8888: retry compact */
         }
@@ -750,8 +773,14 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
      * pending batch bound (re-upload of a bound slot, or an eviction victim bound in this batch); a fresh region cannot be read by queued triangles. */
     if (pre_used || g_evict_used) mach64_flush_batch(ctx);
     p->dirty |= MACH64_DIRTY_STATE;   /* the upload's 2D blit clobbers engine state; the next triangle re-emits it */
+    if (!slot && hwfmt != 11u && hwfmt != 12u) {                    /* no VRAM even after reclaim and eviction: keep the texture host-side, CPU-sampled (design 3.4); never silently untextured */
+        int k, video = 0; for (k = 0; k < nlevels; k++) if (ypitch[k] || st_src[k]) video = 1;
+        if (!video) { slot = slot_cpu_only(tex_key(texobj)); if (slot) { cpu_only = 1; g_ncpu_slots++; } }
+    }
     if (!slot) { int k; for (k = 0; k < 12; k++) { free(mir_bufs[k]); free(dec_bufs[k]); } return 0; }
     cpu_free(slot);
+    slot->cpu_only = (uint32_t)cpu_only; slot->cpu_retry = CPU_RETRY_BINDS;
+    if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
@@ -793,6 +822,14 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     for (L = 0; L < nlevels; L++) {
         uint32_t mx = lvl[L].w > lvl[L].h ? lvl[L].w : lvl[L].h;
         uint32_t r  = ilog2u(mx);
+        if (cpu_only) {             /* no VRAM: keep the level as ARGB8888 straight from GLEngine's image (full precision, not the stored 4444) */
+            uint32_t n = lvl[L].w * lvl[L].h, i, *d = (uint32_t *)malloc((size_t)n * 4u);
+            if (d) for (i = 0; i < n; i++) d[i] = tex_texel_argb((const unsigned char *)(uintptr_t)lvl[L].src, i, (uint16_t)lvl[L].fmt, (uint16_t)lvl[L].type);
+            else g_ncpu_fail++;
+            if (L == 0) slot->cpu = d; else if (L < 12) slot->cpul[L] = d; else free(d);
+            slot->lvl_off[L] = 0; slot->lvl_w[L] = lvl[L].w; slot->lvl_h[L] = lvl[L].h;
+            continue;
+        }
         if (st_src[L]) {            /* video frame: rows straight from the application's buffer; the kernel pads the last macropixel of each row and one more row (all a bilinear fetch inside the picture can reach) */
             int bad = tex_conn() ? rgb_upload_rows(g_cur, cur, (const void *)(uintptr_t)st_src[L], st_w[L] * 2u, st_h[L], st_pitch[L] * 2u, lvl[L].w * 2u, (4u << 8) | (1u << 16)) : 1;
             if (bad) {                /* the kernel refused (older kext?): build the padded image here and upload it the ordinary way */
@@ -1202,7 +1239,7 @@ static int bind_texture_full(gld_context *ctx)
      * gli+0x15748+u*0x14 (all recovered with tools/mach64_mtexscan: the software context's gli, diffed while unit 1 was enabled / bound).
      * Both units enabled with textures bound -> ONE-pass compositing (primary = unit 0, secondary = unit 1); only unit 1 enabled -> it simply
      * becomes the primary map (its coordinates are read from the unit-1 vertex fields). */
-    mach64_tex_vofs[0] = 0x80u; mach64_tex_vofs[1] = 0u; mach64_tex_mscale[0] = mach64_tex_mscale[1] = 1.0f; mach64_tex_mbias[0] = mach64_tex_mbias[1] = 0.0f; mach64_tex_noinset = 0; mach64_tex_cube = 0; g_cube_state = 0; g_vol_state = 0;
+    mach64_tex_cpu2d = 0; mach64_tex_vofs[0] = 0x80u; mach64_tex_vofs[1] = 0u; mach64_tex_mscale[0] = mach64_tex_mscale[1] = 1.0f; mach64_tex_mbias[0] = mach64_tex_mbias[1] = 0.0f; mach64_tex_noinset = 0; mach64_tex_cube = 0; g_cube_state = 0; g_vol_state = 0;
     {   mach64_tex_slot *ub[2]; int u;
         for (u = 0; u < 2; u++) {
             uint32_t en = mach64_gli_u32(ctx, GLI_TEX2D_ENABLE + (uint32_t)u * GLI_UNIT_STRIDE);
@@ -1241,11 +1278,17 @@ static int bind_texture_full(gld_context *ctx)
                         }
                     }
                 }
-                if (ub[u] && (!ub[u]->rsize || ub[u]->owner != g_cur) && ub[u]->texobj) {           /* evicted: bring it back from GLEngine's copy */
+                if (ub[u] && ub[u]->cpu_only && ub[u]->texobj && ub[u]->cpu_retry && --ub[u]->cpu_retry == 0) {      /* host-side only: look for VRAM again now and then */
+                    ub[u]->hlen = 0;                                                                    /* defeat the unchanged-upload shortcut */
+                    mach64_upload(ctx, ub[u]->texobj);
+                    TEX_LOCK(); ub[u] = slot_find(key); TEX_UNLOCK();
+                    if (ub[u] && !ub[u]->cpu_only) g_ncpu_retry_ok++;
+                }
+                if (ub[u] && !ub[u]->cpu_only && (!ub[u]->rsize || ub[u]->owner != g_cur) && ub[u]->texobj) {           /* evicted: bring it back from GLEngine's copy */
                     mach64_upload(ctx, ub[u]->texobj);
                     TEX_LOCK(); ub[u] = slot_find(key); TEX_UNLOCK();
                 }
-                if (ub[u] && (!ub[u]->rsize || ub[u]->owner != g_cur)) ub[u] = 0;                   /* could not be made resident: draw untextured */
+                if (ub[u] && !ub[u]->cpu_only && (!ub[u]->rsize || ub[u]->owner != g_cur)) ub[u] = 0;                   /* could not be made resident even host-side (video frame, no memory): draw untextured */
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; }
             }
         }
@@ -1258,6 +1301,11 @@ static int bind_texture_full(gld_context *ctx)
     }
     tex_on = bound != 0;
     g_cpu_slot = bound; g_cpu_slot2 = bound2; g_cpu_unit = (uint32_t)punit; g_cpu_multi = bound2 != 0;
+    if (bound && (bound->cpu_only || (bound2 && bound2->cpu_only))) {       /* a texture with no VRAM: shade this draw on the CPU (design 3.4); a counted, traced event, never a silent untextured draw */
+        if (bound2) { g_ncpu_multi_skip++; GLD_TRACE("tex: cpu-only texture in a two-unit draw: drawn untextured\n"); bound = bound2 = 0; tex_on = 0; g_cpu_slot = g_cpu_slot2 = 0; g_cpu_multi = 0; }
+        else { mach64_tex_cpu2d = 1; g_ncpu_draws++; if (st->textured) { st->textured = 0; p->dirty |= MACH64_DIRTY_STATE; }      /* the chip state no longer describes this draw: no hardware inset, and the next hardware draw re-emits */
+             GLD_TRACE("tex: key 0x%x sampled on the CPU (no VRAM)\n", bound->key); return 0; }
+    }
 
     if (!bound || !tex_on) {               /* no bound texture, or texturing off */
         /* Untextured gouraud: honour glEnable(GL_BLEND) on the shade pipe.  The
@@ -1823,7 +1871,7 @@ static int slot_env(gld_context *ctx, mach64_tex_slot *sl, uint32_t u, m64_cpuen
 {
     mach64_priv *p = MACH64_PRIV(ctx); uint32_t k;
     memset(o, 0, sizeof *o);
-    if (!sl || !sl->rsize) return 0;
+    if (!sl || (!sl->rsize && !sl->cpu_only)) return 0;
     if (sl->hwfmt == 11u || sl->hwfmt == 12u) return 0;
     if (!sl->cpu) {
         uint32_t w = sl->lvl_w[0], h = sl->lvl_h[0];
@@ -1841,7 +1889,7 @@ static int slot_env(gld_context *ctx, mach64_tex_slot *sl, uint32_t u, m64_cpuen
             o->limg[k] = sl->cpul[k]; o->lw[k] = (int)sl->lvl_w[k]; o->lh[k] = (int)sl->lvl_h[k]; o->nlev = k + 1;
         }
     }
-    o->img = sl->cpu; o->w = (int)sl->lvl_w[0]; o->h = (int)sl->lvl_h[0]; o->wsh = (int)ilog2u((uint32_t)o->w); o->clamp_s = (int)sl->clamp_s; o->clamp_t = (int)sl->clamp_t; o->bil = (int)sl->bilinear_mag; o->has_a = (int)sl->has_alpha;
+    o->img = sl->cpu; o->w = (int)sl->lvl_w[0]; o->h = (int)sl->lvl_h[0]; o->wsh = (int)ilog2u((uint32_t)o->w); o->clamp_s = (int)sl->clamp_s; o->clamp_t = (int)sl->clamp_t; o->bil = (int)sl->bilinear_mag; o->bsel = 1; o->bil_mag = (int)sl->bilinear_mag; o->bil_min = (int)sl->bilinear_min; o->has_a = (int)sl->has_alpha;
     o->mode = mach64_gli_u32(ctx, GLI_TEX_ENV_MODE + u) >> 16;
     { uint32_t f = mach64_gli_u32(ctx, 0x6750u + u); o->rgbf = f >> 16; o->alf = f & 0xffffu; }
     { uint32_t a = mach64_gli_u32(ctx, 0x6754u + u), b = mach64_gli_u32(ctx, 0x6758u + u), c = mach64_gli_u32(ctx, 0x675cu + u);
