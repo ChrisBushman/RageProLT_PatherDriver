@@ -291,3 +291,11 @@ metacasts are wanted.
 * AppleVA imports IOAccelFindAccelerator and IOCreatePlugInInterfaceForService (video acceleration; stock has ATIRage128/Radeon DVD and VA bundles but **none for Rage Pro**).
 * CoreGraphics uses only the **surface** API (IOAccelCreateSurface, Read/WriteLock, FlushSurfaceOnFramebuffers, SetSurfaceFramebufferShape/Scale), i.e. the type-0 surface client, which our kext already serves. WindowServer/CoreGraphics do not load the 2D plugin.
 * [SUPERSEDED, see the correction above] Conclusion (static, not run): **Quartz 2D never uses the type-2 2D client; stock only uses it for X11 window blits.** This agrees with the recollection that 2D is not accelerated on the Lombard desktop. Not established: whether another consumer builds the UUID differently (e.g. computed at run time), and what WindowServer requires before it uses Quartz Extreme on a given GPU.
+
+## 11. Surface-backed 2D (set_surface mode 0x800) — implemented Dec 14
+WindowServer binds the GA blitter to the QE display surface (`set_surface id <surface id> mode 0x800`) before every update and uses it for window moves (`_CGXHWCopyRegion`, op 0x09).
+Refusing it (the first scope) made the HW copy fail; `CGXAccessDisplayDeviceSurface` then fell back to a CPU copy through a NULL framebuffer pointer and WindowServer crashed in
+`CGSCopyVRAMToVRAM` on every window drag in QE mode. Now: the id is resolved with the surface table (shape rectangle); get_buffer_info reports the shape's size; `process()` maps the ops onto the display:
+destination = surface coordinates + shape origin (measured from live drags: `src 130,73 dst 28,8 (shape 103,65)` = a 1-pixel shift), source = display coordinates for op 0x09 / destination coordinates for 0x0d
+(`rage2d_op.sdisp`), clipped to the shape rectangle and the display. A region copy arrives as several rectangles (top strip, middle, bottom strip) that must behave as one simultaneous copy:
+`orderCopyRuns` reorders each run so no copy overwrites a later copy's source (without it the strips smeared). Lines on a surface are dropped (WindowServer sends none).

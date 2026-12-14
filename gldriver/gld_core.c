@@ -178,8 +178,18 @@ static int build_surface_impl(gld_context *ctx)
             /* a QE display surface is a sub-rectangle of the scanout target: the hardware clip is that rectangle (the target, scissor and Z stay display-sized and display-addressed) */
             if (!rc && p->surf_mode) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
         }
-        if (p->surf_mode && !p->direct) { p->surf_mode = 0; p->attached = 0; return 0x2720; }   /* no way to show a display surface from a private target: let GLEngine pick another renderer */
-        if (!p->direct) {   int attempt;
+        p->qe_priv = 0; p->qe_dirty = 0;
+        if (p->surf_mode && !p->win_mode && !p->offscreen && dw && dh && (dbpp == 2u || dbpp == 4u) && access("/Library/RageProLT/qe-compose", F_OK) == 0) {
+            /* Off-screen compose: the layers of one update (desktop tiles, bar, icons) are drawn into a private display-sized target (same addressing as the display, so the origin/scissor logic is
+             * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  /Library/RageProLT/qe-compose enables it (EXPERIMENT, off by default: the private target is not pre-filled with the screen,
+             * so it garbles updates that rely on the pixels a 2D window-move copy left on the display; needs a copy-in first). */
+            p->rb.pot_pitch = 0;
+            rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);
+            if (!rc) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
+            if (!rc) p->qe_priv = 1; else rgb_release(&p->rb);
+        }
+        if (p->surf_mode && !p->direct && !p->qe_priv) { p->surf_mode = 0; p->attached = 0; return 0x2720; }   /* no way to show a display surface from a private target: let GLEngine pick another renderer */
+        if (!p->direct && !p->qe_priv) {   int attempt;
             for (attempt = 0; attempt < 2; attempt++) {
                 p->rb.pot_pitch = (p->fs_scale || p->bk_scale) ? 1u : 0u;
                 rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, want, 1);
@@ -281,6 +291,7 @@ static void colour_clear(gld_context *ctx, const int *box)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     uint32_t gli = gli_find(ctx), c565 = 0;
+    p->qe_dirty = 1;
     if (gli && p->rb.bpp == 4u) {                  /* ARGB8888 target: the kernel fill takes 0xAARRGGBB */
         uint32_t r = rage_f2byte(mach64_gli_u32(ctx, GLI_CLEAR_COLOR + 0)), g = rage_f2byte(mach64_gli_u32(ctx, GLI_CLEAR_COLOR + 4));
         uint32_t b = rage_f2byte(mach64_gli_u32(ctx, GLI_CLEAR_COLOR + 8)), a = rage_f2byte(mach64_gli_u32(ctx, GLI_CLEAR_COLOR + 12));
@@ -335,6 +346,7 @@ int mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_verte
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     if (!p->attached) return 0;
+    p->qe_dirty = 1;
     {   static const char *dl = (const char *)1;                          /* debug: RAGE_DRAWLOG=<file> logs every draw while presents 230..236 (one menu frame sequence) */
         if (dl == (const char *)1) dl = getenv("RAGE_DRAWLOG");
         if (dl && p->presents >= 230u && p->presents <= 236u) { FILE *f = fopen(dl, "a");
@@ -507,6 +519,7 @@ static void present_impl(gld_context *ctx)
     mach64_flush_batch(ctx);
     if (!mach64_mode_check(ctx)) return;
     if (p->offscreen) { rgb_fence(&p->rb); mach64_offscreen_flush(p); p->presents++; return; }       /* off-screen: into the app's memory, never onto the scanout */
+    if (p->qe_priv) { if (p->qe_dirty) { p->qe_dirty = 0; (void)rgb_present(&p->rb, (int)p->sx, (int)p->sy, (int)p->fb_w, (int)p->fb_h, (int)p->sx, (int)p->sy); } p->presents++; return; }   /* QE off-screen compose: the finished rectangle goes to the screen in one blit */
     if (p->direct) { (void)rgb_present(&p->rb, 0, 0, 1, 1, 0, 0); p->presents++; return; }   /* the kernel only waits for the engine and flushes its pixel cache: the batch just flushed already drew on the screen */                         /* front-buffer rendering: the batch just flushed already drew on the screen; no copy, and the window server knows these pixels (it composited them) */
     if (!p->win_mode) p->scan_dirty = 1;                              /* full screen: the window server knows nothing of these pixels (see mach64_desktop_refresh) */
     {   static const char *dd = (const char *)1; static unsigned ndump;      /* debug: RAGE_DUMP=<dir> writes the render target (before the present) as a PPM every 25th present, and a line of statistics to <dir>/dump.log */

@@ -93,6 +93,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
     if (type == 0 || !drawable) {                         /* detach: drain, give the VRAM back */
         mach64_repaint_stop(pv);
         mach64_flush_batch(ctx);
+        if (pv->attached && pv->qe_priv) mach64_present(ctx);          /* QE off-screen compose: the finished rectangle must reach the screen before the private target goes away */
         rgb_fence(&pv->rb);
         mach64_surf_unregister(pv);
         rgb_release(&pv->rb);
@@ -107,6 +108,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
         int wx = 0, wy = 0, ww = 0, wh = 0;
         mach64_repaint_stop(pv);                          /* a re-attach (resize, full screen) tears the surface down below: the idle-repaint thread must not present from it meanwhile (restarted after the rebuild) */
         mach64_flush_batch(ctx);
+        if (pv->attached && pv->qe_priv) mach64_present(ctx);          /* QE off-screen compose: the finished rectangle must reach the screen before the private target goes away */
         rgb_fence(&pv->rb);
         mach64_surf_unregister(pv);
         rgb_release(&pv->rb);

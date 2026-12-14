@@ -100,6 +100,8 @@ typedef struct {
     uint32_t   direct;             /* front-buffer rendering: the colour target is the live display block (single-buffered full-screen context) -- no private target, no initial clear, no present copy */
     uint32_t   cbpp;               /* colour bytes per pixel of the render target: 2 (RGB565/1555) or 4 (ARGB8888, scanout 32 bpp); set when the surface is built */
     uint32_t   fb_w, fb_h;         /* drawable size */
+    uint32_t   qe_priv;            /* a QE display surface composed in a private display-sized target and copied to the scanout rectangle at flush/re-attach/detach (no intermediate state on screen); 0 = drawn on the live display */
+    uint32_t   qe_dirty;           /* qe_priv: drawn since the last copy to the scanout */
     uint32_t   surf_mode;          /* 1 = QE display-surface attach: the drawable is the sub-rectangle (sx,sy,fb_w,fb_h) of the display, drawn into the scanout directly; vertex coordinates get +sx,+sy */
     uint32_t   sx, sy, surf_id, surf_gen;   /* the surface rectangle's origin on the display (top-left, y down) and the WindowServer surface id / shape generation it came from */
     uint32_t   win_x, win_y;       /* window content origin on the Rage's display (present destination) */

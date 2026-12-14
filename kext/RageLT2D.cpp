@@ -74,12 +74,39 @@ IOReturn RageLTDevice::exec2D(const struct rage2d_op *ops, uint32_t n)
     return rc;
 }
 
+/* A run of consecutive copies is ONE region copy (WindowServer's CGXHWCopyRegion): every source is the screen as it was before the first copy.  The ops execute one after another, so a
+ * copy must not write pixels that a later copy of the run still has to read.  Reorder each run (in place) so that never happens: pick, among the remaining ops, one whose destination
+ * overlaps no OTHER remaining op's source.  The rectangles of a uniform shift always admit such an order; if a cycle ever occurs the original order is kept for the rest. */
+static bool copyHazard(const struct rage2d_op *a, const struct rage2d_op *b)      /* does a's destination overlap b's source? */
+{
+    return a->x < b->sx + b->w && b->sx < a->x + a->w && a->y < b->sy + b->h && b->sy < a->y + a->h;
+}
+static void orderCopyRuns(struct rage2d_op *ops, uint32_t n)
+{
+    uint32_t s = 0;
+    while (s < n) {
+        uint32_t e, pos, i, j;
+        if (ops[s].type != RAGE2D_OP_COPY) { s++; continue; }
+        for (e = s; e < n && ops[e].type == RAGE2D_OP_COPY; e++) {}
+        for (pos = s; pos + 1 < e; pos++) {
+            uint32_t pick = pos;
+            for (i = pos; i < e; i++) {
+                bool ok = true;
+                for (j = pos; j < e && ok; j++) if (j != i && copyHazard(&ops[i], &ops[j])) ok = false;
+                if (ok) { pick = i; break; }
+            }
+            if (pick != pos) { struct rage2d_op t = ops[pos]; ops[pos] = ops[pick]; ops[pick] = t; }
+        }
+        s = e;
+    }
+}
+
 /* ---- the client ---- */
 bool RageLT2DClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
 {
     if (type != 2) return false;
     if (!super::initWithTask(owningTask, securityID, type)) return false;
-    fDev = 0; fCtxBuf = 0; fOps = 0; fLock = 0; fCur = 0; fHanded = false; fSubmits = fRefusedBufs = fExecuted = 0;
+    fDev = 0; fCtxBuf = 0; fOps = 0; fLock = 0; fCur = 0; fHanded = false; fSubmits = fRefusedBufs = fExecuted = 0; fSurfId = 0;
     { uint32_t k; for (k = 0; k < RAGE2D_RING; k++) fRing[k] = 0; }
     rage2d_shadow_init(&fShadow);
     return true;
@@ -116,7 +143,7 @@ bool RageLT2DClient::start(IOService *provider)
 #define M(i, fn, kind, nin, nout) do { IOExternalMethod e = { (IOService *)0, (IOMethod)&RageLT2DClient::fn, kind, nin, nout }; fMethods[i] = e; } while (0)
     M(0,  mSetSurface,     kIOUCScalarIStructO, 2, 0x30);          /* set_surface (id, mode) -> 0x30-byte buffer info */
     M(1,  mGetConfig,      kIOUCScalarIScalarO, 0, 2);             /* get_config */
-    M(2,  mSetSurface,     kIOUCScalarIStructO, 2, 0x30);          /* get_surface_info: same lookup, no state change (we have no state to change) */
+    M(2,  mGetSurfaceInfo, kIOUCScalarIStructO, 2, 0x30);          /* get_surface_info: same lookup, no binding */
     M(3,  mSwap,           kIOUCScalarIScalarO, 1, 1);             /* swap_surface */
     M(4,  mUnsupported3,   kIOUCScalarIScalarO, 3, 0);             /* scale_surface */
     M(5,  mLockMemory,     kIOUCScalarIScalarO, 1, 2);             /* lock_memory */
@@ -174,6 +201,36 @@ IOReturn RageLT2DClient::process(IOBufferMemoryDescriptor *b)
     if (rc) { fRefusedBufs++; LOG("2D: command buffer refused (%d), %u refused so far\n", rc, (unsigned)fRefusedBufs); return kIOReturnBadArgument; }
     fSubmits++;
     { uint32_t i; for (i = 0; i < nops; i++) { if (fOps[i].type == RAGE2D_OP_FILL) { gFills++; if (fOps[i].cmp) gCmpFills++; } else if (fOps[i].type == RAGE2D_OP_COPY) gCopies++; else gLines++; } }
+    if (fSurfId && nops) {   /* the destination is a QE surface: its ops are in surface coordinates (origin = the shape's x,y), the engine works on the display */
+        uint32_t xy = 0, wh = 0, sg = 0, k, m = 0; int32_t ox, oy, sw, sh, W = (int32_t)d.w, H = (int32_t)d.h;
+        if (fDev->surfBoundsById(fSurfId, &xy, &wh, &sg)) { fRefusedBufs++; LOG("2D: surface %u has no shape: buffer dropped\n", (unsigned)fSurfId); return kIOReturnNotReady; }
+        ox = (int16_t)(xy & 0xffffu); oy = (int16_t)(xy >> 16); sw = (int32_t)(wh & 0xffffu); sh = (int32_t)(wh >> 16);
+        for (k = 0; k < nops; k++) {
+            struct rage2d_op *o = &fOps[k]; int32_t x0, y0, x1, y1;
+            if (o->type == RAGE2D_OP_LINE) continue;                               /* lines are not clipped to a surface rectangle here: drop (WindowServer sends none) */
+            if (o->type == RAGE2D_OP_FILL) {
+                x0 = o->x + ox; y0 = o->y + oy; x1 = x0 + o->w; y1 = y0 + o->h;
+                if (x0 < ox) x0 = ox; if (y0 < oy) y0 = oy; if (x1 > ox + sw) x1 = ox + sw; if (y1 > oy + sh) y1 = oy + sh;
+                if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
+                if (x1 <= x0 || y1 <= y0) continue;
+                o->x = x0; o->y = y0; o->w = x1 - x0; o->h = y1 - y0;
+            } else {   /* COPY: destination rectangle in surface coordinates; the source is in display coordinates (op 0x09) or in the destination's own (op 0x0d) */
+                int32_t dx = o->x + ox, dy = o->y + oy, sx = o->sdisp ? o->sx : o->sx + ox, sy = o->sdisp ? o->sy : o->sy + oy, w = o->w, h = o->h;
+                x0 = dx; y0 = dy; x1 = dx + w; y1 = dy + h;                          /* the destination stays inside the surface rectangle and the display; the source inside the display */
+                if (x0 < ox) x0 = ox; if (y0 < oy) y0 = oy; if (x1 > ox + sw) x1 = ox + sw; if (y1 > oy + sh) y1 = oy + sh;
+                if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
+                if (x0 - dx + sx < 0) x0 = dx - sx; if (y0 - dy + sy < 0) y0 = dy - sy;
+                if (x1 - dx + sx > W) x1 = W + dx - sx; if (y1 - dy + sy > H) y1 = H + dy - sy;
+                if (x1 <= x0 || y1 <= y0) continue;
+                o->sx = sx + (x0 - dx); o->sy = sy + (y0 - dy); o->x = x0; o->y = y0; o->w = x1 - x0; o->h = y1 - y0;
+                o->xrev = (o->x > o->sx); o->yrev = (o->y > o->sy);
+            }
+            fOps[m++] = *o;
+        }
+        { static unsigned nl; if (nl < 40u) { nl++; LOG("2D: surface %u shape %d,%d %dx%d: %u ops -> %u\n", (unsigned)fSurfId, (int)ox, (int)oy, (int)sw, (int)sh, (unsigned)nops, (unsigned)m); } }
+        nops = m;
+    }
+    if (nops > 1) orderCopyRuns(fOps, nops);
     if (nops) { IOReturn e = fDev->exec2D(fOps, nops); if (e) return e; fExecuted += nops; }
     fDev->setProperty("Rage2DFills", (unsigned long long)gFills, 32); fDev->setProperty("Rage2DCopies", (unsigned long long)gCopies, 32); fDev->setProperty("Rage2DLines", (unsigned long long)gLines, 32); fDev->setProperty("Rage2DKeyedFills", (unsigned long long)gCmpFills, 32);
     fDev->setProperty("Rage2DBufs", (unsigned long long)fSubmits, 32); fDev->setProperty("Rage2DOps", (unsigned long long)fExecuted, 32); fDev->setProperty("Rage2DRefused", (unsigned long long)fRefusedBufs, 32);   /* ioreg visibility for rig checks */
@@ -197,19 +254,29 @@ IOReturn RageLT2DClient::clientMemoryForType(UInt32 type, UInt32 *options, IOMem
 }
 
 /* ---- selectors ---- */
-IOReturn RageLT2DClient::mSetSurface(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize)
+IOReturn RageLT2DClient::mSetSurface(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize) { return bindOrInfo(id, mode, out, outSize, true); }
+IOReturn RageLT2DClient::mGetSurfaceInfo(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize) { return bindOrInfo(id, mode, out, outSize, false); }
+/* set_surface / get_surface_info.  Mode bit 0x800 = surface-backed: id is an IOAccel surface id (WindowServer binds the blitter to the QE display surface, whose shape rectangle is the
+ * destination: ops are in surface coordinates, the buffer info reports the shape's size).  Otherwise id is a display index.  The surface has no VRAM of its own here: it is a rectangle of the
+ * display (the GL side draws into the display the same way), so binding records the id and process() maps the ops onto the display. */
+IOReturn RageLT2DClient::bindOrInfo(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize, bool bind)
 {
-    struct rage_display d; uint32_t gen, pix; uint32_t *o = (uint32_t *)out;
-    LOG("2D: set_surface id %u mode 0x%x outSize %u\n", (unsigned)id, (unsigned)mode, (unsigned)*outSize);
+    struct rage_display d; uint32_t gen, pix, sw, sh; uint32_t *o = (uint32_t *)out; uint32_t newSurf = 0;
+    LOG("2D: set_surface id %u mode 0x%x outSize %u bind %d\n", (unsigned)id, (unsigned)mode, (unsigned)*outSize, (int)bind);
     if (!fDev || *outSize != 0x30) return kIOReturnBadArgument;
-    if (mode & 0x800u) return kIOReturnBadArgument;                       /* surface-backed 2D is not provided (first scope: display destinations) */
-    if (id != 0) return kIOReturnBadArgument;                             /* one display, index 0 */
     if (fDev->displayInfo(&d, &gen) || !d.w) return kIOReturnNotReady;
+    sw = d.w; sh = d.h;
+    if ((mode & 0x800u) && id != 0) {
+        uint32_t xy = 0, wh = 0, sg = 0;
+        if (fDev->surfBoundsById(id, &xy, &wh, &sg)) return kIOReturnBadArgument;      /* no such surface (or no shape yet): stock's 0x2c2 */
+        newSurf = id; sw = wh & 0xffffu; sh = wh >> 16;
+    } else if (id != 0) return kIOReturnBadArgument;                      /* one display, index 0 */
+    if (bind) fSurfId = newSurf;
     pix = d.depth == 6 ? 6u : d.depth == 3 ? 3u : d.depth == 4 ? 4u : 2u;
     memset(out, 0, 0x30);
     o[0] = 0;                                                           /* x, y (shorts) */
-    o[1] = (d.w << 16) | (d.h & 0xffffu);                                /* +4 short w, +6 short h */
-    o[2] = d.w; o[3] = d.h;                                              /* +8 long w, +0xc long h */
+    o[1] = (sw << 16) | (sh & 0xffffu);                                  /* +4 short w, +6 short h */
+    o[2] = sw; o[3] = sh;                                                /* +8 long w, +0xc long h */
     o[4] = d.pitch_px;                                                   /* +0x10 pitch (units not established; pixels) */
     o[7] = 0;                                                           /* +0x1c */
     o[8] = 1;                                                           /* +0x20 */

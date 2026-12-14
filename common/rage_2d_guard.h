@@ -21,17 +21,19 @@ struct rage2d_op {
     uint32_t cmp, cmp_clr, cmp_msk;  /* FILL: CLR_CMP_CNTL value {0,4,5} and its colour/mask (0 = no compare) */
     uint32_t dcntl, major, minor;    /* LINE: DST_CNTL (bit0 X_DIR, bit1 Y_DIR, bit2 Y_MAJOR), major = length-1, minor */
     uint32_t xrev, yrev;      /* COPY: the kernel must walk right-to-left / bottom-to-top (destination coordinate > source on that axis, signed) */
+    uint32_t sdisp;           /* COPY: the source is in DISPLAY coordinates (op 0x09, copy from the display) rather than in the destination's own (op 0x0d); matters only when the destination is a QE surface */
 };
 
 /* Shadow register file: persists across buffers of one context (a preamble and its trigger can sit in different buffers). */
 struct rage2d_shadow {
     uint32_t dst_y_x, src_y_x, src_width1, dst_cntl, src_cntl, dp_src, dp_mix, frgd, bkgd, pat0, pat1;
     uint32_t cmp_clr, cmp_msk, cmp_cntl, bres_err, bres_inc, bres_dec;
+    uint32_t src_disp;        /* the packet being decoded is a 0x09 copy-from-display */
 };
 static inline void rage2d_shadow_init(struct rage2d_shadow *s)
 {
     s->dst_y_x = s->src_y_x = s->src_width1 = 0; s->dst_cntl = 3; s->src_cntl = 0; s->dp_src = 0; s->dp_mix = 0x00070003u;
-    s->frgd = s->bkgd = s->pat0 = s->pat1 = 0; s->cmp_clr = 0; s->cmp_msk = 0xffffffffu; s->cmp_cntl = 0; s->bres_err = s->bres_inc = s->bres_dec = 0;
+    s->frgd = s->bkgd = s->pat0 = s->pat1 = 0; s->cmp_clr = 0; s->cmp_msk = 0xffffffffu; s->cmp_cntl = 0; s->bres_err = s->bres_inc = s->bres_dec = 0; s->src_disp = 0;
 }
 
 #define RAGE2D_MAXDIM 0x3fff
@@ -82,7 +84,7 @@ static inline int rage2d_trigger_rect(const struct rage2d_shadow *s, uint32_t v,
         if (x1 <= x0 || y1 <= y0) return 0;
         if (*n >= max_ops) return RAGE2D_E_FULL;
         o = &ops[(*n)++]; o->type = RAGE2D_OP_FILL; o->x = x0; o->y = y0; o->w = x1 - x0; o->h = y1 - y0; o->sx = o->sy = 0; o->color = s->frgd;
-        o->cmp = s->cmp_cntl; o->cmp_clr = s->cmp_clr; o->cmp_msk = s->cmp_msk; o->dcntl = o->major = o->minor = o->xrev = o->yrev = 0;
+        o->cmp = s->cmp_cntl; o->cmp_clr = s->cmp_clr; o->cmp_msk = s->cmp_msk; o->dcntl = o->major = o->minor = o->xrev = o->yrev = o->sdisp = 0;
         return 0;
     }
     if (s->dp_src == 0x300u) {
@@ -100,7 +102,7 @@ static inline int rage2d_trigger_rect(const struct rage2d_shadow *s, uint32_t v,
         if (*n >= max_ops) return RAGE2D_E_FULL;
         o = &ops[(*n)++]; o->type = RAGE2D_OP_COPY; o->sx = sxl + x0; o->sy = syt + y0; o->x = dxl + x0; o->y = dyt + y0; o->w = x1 - x0; o->h = y1 - y0;
         o->color = 0; o->cmp = o->cmp_clr = o->cmp_msk = 0; o->dcntl = o->major = o->minor = 0;
-        o->xrev = (o->x > o->sx); o->yrev = (o->y > o->sy);                              /* kernel walk direction from the CLIPPED coordinates, signed compares */
+        o->sdisp = s->src_disp; o->xrev = (o->x > o->sx); o->yrev = (o->y > o->sy);                              /* kernel walk direction from the CLIPPED coordinates, signed compares */
         return 0;
     }
     return RAGE2D_E_TRIG;
@@ -125,7 +127,7 @@ static inline int rage2d_trigger_line(const struct rage2d_shadow *s, uint32_t v,
     if (x0 < 0 || y0 < 0 || x0 >= W || y0 >= H || major > (uint32_t)(W > H ? W : H)) return RAGE2D_E_VAL;
     if (*n >= max_ops) return RAGE2D_E_FULL;
     o = &ops[(*n)++]; o->type = RAGE2D_OP_LINE; o->x = x0; o->y = y0; o->w = o->h = o->sx = o->sy = 0; o->color = s->frgd;
-    o->cmp = o->cmp_clr = o->cmp_msk = 0; o->dcntl = cn; o->major = major; o->minor = minor; o->xrev = o->yrev = 0;
+    o->cmp = o->cmp_clr = o->cmp_msk = 0; o->dcntl = cn; o->major = major; o->minor = minor; o->xrev = o->yrev = o->sdisp = 0;
     return 0;
 }
 
@@ -144,6 +146,7 @@ static inline int rage2d_validate(const uint32_t *w, uint32_t nw, struct rage2d_
         if (op != 0x00u && op != 0x09u && op != 0x0du) { rc = RAGE2D_E_HDR; goto fail; }   /* 0x02 (present) needs a bound surface: refused */
         if (len < 1 || len > nw - pos) { rc = RAGE2D_E_LEN; goto fail; }
         payload = len - 1; start = pos + 1;
+        if (op != 0x00u) s.src_disp = (op == 0x09u);
         if (op != 0x00u) {
             if (payload < 1 || ((payload - 1) & 1u)) { rc = RAGE2D_E_LEN; goto fail; }
             if (w[start] != (op == 0x0du ? 0u : display_idx)) { rc = RAGE2D_E_VAL; goto fail; }   /* 0x0d carries word1 = 0, 0x09 the framebuffer index */

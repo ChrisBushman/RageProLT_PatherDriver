@@ -31,6 +31,8 @@ class RageLT2DClient : public IOUserClient
     uint32_t                      fWords[RAGE2D_BUFBYTES / 4];   /* the kernel's private copy of a command buffer */
     struct rage2d_op             *fOps;
     uint32_t                      fSubmits, fRefusedBufs, fExecuted;
+    uint32_t                      fSurfId;             /* 0 = the destination is the display; else the QE (IOAccel) surface id bound by set_surface mode 0x800: its shape rectangle is the destination */
+    IOReturn bindOrInfo(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize, bool bind);
 
     void     initBuffer(IOBufferMemoryDescriptor *b);
     IOReturn process(IOBufferMemoryDescriptor *b);
@@ -45,6 +47,7 @@ public:
     virtual IOReturn clientMemoryForType(UInt32 type, UInt32 *options, IOMemoryDescriptor **memory);
 
     IOReturn mSetSurface(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize);
+    IOReturn mGetSurfaceInfo(UInt32 id, UInt32 mode, void *out, IOByteCount *outSize);
     IOReturn mGetConfig(UInt32 *a, UInt32 *b);
     IOReturn mSwap(UInt32 ignored, UInt32 *out);
     IOReturn mLockMemory(UInt32 ignored, UInt32 *o0, UInt32 *o1);
