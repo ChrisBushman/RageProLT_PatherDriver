@@ -177,7 +177,7 @@ IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align
     if (rc) {                                                   /* snapshot of how full VRAM was: free bytes and the biggest contiguous gap */
         uint32_t i, prev = 0, fr = 0, big = 0;
         for (i = 0; i <= fVram.n; i++) { uint32_t e = i < fVram.n ? fVram.e[i].off : RAGE_VRAM_USABLE_END; if (e > prev) { fr += e - prev; if (e - prev > big) big = e - prev; } if (i < fVram.n) prev = fVram.e[i].off + fVram.e[i].len; }
-        fDiagAllocFail++;
+        fDiagAllocFail++; if (length >= 0x100000u) fDiagSurfFail++;     /* display-sized: a Quartz Extreme compose target or Z buffer that did not fit */
         IOLockUnlock(fLock);
         publishDiag(length, fr, big);
         logEvent(RAGE_EV_VRAM_ALLOC, owner, length, align, 0xffffffffu, 1u, nv);
@@ -286,6 +286,6 @@ void RageLTDevice::publishDiag(uint32_t allocLen, uint32_t freeBytes, uint32_t b
         setProperty("RQfailLen", (unsigned long long)allocLen, 32); setProperty("RQfailFree", (unsigned long long)freeBytes, 32); setProperty("RQfailGap", (unsigned long long)bigGap, 32);
         if (nlog++ < 20u) IOLog("RageLT: VRAM alloc failed: %u bytes wanted, %u free, biggest gap %u (failure #%u)\n", (unsigned)allocLen, (unsigned)freeBytes, (unsigned)bigGap, (unsigned)fDiagAllocFail);
     }
-    setProperty("RQallocFail", (unsigned long long)fDiagAllocFail, 32); setProperty("RQstale", (unsigned long long)fDiagStale, 32);
+    setProperty("RQsurfFail", (unsigned long long)fDiagSurfFail, 32); setProperty("RQallocFail", (unsigned long long)fDiagAllocFail, 32); setProperty("RQstale", (unsigned long long)fDiagStale, 32);
     setProperty("RQnotReady", (unsigned long long)fDiagNotReady, 32); setProperty("RQrevoked", (unsigned long long)fDiagRevoked, 32);
 }

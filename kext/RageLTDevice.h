@@ -73,7 +73,7 @@ class RageLTDevice : public ATIRagePro
     uint32_t               fNextOwner;
     bool                 fEngineLive;  /* false until a later phase turns the engine on; the validated write path is dormant until then */
     uint32_t               fRefused;     /* batches refused by the guard (diagnostic) */
-    uint32_t               fDiagAllocFail, fDiagStale, fDiagNotReady, fDiagRevoked;   /* failure counters published as RQ* ioreg properties (diagnostics for intermittent QE glitches) */
+    uint32_t               fDiagSurfFail, fDiagAllocFail, fDiagStale, fDiagNotReady, fDiagRevoked;   /* failure counters published as RQ* ioreg properties (diagnostics for intermittent QE glitches) */
     void                   publishDiag(uint32_t allocLen, uint32_t freeBytes, uint32_t bigGap);
     bool                 fDispReserved; /* scanout + cursor block reserved in the allocator (done once, permanent) */
     struct rage_ctx      fCtx[RAGE_MAX_CTX];
