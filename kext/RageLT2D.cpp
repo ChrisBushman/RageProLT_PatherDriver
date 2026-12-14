@@ -227,7 +227,6 @@ IOReturn RageLT2DClient::process(IOBufferMemoryDescriptor *b)
             }
             fOps[m++] = *o;
         }
-        { static unsigned nl; if (nl < 40u) { nl++; LOG("2D: surface %u shape %d,%d %dx%d: %u ops -> %u\n", (unsigned)fSurfId, (int)ox, (int)oy, (int)sw, (int)sh, (unsigned)nops, (unsigned)m); } }
         nops = m;
     }
     if (nops > 1) orderCopyRuns(fOps, nops);

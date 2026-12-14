@@ -198,6 +198,37 @@ void RageLTDevice::vsyncWait(void)
 #define RAGE_FLUSH_DST_CACHE() do { if (fScratch) { volatile uint8_t *v_ = (volatile uint8_t *)fMap->getVirtualAddress(); uint32_t t_ = OSReadLittleInt32((void *)v_, fScratch); \
     OSWriteLittleInt32((void *)v_, fScratch, t_); __asm__ volatile("sync" ::: "memory"); (void)OSReadLittleInt32((void *)v_, fScratch); __asm__ volatile("sync" ::: "memory"); } } while (0)
 
+/* QE update timing probe.  Start = WindowServer sets the surface shape (just before it attaches and draws), end = the flush that follows once the engine is idle.  Records where the beam is
+ * relative to the dirty rows, how long the update took and whether the beam crossed the dirty rows while it ran (an update the beam crosses can show intermediate states = flicker).
+ * Results are published as ioreg properties RQn (updates) RQx (crossed) RQs (started with the beam inside the rows) RQmax (us) RQh0..5 (duration histogram <1,<2,<4,<8,<16,>=16 ms) and a ring RQa/RQb 0..15. */
+void RageLTDevice::updBegin(int32_t y0, int32_t h)
+{
+    AbsoluteTime t; uint64_t ns;
+    if (!fEngineLive || h <= 0) return;
+    clock_get_uptime(&t); absolutetime_to_nanoseconds(t, &ns);
+    fUpdL0 = (eng_rd(fRegs, MACH64_CRTC_VLINE_CRNT_VLINE) >> 16) & 0x7ffu; fUpdT0 = ns; fUpdY0 = (uint32_t)(y0 < 0 ? 0 : y0); fUpdY1 = fUpdY0 + (uint32_t)h; fUpdOpen = 1;
+}
+void RageLTDevice::updEnd(void)
+{
+    AbsoluteTime t; uint64_t ns, dt; uint32_t l1, vt, u1, us, b, crossed, k; char nm[12];
+    if (!fUpdOpen) return;
+    fUpdOpen = 0;
+    clock_get_uptime(&t); absolutetime_to_nanoseconds(t, &ns); dt = ns - fUpdT0; us = (uint32_t)(dt / 1000ull);
+    l1 = (eng_rd(fRegs, MACH64_CRTC_VLINE_CRNT_VLINE) >> 16) & 0x7ffu;
+    vt = (eng_rd(fRegs, MACH64_CRTC_V_TOTAL_DISP) & 0x7ffu) + 1u;
+    u1 = l1 >= fUpdL0 ? l1 : l1 + vt;
+    crossed = (us >= 16000u) || (fUpdL0 < fUpdY1 && u1 >= fUpdY0) || (u1 >= vt + fUpdY0 && fUpdL0 < vt + fUpdY1);
+    fUpdN++; if (crossed) fUpdX++; if (fUpdL0 >= fUpdY0 && fUpdL0 < fUpdY1) fUpdS++;
+    if (us > fUpdMaxUs) fUpdMaxUs = us;
+    b = us < 1000u ? 0u : us < 2000u ? 1u : us < 4000u ? 2u : us < 8000u ? 3u : us < 16000u ? 4u : 5u; fUpdHist[b]++;
+    k = fUpdRing++ & 15u;
+    nm[0]='R'; nm[1]='Q'; nm[2]='a'; nm[3]=(char)('0' + (k / 10)); nm[4]=(char)('0' + (k % 10)); nm[5]=0;
+    setProperty(nm, (unsigned long long)(((unsigned long long)us << 32) | ((unsigned long long)fUpdL0 << 16) | (unsigned long long)u1), 64);
+    nm[2]='b'; setProperty(nm, (unsigned long long)(((unsigned long long)fUpdY0 << 16) | (unsigned long long)fUpdY1), 64);
+    setProperty("RQn", (unsigned long long)fUpdN, 32); setProperty("RQx", (unsigned long long)fUpdX, 32); setProperty("RQs", (unsigned long long)fUpdS, 32); setProperty("RQmax", (unsigned long long)fUpdMaxUs, 32);
+    for (k = 0; k < 6; k++) { nm[0]='R'; nm[1]='Q'; nm[2]='h'; nm[3]=(char)('0' + k); nm[4]=0; setProperty(nm, (unsigned long long)fUpdHist[k], 32); }
+}
+
 /* Present, general form.  Same-format 1:1 = the 2D engine's raw blit.  Anything else (the target and the scanout differ in pixel size, or the destination rectangle is a different size
  * = scaled present) = a textured quad of the 3D engine reading the target as a SQUARE power-of-two texture (the bundle allocates the target with a power-of-two pitch when it needs this).
  * The engine converts between pixel formats itself.  scale3d: nearest for the 1:1 conversion, bilinear when scaling and filter != 0.  Both write the scanout only inside the
@@ -211,6 +242,7 @@ IOReturn RageLTDevice::presentEx(uint32_t owner, uint32_t sx, uint32_t sy, uint3
     d = fDisp;
     if (c.tgt_scan) {                                                                  /* the target IS the scanout (front-buffer rendering): there is nothing to copy, and a self-blit would be undefined ... */
         if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }              /* ... but the frame is not on the screen until the engine is idle and its destination pixel cache is written back (see RAGE_FLUSH_DST_CACHE): */
+        updEnd();
         RAGE_FLUSH_DST_CACHE();                                                        /* without this the last primitives of every flush stay in the cache and show up only when later drawing pushes them out (stale dock icons) */
         IOLockUnlock(fLock); return kIOReturnSuccess;
     }
@@ -269,6 +301,33 @@ IOReturn RageLTDevice::swapTarget(uint32_t owner, uint32_t dstOff)
     { struct rage_ctx *p = ctxFor(owner, false); if (p) p->tgt_off = dstOff; }        /* the other block is the target from now on (the copy above is in flight; later submits are ordered after it) */
     (void)++fFenceSubmitted;
     rc = RAGE_OP_DONE(fFenceSubmitted);
+    IOLockUnlock(fLock);
+    return rc;
+}
+
+/* Scanout -> target, the reverse of presentEx's same-format raw copy (2D-engine blit between two VRAM surfaces).  The rectangle is clipped to the scanout (source) and to the target
+ * (destination), both shifting the other side.  A scanout target (setScanoutTarget) is refused: it would be a self-blit. */
+IOReturn RageLTDevice::copyFromScanout(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
+{
+    struct rage_ctx c; struct rage_display d; IOReturn rc; uint32_t seq, pixw;
+    if (!fEngineLive || (fModeGen & 1u)) return kIOReturnNotReady;
+    IOLockLock(fLock);
+    { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
+    d = fDisp;
+    if (c.tgt_scan || !fDispReserved || (d.depth != 3 && d.depth != 4 && d.depth != 6) || c.tgt_bpp != d.bpp) { IOLockUnlock(fLock); return kIOReturnUnsupported; }
+    if (d.bpp == 2 && (c.tgt_555 != 0) != (d.depth == 3)) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (!w || !h || sx >= d.w || sy >= d.h || dx >= c.tgt_w || dy >= c.tgt_h) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+    if (w > d.w - sx) w = d.w - sx;
+    if (h > d.h - sy) h = d.h - sy;
+    if (w > c.tgt_w - dx) w = c.tgt_w - dx;
+    if (h > c.tgt_h - dy) h = c.tgt_h - dy;
+    pixw = d.depth == 6 ? RAGE_PIXW_8888 : d.depth == 3 ? RAGE_PIXW_555 : RAGE_PIXW_565;
+    if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    RAGE_FLUSH_DST_CACHE();
+    rc = (IOReturn)eng_blit(fRegs, pixw, d.base, d.pitch_px, c.tgt_off, c.tgt_pitch, sx, sy, dx, dy, w, h, ((c.tgt_w - 1u) << 16), ((c.tgt_h - 1u) << 16));
+    if (rc) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    seq = ++fFenceSubmitted;
+    rc = RAGE_OP_DONE(seq);
     IOLockUnlock(fLock);
     return rc;
 }

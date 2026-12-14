@@ -39,6 +39,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_SET_TARGET,  selSetTarget,  kIOUCScalarIScalarO, 5, 0);
     M(RAGE_GL_SET_TARGET_SCANOUT, selSetTargetScanout, kIOUCScalarIScalarO, 0, 0);
     M(RAGE_GL_SURF_BOUNDS, selSurfBounds, kIOUCScalarIScalarO, 1, 3);
+    M(RAGE_GL_SURF_RECT,   selSurfRect,   kIOUCScalarIScalarO, 2, 3);
     M(RAGE_GL_SET_SCISSOR, selSetScissor, kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_SET_Z,       selSetZ,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_FILL,        selFill,       kIOUCScalarIScalarO, 5, 0);
@@ -47,6 +48,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_TEX_BLOCKS,  selTexBlocks,  kIOUCScalarIScalarO, 2, 2);
     M(RAGE_GL_FENCE,       selFence,      kIOUCScalarIScalarO, 1, 1);
     M(RAGE_GL_PRESENT,     selPresent,    kIOUCScalarIScalarO, 6, 0);
+    M(RAGE_GL_COPY_FROM_SCANOUT, selCopyFromScanout, kIOUCScalarIScalarO, 6, 0);
     M(RAGE_GL_VRAM_WRITE,  selVramWrite,  kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_VRAM_READ,   selVramRead,   kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_VRAM_WRITE_ROWS, selVramWriteRows, kIOUCScalarIScalarO, 6, 0);
@@ -149,6 +151,8 @@ IOReturn RageLTGLClient::selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *cou
 IOReturn RageLTGLClient::selSetTarget(uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h)
 { return fDev ? fDev->setRenderTarget(fOwner, off, pitch, bpp, w, h) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSetTargetScanout(void) { return fDev ? fDev->setScanoutTarget(fOwner) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selSurfRect(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count)
+{ return fDev ? fDev->surfRectById(id, idx, xy, wh, count) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSurfBounds(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen)
 { return fDev ? fDev->surfBoundsById(id, xy, wh, gen) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSetScissor(uint32_t l, uint32_t r, uint32_t t, uint32_t b)
@@ -206,6 +210,9 @@ IOReturn RageLTGLClient::selFence(uint32_t seq, uint32_t *completed)
 
 IOReturn RageLTGLClient::selPresent(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
 { return fDev ? fDev->present(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
+
+IOReturn RageLTGLClient::selCopyFromScanout(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
+{ return fDev ? fDev->copyFromScanout(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selVramWrite(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags)
 {

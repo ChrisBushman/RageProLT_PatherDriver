@@ -60,6 +60,10 @@ class RageLTDevice : public ATIRagePro
     IOPCIDevice         *fPCI;
     IODeviceMemory      *fFB;          /* BAR0: 8 MB VRAM + the register file in its top 2 KB */
     IOMemoryMap         *fMap;
+    /* QE update timing probe (beam vs dirty rectangle): start = shape set, end = flush after the engine is idle */
+    uint64_t            fUpdT0; uint32_t fUpdL0, fUpdY0, fUpdY1, fUpdOpen, fUpdN, fUpdX, fUpdS, fUpdMaxUs, fUpdHist[6], fUpdRing;
+    void                updBegin(int32_t y0, int32_t h);
+    void                updEnd(void);
     uint32_t            fVsync, fVsyncCalls, fVsyncInVbl, fVsyncTimeouts, fVsyncSleeps, fVsyncMarginUs; uint64_t fVsyncNs;   /* v-sync experiment (RAGE_GL_CONFIG key 9: 0 off, 1 poll for the start of vertical blank before a present) */
     void                vsyncWait(void);                  /* fLock held */
     IOMemoryMap         *fWCMap;            /* RAGE_VRAM_WC (default 1, config/features.h): second, write-combined mapping of VRAM used only for vramCopyIn's data stores; registers stay in fMap */
@@ -126,6 +130,7 @@ public:
     void         releaseOwner(uint32_t owner);
     IOReturn     vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch = 0);
     IOReturn     vramFree(uint32_t owner, uint32_t offset, uint32_t epoch = RAGE_EPOCH_ANY);
+    IOReturn     surfRectById(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count);   /* RAGE_GL_SURF_RECT */
     IOReturn     surfBoundsById(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen);   /* RAGE_GL_SURF_BOUNDS */
     IOReturn     texBlocks(uint32_t owner, uint32_t *list, uint32_t cap, uint32_t *count, uint32_t *epoch);   /* RAGE_GL_TEX_BLOCKS */
     uint32_t     fBindClock;                                                                                 /* counts SUBMIT_EX calls: the age unit of the reclaim planner */
@@ -144,6 +149,7 @@ public:
     IOReturn     fillRect(uint32_t owner, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color565);
     IOReturn     present(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn     swapTarget(uint32_t owner, uint32_t dstOff);
+    IOReturn     copyFromScanout(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);   /* RAGE_GL_COPY_FROM_SCANOUT */
     IOReturn     presentEx(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t filter);
     void                vsyncConfig(uint32_t key, uint32_t v) { if (key == 10) fVsyncMarginUs = v; else fVsync = v; }       /* v-sync experiment, RAGE_GL_CONFIG key 9 */
     void         quadConfig(uint32_t key, uint32_t value);

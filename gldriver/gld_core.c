@@ -172,21 +172,33 @@ static int build_surface_impl(gld_context *ctx)
          * composites layer by layer onto the desktop, painted a black desktop.  So a single-buffered, un-scaled, full-screen context renders into the display block itself
          * (RAGE_GL_SET_TARGET_SCANOUT); if the kernel does not offer it (older kext) the private-target path below is used as before. */
         p->direct = 0;
-        if (!p->win_mode && !p->offscreen && !p->dbuf && !p->fs_scale && !p->bk_scale && dw && dh && (p->surf_mode || (p->fb_w == dw && p->fb_h == dh)) && (dbpp == 2u || dbpp == 4u) && !getenv("RAGE_NO_DIRECT")) {
+        p->qe_priv = 0; p->qe_dirty = 0; p->qe_need = 0;
+        if (p->surf_mode && !p->win_mode && !p->offscreen && dw && dh && (dbpp == 2u || dbpp == 4u) && access("/Library/RageProLT/qe-compose", F_OK) == 0) {
+            /* Off-screen compose: the layers of one update (desktop tiles, bar, icons) are drawn into a private display-sized target (same addressing as the display, so the origin/scissor logic is
+             * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  /Library/RageProLT/qe-compose enables it (EXPERIMENT, off by default).  The target is pre-filled with the screen rectangle (rgb_copy_from_scanout) so
+             * that pixels the update does not draw (a 2D window-move copy has already moved them on the display) survive the blit back. */
+            p->rb.pot_pitch = 0;
+            rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);
+            if (!rc) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
+            if (!rc) {   /* the update draws the shape's REGION (not the whole bounds: a 2D window-move copy fills the rest on the display); copy those rectangles in, and blit only them back */
+                uint32_t cnt = 0, ri; int rx, ry, rw, rh;
+                p->qe_rn = 0;
+                if (rgb_surf_rect(&p->rb, p->surf_id, 0, &rx, &ry, &rw, &rh, &cnt) || cnt == 0 || cnt > 16u) { rx = (int)p->sx; ry = (int)p->sy; rw = (int)p->fb_w; rh = (int)p->fb_h; cnt = 1; }
+                for (ri = 0; ri < cnt && !rc && p->qe_rn < 16; ri++) {
+                    if (ri && rgb_surf_rect(&p->rb, p->surf_id, ri, &rx, &ry, &rw, &rh, &cnt)) { rc = -1; break; }
+                    if (rx < 0) { rw += rx; rx = 0; } if (ry < 0) { rh += ry; ry = 0; }
+                    if (rx + rw > (int)dw) rw = (int)dw - rx; if (ry + rh > (int)dh) rh = (int)dh - ry;
+                    if (rw <= 0 || rh <= 0) continue;
+                    p->qe_r[p->qe_rn][0] = rx; p->qe_r[p->qe_rn][1] = ry; p->qe_r[p->qe_rn][2] = rw; p->qe_r[p->qe_rn][3] = rh; p->qe_rn++;
+                }
+            }
+            if (!rc) { p->qe_priv = 1; p->qe_need = 1; } else { rgb_release(&p->rb); rc = 0; }   /* refused (old kext, no VRAM): draw on the live display instead */
+        }
+        if (!p->qe_priv && !p->win_mode && !p->offscreen && !p->dbuf && !p->fs_scale && !p->bk_scale && dw && dh && (p->surf_mode || (p->fb_w == dw && p->fb_h == dh)) && (dbpp == 2u || dbpp == 4u) && !getenv("RAGE_NO_DIRECT")) {
             rc = rgb_surface_scanout(&p->rb, 1);
             if (!rc) p->direct = 1;
             /* a QE display surface is a sub-rectangle of the scanout target: the hardware clip is that rectangle (the target, scissor and Z stay display-sized and display-addressed) */
             if (!rc && p->surf_mode) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
-        }
-        p->qe_priv = 0; p->qe_dirty = 0;
-        if (p->surf_mode && !p->win_mode && !p->offscreen && dw && dh && (dbpp == 2u || dbpp == 4u) && access("/Library/RageProLT/qe-compose", F_OK) == 0) {
-            /* Off-screen compose: the layers of one update (desktop tiles, bar, icons) are drawn into a private display-sized target (same addressing as the display, so the origin/scissor logic is
-             * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  /Library/RageProLT/qe-compose enables it (EXPERIMENT, off by default: the private target is not pre-filled with the screen,
-             * so it garbles updates that rely on the pixels a 2D window-move copy left on the display; needs a copy-in first). */
-            p->rb.pot_pitch = 0;
-            rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);
-            if (!rc) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
-            if (!rc) p->qe_priv = 1; else rgb_release(&p->rb);
         }
         if (p->surf_mode && !p->direct && !p->qe_priv) { p->surf_mode = 0; p->attached = 0; return 0x2720; }   /* no way to show a display surface from a private target: let GLEngine pick another renderer */
         if (!p->direct && !p->qe_priv) {   int attempt;
@@ -208,7 +220,7 @@ static int build_surface_impl(gld_context *ctx)
     if (p->win_mode) surf_register(p);
     mach64_zs_reset(p);
     p->frame_new = 1;
-    p->init_clear = p->direct ? 0 : 1;            /* a private target is undefined at first and starts cleared; the display block already holds the picture */
+    p->init_clear = (p->direct || p->qe_priv) ? 0 : 1;   /* a private target is undefined at first and starts cleared; the display block already holds the picture, and so does a QE compose target (pre-filled from the screen) */
     p->dirty |= MACH64_DIRTY_STATE;
     return 0;
 }
@@ -328,6 +340,7 @@ void mach64_frame_start(gld_context *ctx)
     glidiff(ctx, "frame_start");
     if (p->frame_new) {
         if (!mach64_mode_check(ctx)) return;
+        if (p->qe_priv && p->qe_need) { int ri; p->qe_need = 0; for (ri = 0; ri < p->qe_rn; ri++) (void)rgb_copy_from_scanout(&p->rb, p->qe_r[ri][0], p->qe_r[ri][1], p->qe_r[ri][2], p->qe_r[ri][3], p->qe_r[ri][0], p->qe_r[ri][1]); }   /* the target starts as what is on screen NOW (after the 2D copy) */
         /* glClear reaches the driver through slot 0x04 (mach64_flush, a2 = the GL_*_BUFFER_BIT mask, found in GLEngine's glClear at 0x4530 which
          * tail-calls ctx[0x78ac]); an app that never clears (Flurry fades the last frame with a quad) keeps its colour buffer, so the frame start
          * only clears a new, undefined surface. */
@@ -519,7 +532,8 @@ static void present_impl(gld_context *ctx)
     mach64_flush_batch(ctx);
     if (!mach64_mode_check(ctx)) return;
     if (p->offscreen) { rgb_fence(&p->rb); mach64_offscreen_flush(p); p->presents++; return; }       /* off-screen: into the app's memory, never onto the scanout */
-    if (p->qe_priv) { if (p->qe_dirty) { p->qe_dirty = 0; (void)rgb_present(&p->rb, (int)p->sx, (int)p->sy, (int)p->fb_w, (int)p->fb_h, (int)p->sx, (int)p->sy); } p->presents++; return; }   /* QE off-screen compose: the finished rectangle goes to the screen in one blit */
+    if (p->qe_priv) {
+        if (p->qe_dirty) { p->qe_dirty = 0; { int ri; for (ri = 0; ri < p->qe_rn; ri++) (void)rgb_present(&p->rb, p->qe_r[ri][0], p->qe_r[ri][1], p->qe_r[ri][2], p->qe_r[ri][3], p->qe_r[ri][0], p->qe_r[ri][1]); } } p->presents++; return; }   /* QE off-screen compose: the finished rectangle goes to the screen in one blit */
     if (p->direct) { (void)rgb_present(&p->rb, 0, 0, 1, 1, 0, 0); p->presents++; return; }   /* the kernel only waits for the engine and flushes its pixel cache: the batch just flushed already drew on the screen */                         /* front-buffer rendering: the batch just flushed already drew on the screen; no copy, and the window server knows these pixels (it composited them) */
     if (!p->win_mode) p->scan_dirty = 1;                              /* full screen: the window server knows nothing of these pixels (see mach64_desktop_refresh) */
     {   static const char *dd = (const char *)1; static unsigned ndump;      /* debug: RAGE_DUMP=<dir> writes the render target (before the present) as a PPM every 25th present, and a line of statistics to <dir>/dump.log */

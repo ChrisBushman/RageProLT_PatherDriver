@@ -59,6 +59,24 @@ IOReturn RageLTDevice::surfBoundsById(uint32_t id, uint32_t *xy, uint32_t *wh, u
     IOLockUnlock(fLock);
     return r;
 }
+/* RAGE_GL_SURF_RECT: rectangle idx of the newest shaped slot's region (the stored full region, else the table's rectangles, else the bounds). */
+IOReturn RageLTDevice::surfRectById(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count)
+{
+    IOReturn r = kIOReturnNotFound; uint32_t k, best = 0;
+    IOLockLock(fLock);
+    for (k = 0; k < RAGE_MAX_SURF; k++) {
+        IOAccelBounds b; uint32_t n;
+        if (!fSurf[k].used || fSurf[k].id != id || fSurf[k].bounds.w <= 0 || fSurf[k].bounds.h <= 0) continue;
+        if (r == kIOReturnSuccess && (int32_t)(fSurf[k].gen - best) <= 0) continue;
+        if (fSurf[k].rgn && fSurf[k].rgnN) { n = fSurf[k].rgnN; if (idx >= n) { r = kIOReturnBadArgument; best = fSurf[k].gen; continue; } b = fSurf[k].rgn[idx]; }
+        else if (fSurf[k].nrects) { n = fSurf[k].nrects; if (idx >= n) { r = kIOReturnBadArgument; best = fSurf[k].gen; continue; } b = fSurf[k].rects[idx]; }
+        else { n = 1; if (idx >= 1) { r = kIOReturnBadArgument; best = fSurf[k].gen; continue; } b = fSurf[k].bounds; }
+        best = fSurf[k].gen; r = kIOReturnSuccess;
+        *xy = ((uint32_t)(uint16_t)b.x) | ((uint32_t)(uint16_t)b.y << 16); *wh = ((uint32_t)(uint16_t)b.w) | ((uint32_t)(uint16_t)b.h << 16); *count = n;
+    }
+    IOLockUnlock(fLock);
+    return r;
+}
 IOReturn RageLTDevice::surfSetShape(int slot, const IOAccelDeviceRegion *rgn, uint32_t size)
 {
     uint32_t n, i;
@@ -82,6 +100,7 @@ IOReturn RageLTDevice::surfSetShape(int slot, const IOAccelDeviceRegion *rgn, ui
         IOLockUnlock(fLock);
         if (old) IOFree(old, oldN * sizeof(IOAccelBounds));
         ovlKeyRefresh();                        /* the video surface: key the overlay to the new visible region */
+        updBegin((int32_t)rgn->bounds.y, (int32_t)rgn->bounds.h);
     }
     return kIOReturnSuccess;
 }

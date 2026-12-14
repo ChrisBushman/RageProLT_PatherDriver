@@ -68,7 +68,12 @@ enum {
                                       * no-op success, RAGE_GL_SWAP_TARGET is refused.  Fails (not ready / unsupported) while the display is not reserved or is not 16/32 bpp; absent on older kexts (the bundle falls back) */
     RAGE_GL_SURF_BOUNDS = 40,  /* QE display surfaces: in 1 {surface id as given in the attach descriptor word 2}, out 3 {x | y << 16, w | h << 16, shape generation}: the bounds WindowServer last set with set_shape on the
                                 * IOAccel surface carrying that id (display-local pixels, y down).  QE renders each update into such a surface: GL viewport (0,0,w,h) = this rectangle of the display.  Fails (not found) if no surface has the id or it has no shape yet */
-    RAGE_GL_SEL_COUNT = 41
+    RAGE_GL_COPY_FROM_SCANOUT = 41, /* in 6 {sx, sy, w, h, dx, dy}: the reverse of PRESENT: scanout rectangle (sx,sy,w,h) -> the same-size rectangle at (dx,dy) of this context's render target, clipped on both sides; same pixel size only
+                                     * (16->16, 32->32).  Used to pre-fill a private QE target with what is on screen so that only the finished update is blitted back.  Absent on older kexts (the call fails) */
+    RAGE_GL_SURF_RECT = 42,    /* QE display surfaces: in 2 {surface id, rectangle index}, out 3 {x | y << 16, w | h << 16, rectangle count}: rectangle `index` of the region WindowServer last set with set_shape on the surface
+                                * carrying that id (display pixels, y down); a shape without rectangles reports one: its bounds.  The region is what the update draws; the rest of the bounds is not drawn (a 2D window-move
+                                * copy fills it), so a private-target present must blit only these rectangles.  Fails (not found) like SURF_BOUNDS */
+    RAGE_GL_SEL_COUNT = 43
 };
 #define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
 #define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */

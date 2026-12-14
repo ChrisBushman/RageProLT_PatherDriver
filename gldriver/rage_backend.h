@@ -49,12 +49,14 @@ int  rgb_fill(rgb_t *b, int x, int y, int w, int h, uint32_t rgb565);
 uint32_t rgb_gen(rgb_t *b);                                         /* current display generation (odd = mode change in progress) */
 int  rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear);   /* target rect -> scanout rect through the 3D engine */
 int  rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp);
+int  rgb_surf_rect(rgb_t *b, uint32_t id, uint32_t idx, int *x, int *y, int *w, int *h, uint32_t *count);   /* rectangle idx of the update's region (display pixels); non-zero = none / old kext */
 int  rgb_surf_bounds(rgb_t *b, uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, uint32_t *gen);   /* QE display surface id -> its current shape bounds (display pixels, y down); non-zero = no such surface / old kext */   /* live scanout size and depth */
 void rgb_release(rgb_t *b);                                         /* free the colour and Z blocks */
 int  rgb_clear_z(rgb_t *b, uint32_t value);                        /* fill the bound Z buffer */
 int  rgb_clear_z_rect(rgb_t *b, int x, int y, int w, int h, uint32_t value);   /* fill a rectangle of it (0.7+ kext; nonzero on an older one) */
 int  rgb_fence(rgb_t *b);                                          /* wait for everything submitted */
 int  rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy);
+int  rgb_copy_from_scanout(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy);   /* scanout rect -> the target (pre-fills a private QE target); nonzero = refused / old kext */
 int  rgb_overlay_wanted(const rgb_t *b, uint32_t src_w);                   /* 1 = use the hardware overlay scaler for a smaller full-screen drawable (kernel feature, width <= 720, not disabled by RAGE_GL_OVERLAY=0) */
 int  rgb_overlay_present(rgb_t *b, uint32_t dw, uint32_t dh);              /* show the finished target through the overlay and make the other block the target; 0 = done, else fall back to the quad */
 void rgb_overlay_off(rgb_t *b);                                            /* hide and disable the overlay (before blocks are freed or the surface rebuilt) */

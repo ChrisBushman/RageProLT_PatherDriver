@@ -108,6 +108,13 @@ uint32_t rgb_gen(rgb_t *b)
 { uint32_t g = 0, f = 0, e = 0, fl = 0; if (CALL(RAGE_GL_INFO, 0, 4, &g, &f, &e, &fl)) return 1u; b->features = f; b->flags = fl; return g; }
 int rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp)
 { uint32_t g, ww, hh, pitch, bb, base; kern_return_t kr = CALL(RAGE_GL_DISPLAY, 0, 6, &g, &ww, &hh, &pitch, &bb, &base); if (kr) return (int)kr; if (w) *w = ww; if (h) *h = hh; if (bpp) *bpp = bb; return 0; }
+int rgb_surf_rect(rgb_t *b, uint32_t id, uint32_t idx, int *x, int *y, int *w, int *h, uint32_t *count)
+{
+    uint32_t xy = 0, wh = 0, n = 0; kern_return_t kr = CALL(RAGE_GL_SURF_RECT, 2, 3, id, idx, &xy, &wh, &n);
+    if (kr) return (int)kr;
+    *x = (int)(int16_t)(xy & 0xffffu); *y = (int)(int16_t)(xy >> 16); *w = (int)(wh & 0xffffu); *h = (int)(wh >> 16); *count = n;
+    return 0;
+}
 int rgb_surf_bounds(rgb_t *b, uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, uint32_t *gen)
 {
     uint32_t xy = 0, wh = 0, g = 0; kern_return_t kr = CALL(RAGE_GL_SURF_BOUNDS, 1, 3, id, &xy, &wh, &g);
@@ -234,6 +241,7 @@ int rgb_fence(rgb_t *b) { uint32_t done; return (int)CALL(RAGE_GL_FENCE, 1, 1, b
 int rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear)
 { return (int)CALL(RAGE_GL_PRESENT_SCALED, 5, 0, (uint32_t)sx | ((uint32_t)sy << 16), (uint32_t)sw | ((uint32_t)sh << 16), (uint32_t)dx | ((uint32_t)dy << 16), (uint32_t)dw | ((uint32_t)dh << 16), (uint32_t)bilinear); }
 int rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { uint64_t t0 = STAT_ON() ? st_now() : 0; g_st_frames++; return st_other((int)CALL(RAGE_GL_PRESENT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy), t0, 2); }
+int rgb_copy_from_scanout(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { return (int)CALL(RAGE_GL_COPY_FROM_SCANOUT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy); }
 int rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off) { return rgb_alloc_raw(b, bytes, b->tex_reclaim ? RAGE_ALLOC_TEXTURE : 0u, off); }   /* b->epoch_seen != b->epoch afterwards: refresh (rgb_tex_blocks) before trusting any slot */
 /* Returns RGB_STALE when the kernel's epoch for this client moved (a block of ours was reclaimed and `off` may now be another of our blocks): refresh with rgb_tex_blocks, then retry if the block is still ours. */
 int rgb_tex_free(rgb_t *b, uint32_t off)
