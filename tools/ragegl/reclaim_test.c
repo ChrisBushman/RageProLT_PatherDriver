@@ -17,7 +17,7 @@ static int fails, checks;
 static int submit_tex(rgb_t *b, const uint32_t *rec, uint32_t ntex, uint32_t epoch, uint32_t *status)
 {
     uint32_t st = 0; int rc;
-    rc = (int)IOConnectMethodScalarIScalarO(b->conn, RAGE_GL_SUBMIT_EX, 6, 1, 0u, 0u, (uint32_t)(uintptr_t)rec, ntex, 0u, epoch, &st);
+    rc = (int)IOConnectMethodScalarIScalarO(b->conn, RAGE_GL_SUBMIT_EX, 5, 1, 0u, 0u, (uint32_t)(uintptr_t)rec, ntex << 16, epoch, &st);
     *status = st; return rc;
 }
 static int has(const uint32_t *l, uint32_t n, uint32_t off) { uint32_t i; for (i = 0; i < n; i++) if (l[i] == off) return 1; return 0; }

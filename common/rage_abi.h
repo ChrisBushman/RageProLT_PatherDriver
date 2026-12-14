@@ -30,8 +30,8 @@ enum {
     RAGE_GL_CONFIG = 14,       /* in 2 {key, value}: key 1 = use DMA submission (1) or PIO (0); a global switch, harmless to flip */
     RAGE_GL_SET_TEXTURE = 15,  /* in 3 {index 0..10 = TEX_n_OFF / 11 = SECONDARY_TEX_OFF, VRAM offset (0xffffffff unbinds, 0xfffffffe = set the format only), texel format 0/3/4/6/8/11/12/15 (0 = unchanged; 8 = Y8, 11/12 = YCbCr 4:2:2)} */
     RAGE_GL_CLEAR_Z = 16,      /* in 1 {value}: fill the whole bound 16-bit Z buffer (clipped to the scissor) with value */
-    RAGE_GL_SUBMIT_EX = 17,    /* in 6 {user address of {reg,val} pairs, number of pairs (0 = textures only), user address of {index,offset} texture pairs, number of texture pairs (<= 12),
-                                * texel formats: primary unit | secondary unit << 8 (each 0/3/4/6/8/11/12/15, 0 = unchanged), the caller's validated reclaim epoch (RAGE_EPOCH_ANY = no check)}, out 1 {status: 0 = applied and submitted,
+    RAGE_GL_SUBMIT_EX = 17,    /* in 5 {user address of {reg,val} pairs, number of pairs (0 = textures only), user address of {index,offset} texture pairs,
+                                * packed: primary texel format | secondary format << 8 (each 0/3/4/6/8/11/12/15, 0 = unchanged) | number of texture pairs (<= 12) << 16, the caller's validated reclaim epoch (RAGE_EPOCH_ANY = no check)}, out 1 {status: 0 = applied and submitted,
                                 * else RAGE_SUBMIT_STALE and/or a mask of texture indices that are no longer owned; in that case NOTHING was bound or submitted and the caller re-uploads and resubmits}: every SET_TEXTURE of a flush plus
                                 * the submit in ONE kernel call (a flush used to cost 13+ round trips); the texture records apply exactly as SET_TEXTURE would, failures ignored */
     RAGE_GL_PRESENT_SCALED = 18, /* in 5 {sx | sy << 16, sw | sh << 16, dx | dy << 16, dw | dh << 16, filter (0 nearest, 1 bilinear)}: target rectangle -> scanout rectangle through the 3D engine (any pixel formats; needs a power-of-two target pitch) */

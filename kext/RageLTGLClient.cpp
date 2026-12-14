@@ -30,7 +30,9 @@ bool RageLTGLClient::start(IOService *provider)
     if (!fDev->chipOK() || fDev->engineEnable() != kIOReturnSuccess) { fDev = 0; return false; }       /* not while asleep or changing mode */
     if (fDev->reserveDisplay() != kIOReturnSuccess) { fDev = 0; return false; }
     fOwner = fDev->newOwner();
-#define M(i, fn, kind, nin, nout) do { IOExternalMethod e = { (IOService *)0, (IOMethod)&RageLTGLClient::fn, kind, nin, nout }; fMethods[i] = e; } while (0)
+/* The kernel's scalar shim (shim_io_connect_method_scalarI_scalarO, xnu 517) passes at most 6 scalars in TOTAL (inputs + output pointers): a 7th argument is whatever the register holds, which for 6 inputs is the
+ * target object itself - a write through it zeroed the user client's vtable (panic Dec 13).  Refuse an over-wide shape at compile time. */
+#define M(i, fn, kind, nin, nout) do { (void)sizeof(char[((nin) + (nout) <= 6) ? 1 : -1]); IOExternalMethod e = { (IOService *)0, (IOMethod)&RageLTGLClient::fn, kind, nin, nout }; fMethods[i] = e; } while (0)
     M(RAGE_GL_INFO,        selInfo,       kIOUCScalarIScalarO, 0, 4);
     M(RAGE_GL_ALLOC,       selAlloc,      kIOUCScalarIScalarO, 2, 2);
     M(RAGE_GL_FREE,        selFree,       kIOUCScalarIScalarO, 2, 0);
@@ -39,7 +41,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_SET_Z,       selSetZ,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_FILL,        selFill,       kIOUCScalarIScalarO, 5, 0);
     M(RAGE_GL_SUBMIT,      selSubmit,     kIOUCScalarIScalarO, 2, 0);
-    M(RAGE_GL_SUBMIT_EX,   selSubmitEx,   kIOUCScalarIScalarO, 6, 1);
+    M(RAGE_GL_SUBMIT_EX,   selSubmitEx,   kIOUCScalarIScalarO, 5, 1);
     M(RAGE_GL_TEX_BLOCKS,  selTexBlocks,  kIOUCScalarIScalarO, 2, 2);
     M(RAGE_GL_FENCE,       selFence,      kIOUCScalarIScalarO, 1, 1);
     M(RAGE_GL_PRESENT,     selPresent,    kIOUCScalarIScalarO, 6, 0);
@@ -170,9 +172,9 @@ IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
     return rc;
 }
 
-IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t ntex, uint32_t fmts, uint32_t epoch, uint32_t *status)
+IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t fmts, uint32_t epoch, uint32_t *status)
 {
-    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, *buf = 0, bytes = npairs * 8u; IOReturn rc = kIOReturnSuccess;
+    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, ntex = (fmts >> 16) & 0xffu, *buf = 0, bytes = npairs * 8u; IOReturn rc = kIOReturnSuccess;
     *status = 0;
     if (!fDev) return kIOReturnNotAttached;
     if (ntex > 12u || npairs > RAGE_BATCH_MAX_PAIRS) return kIOReturnBadArgument;

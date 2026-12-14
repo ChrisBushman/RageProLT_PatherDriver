@@ -147,11 +147,11 @@ int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
     uint64_t t_st = STAT_ON() ? st_now() : 0;
     p = base;
     if (b->tex_reclaim) {                                                                /* new kext: formats packed, the validated epoch passed, a status returned (refused = nothing bound or submitted) */
-        uint32_t fm = tfmt | (tfmt2 << 8);
-        if (!np && (ntex || tfmt || tfmt2)) { CALL(RAGE_GL_SUBMIT_EX, 6, 1, 0u, 0u, (uint32_t)(uintptr_t)tex, ntex, fm, b->epoch, &st); }
+        uint32_t fm = tfmt | (tfmt2 << 8) | (ntex << 16);   /* 5 inputs + 1 output: the kernel shim passes at most 6 scalars in total */
+        if (!np && (ntex || tfmt || tfmt2)) { CALL(RAGE_GL_SUBMIT_EX, 5, 1, 0u, 0u, (uint32_t)(uintptr_t)tex, fm, b->epoch, &st); }
         while (np && !rc && !st) {                                                       /* kernel cap 8192 pairs per batch */
             uint32_t n = np > 8000u ? 8000u : np;
-            if (first) rc = (int)CALL(RAGE_GL_SUBMIT_EX, 6, 1, (uint32_t)(uintptr_t)p, n, (uint32_t)(uintptr_t)tex, ntex, fm, b->epoch, &st);
+            if (first) rc = (int)CALL(RAGE_GL_SUBMIT_EX, 5, 1, (uint32_t)(uintptr_t)p, n, (uint32_t)(uintptr_t)tex, fm, b->epoch, &st);
             else rc = (int)CALL(RAGE_GL_SUBMIT, 2, 0, (uint32_t)(uintptr_t)p, n);
             first = 0;
             if (st) break;                                                              /* refused: no fence for it, the caller replays */
