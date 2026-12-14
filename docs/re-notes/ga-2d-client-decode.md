@@ -306,4 +306,21 @@ Both are ON by default; create the file to switch one OFF (checked once per proc
 - `qe-no-compose` — QE updates draw straight onto the scanout instead of a private display-sized target. Compose copies the update's region rectangles in at the first draw (after WindowServer's 2D window-move copy, which runs between attach and first draw) and blits only those back at flush, so half-drawn intermediate states are never visible.
 - `qe-no-hw-combine` — QE's GL_COMBINE MODULATE layers go to the CPU rasteriser instead of the hardware path (hardware roughly halves dock-magnification update time).
 
-Known rig artifact: continuing a session after a full-screen `gl_suite` hold (cgmode) mis-draws moved windows, with or without compose; a fresh session is clean. Cause not established.
+Mode changes in a QE session: see section 13.
+
+## 13. Display mode change in a QE session (Dec 14)
+
+The "post-hold artifact" of section 12 (mis-drawn moved windows, later also a lost hardware cursor and flicker on window corners and the dock after a resolution change) was NOT a rig quirk.
+Two defects, both fixed:
+1. **GL driver leaked its colour/Z blocks on every mode change.** `mode_check_impl` zeroed `rb.col_off/z_off/col_alt` on the belief that the kernel drops them with the old mode; it only clears its cached target
+   state (`modeWillChange`).  Each change leaked a display-sized compose target + Z; VRAM filled and the next compose target was refused (`rgb_surface` NoSpace), so the driver silently fell back to drawing on the live
+   display (flicker).  Fix: `rgb_release()` before the rebuild.
+2. **`reserveDisplay` failed for good when the new scanout block overlapped client blocks made under the old layout** (`fDispReserved` stayed false: every 2D and GL request refused, window moves did nothing).
+   Fix: drain, revoke the overlapping client extents (`rage_vram_revoke_one`, reservations never touched), bump their owners' epochs, retry once.  Logged as `mode change: revoked N client VRAM blocks`.
+   A texture-eviction workaround added for (1) turned the window white (every tile non-resident while the compose/Z blocks took the space) and was removed.
+
+Diagnostics kept: ioreg `RQallocFail`, `RQstale`, `RQnotReady`, `RQrevoked`, `RQfailLen/Free/Gap` (last failed VRAM allocation).  VRAM is routinely at its limit at 1024x768x16 (a fresh session already shows texture
+allocation failures; textures fall back to the CPU path).
+
+**Open:** one run in about 30 of "four mode changes then a drag" left the Finder window drawn plain white (screenshot `hwexp/y_after4changes.png`); 28 identical runs since were clean and `RQstale`/`RQnotReady` stay 0.
+Not established; if it recurs, read the `RQ*` properties and `ragelt dump` before touching the session.

@@ -240,8 +240,8 @@ static int mode_check_impl(gld_context *ctx)
     if (g & 1u) return 0;
     if (g != p->mode_gen) {
         p->batch.n = 0;                         /* anything queued targeted the old surface */
-        p->rb.col_off = p->rb.z_off = p->rb.col_alt = 0; p->rb.direct = 0;      /* the kernel dropped them with the old mode (the overlay was disabled by its will-change hook) */
-        p->rb.ovl_on = 0;
+        p->rb.ovl_on = 0;                       /* the overlay was disabled by the kernel's will-change hook */
+        rgb_release(&p->rb);                    /* the kernel does NOT drop our colour/Z blocks on a mode change (it only clears its cached target state): give them back, or every mode change leaks a display-sized target + Z until VRAM is full and the next compose target is refused */
         mach64_tex_invalidate_all();
         if (mach64_build_surface(ctx)) return 0;
     }

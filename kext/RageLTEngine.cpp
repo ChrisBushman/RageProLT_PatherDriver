@@ -56,10 +56,38 @@ IOReturn RageLTDevice::reserveDisplay(void)
     bytes = (fDisp.pitch_px * fDisp.h * fDisp.bpp + 0xfffu) & ~0xfffu;
     IOLockLock(fLock);
     if (!fDispReserved) {
+      uint32_t attempt, nrev = 0;
+      for (attempt = 0; attempt < 2u; attempt++) {
         rc = rage_vram_reserve(&fVram, fDisp.base, bytes) || rage_vram_reserve(&fVram, 0x770000u, RAGE_VRAM_USABLE_END - 0x770000u);
         if (rc) rage_vram_unreserve(&fVram, fDisp.base);
-        else if (fDisp.base && rage_vram_reserve(&fVram, 0, fDisp.base)) { rage_vram_unreserve(&fVram, 0x770000u); rage_vram_unreserve(&fVram, fDisp.base); rc = -1; }   /* everything below the frame buffer is the framebuffer driver's (the hardware-cursor image at 0x40..0x440 under Apple's NDRV layout) */
-        else fDispReserved = true;
+        else if (fDisp.base && rage_vram_reserve(&fVram, 0, fDisp.base)) { rage_vram_unreserve(&fVram, 0x770000u); rage_vram_unreserve(&fVram, fDisp.base); rc = -1; }
+        if (!rc) break;
+        if (attempt) break;
+        /* The new scanout block overlaps client allocations made under the old layout (e.g. WindowServer's Quartz Extreme blocks placed above a small display, now inside a bigger one).
+         * They are stale by definition: take them, as a mode change always has to (without this the reservation failed for good, fDispReserved stayed false, and every 2D and GL
+         * request was refused: window moves silently did nothing, docs/re-notes/ga-2d-client-decode.md section 13).  Drain first: a queued batch may still read a block. */
+        if (fEngineLive && chipLive()) (void)idleWait();
+        {
+            struct { uint32_t off, len; } span[3]; uint32_t ns = 0, s; int r;
+            span[ns].off = fDisp.base; span[ns].len = bytes; ns++;
+            span[ns].off = 0x770000u; span[ns].len = RAGE_VRAM_USABLE_END - 0x770000u; ns++;
+            if (fDisp.base) { span[ns].off = 0; span[ns].len = fDisp.base; ns++; }
+            for (s = 0; s < ns; s++) {
+                struct rage_vram_victim vic;
+                while ((r = rage_vram_revoke_one(&fVram, span[s].off, span[s].len, &vic)) > 0) {
+                    struct rage_ctx *c = ctxFor(vic.owner, false); uint32_t t;
+                    if (c) {
+                        for (t = 0; t < 12u; t++) if ((c->tex_set & (1u << t)) && c->tex_off[t] >= vic.off && c->tex_off[t] - vic.off < vic.len) c->tex_set &= ~(1u << t);
+                        c->epoch++;
+                    }
+                    logEvent(RAGE_EV_VRAM_FREE, vic.owner, vic.off, 3u, 0, 0, 0);    /* a = 3: revoked by a mode change */
+                    nrev++; fDiagRevoked++;
+                }
+            }
+        }
+      }
+      if (nrev) IOLog("RageLT: mode change: revoked %u client VRAM blocks that overlapped the new display layout (reserve %s)\n", (unsigned)nrev, rc ? "FAILED" : "ok");
+      if (!rc) fDispReserved = true;     /* everything below the frame buffer is the framebuffer driver's (the hardware-cursor image at 0x40..0x440 under Apple's NDRV layout) */
     }
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_MARK, 0, 0xe0040000u, fDisp.base, fDisp.pitch_px, (fDisp.w << 16) | (fDisp.h & 0xffffu), fDisp.bpp);
@@ -262,14 +290,14 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
     if (npairs && (!fEngineLive || (fModeGen & 1u))) return kIOReturnNotReady;
     IOLockLock(fLock);
     {   struct rage_ctx *p = ctxFor(owner, false);
-        if (!p || (npairs && !p->tgt_bpp)) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+        if (!p || (npairs && !p->tgt_bpp)) { fDiagNotReady++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnNotReady; }
         if (epoch != RAGE_EPOCH_ANY && p->epoch != epoch) stale = 1;
         for (k = 0; k < ntex; k++) {                               /* an unbind (0xffffffff) and a format-only record (0xfffffffe) never fail */
             uint32_t index = tex[2 * k], off = tex[2 * k + 1];
             if (index > 11u || off == 0xfffffffeu || off == 0xffffffffu) continue;
             if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << index;
         }
-        if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; IOLockUnlock(fLock); return kIOReturnSuccess; }
+        if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
         ++fBindClock;
         for (k = 0; k < ntex; k++) {                               /* same effect as setTextures, plus the age stamp the reclaim planner reads */
             uint32_t index = tex[2 * k], off = tex[2 * k + 1];

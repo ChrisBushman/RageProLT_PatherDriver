@@ -61,6 +61,24 @@ static inline int rage_vram_unreserve(struct rage_vram *v, uint32_t off)
     return -1;
 }
 
+/* Revoke ONE client extent that overlaps [off, off+len) (any class; reservations are never touched).  Returns 1 and fills *out when an extent was removed, 0 when nothing overlaps
+ * any more, -1 when a permanent reservation overlaps the span (nothing to revoke there).  Used when the framebuffer re-lays VRAM (display mode change): whatever a client still holds
+ * inside the new scanout block is stale by definition and must make way for it; the owner learns through its reclaim epoch and its refused frees. */
+static inline int rage_vram_revoke_one(struct rage_vram *v, uint32_t off, uint32_t len, struct rage_vram_victim *out)
+{
+    uint32_t i, j;
+    for (i = 0; i < v->n; i++) {
+        if (off + len <= v->e[i].off) break;
+        if (off >= v->e[i].off + v->e[i].len) continue;
+        if (v->e[i].owner == RAGE_OWNER_RESERVED) return -1;
+        if (out) { out->off = v->e[i].off; out->len = v->e[i].len; out->owner = v->e[i].owner; }
+        for (j = i; j + 1 < v->n; j++) v->e[j] = v->e[j + 1];
+        v->n--;
+        return 1;
+    }
+    return 0;
+}
+
 /* Best-fit allocation of len bytes, aligned to align (power of two, >= 8).  owner must be non-zero.  Returns 0 and *out on success. */
 static inline int rage_vram_alloc_ex(struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t flags, uint32_t stamp, uint32_t *out)
 {

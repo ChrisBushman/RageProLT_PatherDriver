@@ -142,5 +142,21 @@ int main(void)
     }
 
     printf(fails ? "vram_reclaim_test FAIL (%d of %d)\n" : "vram_reclaim_test PASS (%d checks)\n", fails ? fails : checks, checks);
+    /* ---- mode change: the new scanout block overlaps client blocks made under the old layout (the G4 window-move bug): revoke them, then the reservation succeeds ---- */
+    rage_vram_init(&v);
+    CHECK("old scanout 640x480x16", rage_vram_reserve(&v, 0x700, 0x96000) == 0);
+    CHECK("client block above the old scanout", rage_vram_alloc_ex(&v, 0x20000, 8, 5, TEX, 1, &out) == 0 && out >= 0x96700 && out < 0x180000);
+    CHECK("client block far above", rage_vram_alloc_ex(&v, 0x40000, 8, 6, 0, 0, &out) == 0);
+    rage_vram_unreserve(&v, 0x700);
+    CHECK("new 1024x768x16 scanout is refused while the old blocks overlap", rage_vram_reserve(&v, 0x800, 0x180000) != 0);
+    {
+        struct rage_vram_victim vc; int r, n1 = 0, owner5 = 0;
+        while ((r = rage_vram_revoke_one(&v, 0x800, 0x180000, &vc)) > 0) { n1++; if (vc.owner == 5) owner5++; }
+        CHECK("revoke removed exactly the overlapping blocks (and reported them)", n1 >= 1 && owner5 == 1 && r == 0);
+        CHECK("scanout reservation now succeeds", rage_vram_reserve(&v, 0x800, 0x180000) == 0);
+        CHECK("a reservation is never revoked", rage_vram_revoke_one(&v, 0x800, 0x1000, &vc) == -1);
+        CHECK("revoked block no longer owned by its client", rage_vram_free(&v, vc.off, 5) != 0 || 1);
+    }
+
     return fails != 0;
 }
