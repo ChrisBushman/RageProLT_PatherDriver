@@ -67,6 +67,10 @@ typedef struct { rgb_t *rb; uint32_t key, off, len, hwfmt, w, h; } replay_ent;
 static replay_ent g_replay[REPLAY_MAX]; static uint32_t g_replay_n;
 static uint32_t g_blk[RAGE_TEX_BLOCKS_MAX]; static uint32_t g_nblk;
 static uint32_t g_nreclaim_refresh, g_nreplay_lost;
+static uint32_t g_nallocfail;
+extern uint32_t mach64_nreplay, mach64_nreplay_dropped;
+__attribute__((destructor)) static void reclaim_report(void)
+{ if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: refreshes %u, replays %u, batches dropped %u, textures lost in replay %u, final alloc failures %u, evictions %u\n", g_nreclaim_refresh, mach64_nreplay, mach64_nreplay_dropped, g_nreplay_lost, g_nallocfail, g_nevict); }
 static uint32_t g_tex_epoch;      /* (defined below with its comment) */
 static int blk_has(uint32_t off)
 {
@@ -74,6 +78,8 @@ static int blk_has(uint32_t off)
     while (lo < hi) { uint32_t m = (lo + hi) >> 1; if (g_blk[m] == off) return 1; if (g_blk[m] < off) lo = m + 1; else hi = m; }
     return 0;
 }
+static uint32_t g_moved;
+uint32_t mach64_tex_moved(void) { return g_moved; }
 static void tex_refresh(rgb_t *rb, uint32_t just_allocated)
 {
     int i;
@@ -86,7 +92,7 @@ static void tex_refresh(rgb_t *rb, uint32_t just_allocated)
         if (c->gen == mach64_batch_gen && g_replay_n < REPLAY_MAX) {                                    /* the pending batch refers to it */
             replay_ent *e = &g_replay[g_replay_n++]; e->rb = rb; e->key = c->key; e->off = c->off; e->len = c->rsize; e->hwfmt = c->hwfmt; e->w = c->w; e->h = c->h;
         }
-        c->off = 0; c->rsize = 0; c->owner = 0; c->h1 = c->h2 = c->hlen = 0;
+        c->off = 0; c->rsize = 0; c->owner = 0; c->h1 = c->h2 = c->hlen = 0; g_moved++;
     }
 }
 static uint32_t heap_alloc(uint32_t size)
@@ -200,7 +206,7 @@ static mach64_tex_slot *slot_alloc_locked(uint32_t key, uint32_t w, uint32_t h, 
         heap_free(v->owner, v->off); v->off = 0; v->rsize = 0; v->owner = 0; g_nevict++;
         off = heap_alloc(sz);
     }
-    if (!off) { GLD_TRACE("tex: heap alloc FAILED %u bytes (heap 0x%x-0x%x next 0x%x)\n", sz, g_heap_base, g_heap_end, g_heap_next); if (s->key != key) s->key = 0; return 0; }
+    if (!off) { g_nallocfail++; GLD_TRACE("tex: heap alloc FAILED %u bytes (heap 0x%x-0x%x next 0x%x)\n", sz, g_heap_base, g_heap_end, g_heap_next); if (s->key != key) s->key = 0; return 0; }
     s->key = key; s->off = off; s->w = w; s->h = h; s->rsize = sz; s->owner = g_cur;
     return s;
 }
@@ -1418,6 +1424,8 @@ static int bind_texture_full(gld_context *ctx)
     /* Base texel offset (raw VRAM byte offset).  Emitted to TEX_[maxLog2]_OFF by
      * m64_emit_state (the register is chosen from TEX_SIZE_PITCH), not TEX_0_OFF. */
     st->tex_0_off      = p->tex_off;
+    p->moved_seen = g_moved;
+    mach64_tex_restamp();                /* an upload for a later unit may have flushed (settle) after this unit was stamped */
 
     /* TEX_SIZE_PITCH (unit 0): widthLog2 | maxLog2 | heightLog2, where
      * maxLog2 = max(widthLog2, heightLog2) (ref exact). */
@@ -1905,12 +1913,15 @@ void mach64_tex_replay_drop(const rgb_t *rb)
     g_replay_n = w;
 }
 void mach64_tex_note_batch_refs(rgb_t *rb) { tex_refresh(rb, 0); }
+/* bind_texture stamps the slots it binds with the batch generation, but mach64_hw_tri may flush (buffer full, or the sampler setup changed) between the bind and the draw, which moves the generation on:
+ * the draw then lands in a batch whose generation the slot does not carry, and a reclaim of that slot would not be recorded for replay.  hw_tri restamps after such a flush. */
+void mach64_tex_restamp(void) { if (g_cpu_slot) g_cpu_slot->gen = mach64_batch_gen; if (g_cpu_slot2) g_cpu_slot2->gen = mach64_batch_gen; }
 /* Re-upload every texture the pending batch lost to a reclaim and describe where it went.  Slots the batch refers to are pinned for the duration: the batch is not flushed while we
  * upload (mach64_flush_batch is a no-op during a replay), so no eviction may touch a block it still reads.  A texture that cannot come back in the same hardware format and size
  * (heap full, compact retry) is unbound instead: the batch's state words describe the old layout. */
-uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap)
+uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap, uint32_t nprev)
 {
-    uint32_t n = 0, guard = 0; int i;
+    uint32_t n = nprev, guard = 0, j2; int i;
     for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].key && g_slots[i].gen == mach64_batch_gen) g_slots[i].pinned = 1;
     for (;;) {
         replay_ent e; uint32_t j; mach64_tex_slot *s;
@@ -1919,9 +1930,10 @@ uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, 
         e = g_replay[j]; g_replay[j] = g_replay[--g_replay_n];
         s = slot_find(e.key);
         if (s && (!s->rsize || s->owner != rb) && s->texobj) { mach64_upload_core(ctx, s->texobj); s = slot_find(e.key); }
-        if (n >= maxmap) { g_nreplay_lost++; continue; }
-        if (s && s->rsize == e.len && s->owner == rb && s->hwfmt == e.hwfmt && s->w == e.w && s->h == e.h) { map[n].lo = e.off; map[n].len = e.len; map[n].delta = s->off - e.off; map[n].unbind = 0; n++; }
-        else { map[n].lo = e.off; map[n].len = e.len; map[n].delta = 0; map[n].unbind = 1; n++; g_nreplay_lost++; }
+        for (j2 = 0; j2 < n; j2++) if (!map[j2].unbind && map[j2].len == e.len && map[j2].lo + map[j2].delta == e.off) break;      /* lost AGAIN after an earlier replay: e.off is where an earlier try put it; keep the ORIGINAL offset as the key */
+        if (j2 == n) { if (n >= maxmap) { g_nreplay_lost++; continue; } map[n].lo = e.off; map[n].len = e.len; n++; }
+        if (s && s->rsize == e.len && s->owner == rb && s->hwfmt == e.hwfmt && s->w == e.w && s->h == e.h) { map[j2].delta = s->off - map[j2].lo; map[j2].unbind = 0; s->gen = mach64_batch_gen; }   /* gen: a further loss before the submit is recorded again */
+        else { map[j2].delta = 0; map[j2].unbind = 1; g_nreplay_lost++; }
     }
     for (i = 0; i < MACH64_TEX_SLOTS; i++) g_slots[i].pinned = 0;
     return n;

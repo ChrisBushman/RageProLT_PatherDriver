@@ -121,6 +121,12 @@ static uint32_t remap_off(const rgb_t *b, uint32_t v)
     for (i = 0; i < b->nremap; i++) if (v >= b->remap[i].lo && v - b->remap[i].lo < b->remap[i].len) return b->remap[i].unbind ? 0xffffffffu : v + b->remap[i].delta;
     return v;
 }
+/* SUBMIT_EX with the reclaim protocol: 5 inputs + the status output.  *st != 0: refused (stale epoch / a texture no longer owned); nothing was bound or submitted. */
+static int submit_ex(rgb_t *b, uint32_t addr, uint32_t n, uint32_t *tex, uint32_t ntex, uint32_t fm, uint32_t *st)
+{
+    (void)ntex; *st = 0;
+    return (int)CALL(RAGE_GL_SUBMIT_EX, 5, 1, addr, n, (uint32_t)(uintptr_t)tex, fm, b->epoch, st);
+}
 int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
 {
     static uint32_t *stage; static size_t stage_cap;                                    /* one growing staging buffer: no malloc/free per flush */
@@ -144,14 +150,24 @@ int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
             pairs[2 * np] = reg; pairs[2 * np + 1] = v; np++;
         }
     }
+    if (b->tex_reclaim && ntex > 1) {          /* the kernel applies the records in order, so only the LAST record per register index matters; validating the earlier ones would refuse a batch for a stale offset that a later record overwrites
+                                                  (every batch starts by re-emitting the previous texture's state, whose block may have been reclaimed since) */
+        uint32_t r, w = 0, q;
+        for (r = 0; r < ntex; r++) {
+            int shadowed = 0;
+            for (q = r + 1; q < ntex; q++) if (tex[2 * q] == tex[2 * r] && tex[2 * q + 1] != 0xfffffffeu) { shadowed = 1; break; }
+            if (!shadowed) { tex[2 * w] = tex[2 * r]; tex[2 * w + 1] = tex[2 * r + 1]; w++; }
+        }
+        ntex = w;
+    }
     uint64_t t_st = STAT_ON() ? st_now() : 0;
     p = base;
     if (b->tex_reclaim) {                                                                /* new kext: formats packed, the validated epoch passed, a status returned (refused = nothing bound or submitted) */
         uint32_t fm = tfmt | (tfmt2 << 8) | (ntex << 16);   /* 5 inputs + 1 output: the kernel shim passes at most 6 scalars in total */
-        if (!np && (ntex || tfmt || tfmt2)) { CALL(RAGE_GL_SUBMIT_EX, 5, 1, 0u, 0u, (uint32_t)(uintptr_t)tex, fm, b->epoch, &st); }
+        if (!np && (ntex || tfmt || tfmt2)) { (void)submit_ex(b, 0u, 0u, tex, ntex, fm, &st); }
         while (np && !rc && !st) {                                                       /* kernel cap 8192 pairs per batch */
             uint32_t n = np > 8000u ? 8000u : np;
-            if (first) rc = (int)CALL(RAGE_GL_SUBMIT_EX, 5, 1, (uint32_t)(uintptr_t)p, n, (uint32_t)(uintptr_t)tex, fm, b->epoch, &st);
+            if (first) rc = submit_ex(b, (uint32_t)(uintptr_t)p, n, tex, ntex, fm, &st);
             else rc = (int)CALL(RAGE_GL_SUBMIT, 2, 0, (uint32_t)(uintptr_t)p, n);
             first = 0;
             if (st) break;                                                              /* refused: no fence for it, the caller replays */

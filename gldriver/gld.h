@@ -138,6 +138,7 @@ typedef struct {
     volatile int rp_run;
     int        rp_started;
     unsigned long rp_thread;       /* pthread_t */
+    uint32_t   moved_seen;         /* mach64_tex_moved() when the texture state was last bound: a flush inside hw_tri that re-uploaded textures moves the bound slot (the state still holds the old offset) */
     int        in_replay;          /* a reclaim replay is re-uploading textures: mach64_flush_batch must not recurse (qe-vram-reclaim-design.md 3.3) */
 } mach64_priv;
 
@@ -175,8 +176,10 @@ void     mach64_flush_batch(gld_context *ctx);
 /* reclaim replay (gld_texture.c): another context took texture blocks this one's pending batch refers to */
 int      mach64_tex_replay_pending(const rgb_t *rb);                                  /* slots of rb that the pending batch uses were reclaimed */
 void     mach64_tex_note_batch_refs(rgb_t *rb);                                       /* the kernel refused the batch: refresh residency and record which batch textures were lost */
-uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap);   /* re-upload the lost ones, return the old->new offset remap */
-void     mach64_tex_replay_drop(const rgb_t *rb);                                     /* forget the records (the batch is empty or abandoned) */
+uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap, uint32_t nprev);   /* re-upload the lost ones; map holds nprev entries from earlier tries (composed, not duplicated); returns the new count */
+void     mach64_tex_replay_drop(const rgb_t *rb);
+uint32_t mach64_tex_moved(void);                                                   /* counts slots dropped/re-uploaded by reclaim: unchanged since a bind = its state offsets are still right */
+void     mach64_tex_restamp(void);                                                  /* the bound slots belong to the CURRENT batch generation (a flush between their bind and their draw moved it on) */
 void     mach64_sync_depth_from_gli(gld_context *ctx);
 /* Read a gli field (0 if the gli can't be located).  The cached-gli fast path is inline (the established SonicR-plugin fix, gld.h there): bind_texture / state sync read ~100 fields
  * per primitive and the out-of-line call + re-validation per field was ~3% of the main thread in the race profile. */

@@ -227,19 +227,17 @@ void mach64_flush_batch(gld_context *ctx)
      * have reclaimed texture blocks this batch refers to: refresh what we still own, re-upload what was lost, remap the old offsets in the buffered TEX_n_OFF writes, submit again
      * (docs/re-notes/qe-vram-reclaim-design.md 3.3).  The records of textures lost earlier (mach64_tex_replay_pending) are handled BEFORE the first submit: their old offset may have been
      * given to a new block of ours, which the kernel would accept silently. */
-    for (tries = 0; ; tries++) {
-        int need = mach64_tex_replay_pending(&p->rb);
-        if (need) {
-            rgb_remap map[RGB_REMAP_MAX]; uint32_t n;
-            p->in_replay = 1; n = mach64_tex_replay_prepare(ctx, &p->rb, map, RGB_REMAP_MAX); p->in_replay = 0;
-            rgb_set_remap(&p->rb, map, n); mach64_nreplay++;
+    {   rgb_remap map[RGB_REMAP_MAX]; uint32_t nmap = 0;
+        for (tries = 0; ; tries++) {
+            if (mach64_tex_replay_pending(&p->rb)) { p->in_replay = 1; nmap = mach64_tex_replay_prepare(ctx, &p->rb, map, RGB_REMAP_MAX, nmap); p->in_replay = 0; mach64_nreplay++; }
+            rgb_set_remap(&p->rb, map, nmap);                   /* the remap always applies to the ORIGINAL offsets in the buffer; tries compose it */
+            st = 0;
+            rgb_flush_ex(&p->rb, &p->batch, &st);
+            if (!st) break;
+            if (tries >= 5) { if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: DROPPED batch: status 0x%x nmap %u epoch %u (bgen %u, batch n %u)\n", st, nmap, p->rb.epoch, mach64_batch_gen, (unsigned)p->batch.n); mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); break; }   /* six refusals in a row (other contexts reclaim continuously): give the batch up, counted */
+            mach64_tex_note_batch_refs(&p->rb);                 /* refresh residency + epoch; records the batch textures that were lost */
         }
-        st = 0;
-        rgb_flush_ex(&p->rb, &p->batch, &st);
-        if (need) rgb_set_remap(&p->rb, 0, 0);
-        if (!st) break;
-        if (tries >= 1) { mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); break; }   /* a second reclaim during the replay: give the batch up rather than loop (the remap would have to be composed) */
-        mach64_tex_note_batch_refs(&p->rb);                     /* refresh residency; records the batch textures that were lost */
+        rgb_set_remap(&p->rb, 0, 0);
     }
     mach64_batch_gen++;
     m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
@@ -367,6 +365,8 @@ static void prefog_vertex(m64_vertex *v)
     }
 }
 
+#define M64_TSIG(sig, s, i) do { (sig)[0] = (s)->tex_0_off; (sig)[1] = (s)->tex_size_pitch; (sig)[2] = (s)->tex_fmt; (sig)[3] = (s)->tex_cntl; (sig)[4] = (s)->tex_scale_3d; (sig)[5] = (s)->tex2_off; (sig)[6] = (s)->tex2_size_pitch; \
+    (sig)[7] = 0; for ((i) = 0; (i) < 11; (i)++) (sig)[7] = (sig)[7] * 31u + (s)->tex_mip_off[i]; (sig)[8] = (uint32_t)(s)->tex_mip; } while (0)
 /* One triangle through the hardware (the batch, the sampler-change split, the state block). */
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
@@ -376,15 +376,18 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
     if (mach64_fog_pre) { pf0 = *v0; pf1 = *v1; pf2 = *v2; prefog_vertex(&pf0); prefog_vertex(&pf1); prefog_vertex(&pf2); v0 = &pf0; v1 = &pf1; v2 = &pf2; }
     if (!p->batch.buf) m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     need = ((p->dirty & MACH64_DIRTY_STATE) ? 96u : 0u) + 64u;
-    if (p->batch.n + need > GLD_BATCH_LIMIT) mach64_flush_batch(ctx);        /* a full buffer is a normal mid-frame flush now (no present semantics) */
+    if (p->batch.n + need > GLD_BATCH_LIMIT) { mach64_flush_batch(ctx); mach64_tex_restamp(); if (p->moved_seen != mach64_tex_moved()) { (void)mach64_bind_texture(ctx); mach64_tex_restamp(); } }        /* a full buffer is a normal mid-frame flush now (no present semantics) */
     if ((p->dirty & MACH64_DIRTY_STATE) && p->hw.textured) {
         /* The engine reads the texture registers while the previous triangles are still being drawn: a texture offset/size/format/filter change inside a
          * batch makes them sample the NEW texture (Chess board: every dark square drawn light).  Start a new submit whenever the sampler setup changes. */
         uint32_t sig[9]; const m64_state *s = &p->hw; int i;
-        sig[0] = s->tex_0_off; sig[1] = s->tex_size_pitch; sig[2] = s->tex_fmt; sig[3] = s->tex_cntl; sig[4] = s->tex_scale_3d; sig[5] = s->tex2_off; sig[6] = s->tex2_size_pitch;
-        sig[7] = 0; for (i = 0; i < 11; i++) sig[7] = sig[7] * 31u + s->tex_mip_off[i];
-        sig[8] = (uint32_t)s->tex_mip;
-        if (p->batch.n && p->tsig_valid && __builtin_memcmp(sig, p->tsig, sizeof sig)) mach64_flush_batch(ctx);
+        M64_TSIG(sig, s, i);
+        if (p->batch.n && p->tsig_valid && __builtin_memcmp(sig, p->tsig, sizeof sig)) {
+            mach64_flush_batch(ctx); mach64_tex_restamp();
+            if (p->moved_seen != mach64_tex_moved()) {           /* the flush replayed lost textures and this draw's own texture moved: its state still names the old block.  Bind again. */
+                (void)mach64_bind_texture(ctx); mach64_tex_restamp(); M64_TSIG(sig, s, i);
+            }
+        }
         __builtin_memcpy(p->tsig, sig, sizeof sig); p->tsig_valid = 1;
     }
     if (p->dirty & MACH64_DIRTY_STATE) { m64_emit_state(&p->batch, &p->hw); p->dirty &= ~MACH64_DIRTY_STATE; }
