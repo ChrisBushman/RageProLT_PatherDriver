@@ -14,8 +14,8 @@
  * IOMemoryDescriptor of the calling task (never dereferenced raw). */
 enum {
     RAGE_GL_INFO = 0,        /* in 0, out 4: mode_gen, feature bits, usable VRAM end, flags (bit0 engine live) */
-    RAGE_GL_ALLOC = 1,       /* in 2 {length, align}, out 1 {offset} */
-    RAGE_GL_FREE = 2,        /* in 1 {offset} */
+    RAGE_GL_ALLOC = 1,       /* in 2 {length, align | RAGE_ALLOC_TEXTURE}, out 2 {offset, the caller's reclaim epoch (RAGE_EPOCH_ANY semantics: compare with the epoch you validated; a difference means blocks of yours were reclaimed and the new block may reuse a reclaimed offset: refresh with TEX_BLOCKS)}; when VRAM is short other contexts' cold texture blocks are reclaimed (docs/re-notes/qe-vram-reclaim-design.md) */
+    RAGE_GL_FREE = 2,        /* in 2 {offset, epoch (RAGE_EPOCH_ANY = no check)}: refused with kIOReturnNotReady when the epoch is stale (the block may have been reclaimed and the offset reused: refresh with TEX_BLOCKS first) */
     RAGE_GL_SET_TARGET = 3,  /* in 5 {offset, pitch_px, bpp(2|4), width, height} */
     RAGE_GL_SET_SCISSOR = 4, /* in 4 {left, right, top, bottom} signed, inclusive; clamped to the target */
     RAGE_GL_SET_Z = 5,       /* in 2 {offset, pitch_px} (16-bit Z, height of the target) */
@@ -31,7 +31,8 @@ enum {
     RAGE_GL_SET_TEXTURE = 15,  /* in 3 {index 0..10 = TEX_n_OFF / 11 = SECONDARY_TEX_OFF, VRAM offset (0xffffffff unbinds, 0xfffffffe = set the format only), texel format 0/3/4/6/8/11/12/15 (0 = unchanged; 8 = Y8, 11/12 = YCbCr 4:2:2)} */
     RAGE_GL_CLEAR_Z = 16,      /* in 1 {value}: fill the whole bound 16-bit Z buffer (clipped to the scissor) with value */
     RAGE_GL_SUBMIT_EX = 17,    /* in 6 {user address of {reg,val} pairs, number of pairs (0 = textures only), user address of {index,offset} texture pairs, number of texture pairs (<= 12),
-                                * texel format 0/3/4/6/8/11/12/15 for the primary unit (0 or 6 = unchanged), format for the secondary unit (0 = unchanged)}: every SET_TEXTURE of a flush plus
+                                * texel formats: primary unit | secondary unit << 8 (each 0/3/4/6/8/11/12/15, 0 = unchanged), the caller's validated reclaim epoch (RAGE_EPOCH_ANY = no check)}, out 1 {status: 0 = applied and submitted,
+                                * else RAGE_SUBMIT_STALE and/or a mask of texture indices that are no longer owned; in that case NOTHING was bound or submitted and the caller re-uploads and resubmits}: every SET_TEXTURE of a flush plus
                                 * the submit in ONE kernel call (a flush used to cost 13+ round trips); the texture records apply exactly as SET_TEXTURE would, failures ignored */
     RAGE_GL_PRESENT_SCALED = 18, /* in 5 {sx | sy << 16, sw | sh << 16, dx | dy << 16, dw | dh << 16, filter (0 nearest, 1 bilinear)}: target rectangle -> scanout rectangle through the 3D engine (any pixel formats; needs a power-of-two target pitch) */
     RAGE_GL_REG_DUMP = 19,     /* debug builds only (RAGE_DEBUG_ENGTEST), READ-ONLY: in 2 {user address, byte length}; fills {tag, value} word pairs for a fixed register list: tag 0x100|i = block-1 index i (overlay/scaler), tag 0x00..0xfc = block-0 byte offset, tag 0xf00 = PCI revision/class word (docs/re-notes/overlay-scaler-plan.md step A) */
@@ -61,8 +62,16 @@ enum {
     RAGE_GL_BLIT_RECTS = 35,   /* RAGE_FEAT_DVD: in 2 {user address of RageBlit[], count 1..RAGE_BLIT_MAX}: 8 bit engine copies between two owner planes (one idle wait at the end); no overlap between source and destination allowed */
     RAGE_GL_OVL_SET_DST = 36,  /* RAGE_FEAT_OVERLAY + YUV overlay on: in 2 {dstX | dstY << 16, dstW | dstH << 16}: move/resize the destination rectangle of the running YUV overlay (owner only; the rectangle must lie inside the display; rewrites only the window and scale registers, no blanking) */
     RAGE_GL_CLEAR_Z_RECT = 37, /* in 5 {x, y, w, h, value}: fill a rectangle of the bound 16-bit Z buffer (clipped to the target) with value; the same engine fill as CLEAR_Z. Absent on kexts older than 0.7 (the call fails: fall back to a CPU copy) */
-    RAGE_GL_SEL_COUNT = 38
+    RAGE_GL_TEX_BLOCKS = 38,   /* QE reclaim (docs/re-notes/qe-vram-reclaim-design.md 3.3): in 2 {user address of uint32[], capacity (1..RAGE_TEX_BLOCKS_MAX)}, out 2 {count, epoch}: the offsets of every texture-class block the caller still owns (ascending), and the caller's reclaim epoch read in the same lock hold. Absent on kexts older than this: the bundle then runs without reclaim handling */
+    RAGE_GL_SEL_COUNT = 39
 };
+#define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
+#define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */
+#define RAGE_SUBMIT_STALE    0x80000000u  /* RAGE_GL_SUBMIT_EX status bit: the owner's epoch moved (a block of its was reclaimed) since the epoch it passed; nothing was submitted. Low 12 bits: mask of texture indices whose offset is no longer owned (also nothing submitted) */
+#define RAGE_TEX_BLOCKS_MAX  1024u
+#define RAGE_RECLAIM_GRACE   8u           /* a texture bound in any of the last 8 submits is never reclaimed */
+#define RAGE_RECLAIM_MAXV    32u
+
 #define RAGE_XFER_SWAP16 1u      /* VRAM_WRITE/READ flag: swap bytes inside every 16-bit unit */
 #define RAGE_XFER_SWAP32 2u      /* ... inside every 32-bit unit */
 

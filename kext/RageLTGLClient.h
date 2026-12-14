@@ -27,14 +27,15 @@ public:
     virtual IOExternalMethod *getTargetAndMethodForIndex(IOService **target, UInt32 index);
 
     IOReturn selInfo(uint32_t *gen, uint32_t *features, uint32_t *usableEnd, uint32_t *flags);
-    IOReturn selAlloc(uint32_t length, uint32_t align, uint32_t *offset);
-    IOReturn selFree(uint32_t offset);
+    IOReturn selAlloc(uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch);
+    IOReturn selFree(uint32_t offset, uint32_t epoch);
+    IOReturn selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *count, uint32_t *epoch);
     IOReturn selSetTarget(uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h);
     IOReturn selSetScissor(uint32_t l, uint32_t r, uint32_t t, uint32_t b);
     IOReturn selSetZ(uint32_t off, uint32_t pitch);
     IOReturn selFill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
     IOReturn selSubmit(uint32_t addr, uint32_t npairs);
-    IOReturn selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2);
+    IOReturn selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t ntex, uint32_t fmts, uint32_t epoch, uint32_t *status);
     IOReturn selFence(uint32_t seq, uint32_t *completed);
     IOReturn selPresent(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn selVramWrite(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags);

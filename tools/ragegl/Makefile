@@ -54,6 +54,8 @@ ragegl_bench: ragegl_bench.c ragegl.h
 	cc $(CFLAGS) -o $@ ragegl_bench.c -framework IOKit -framework CoreFoundation
 gldcore_test: gldcore_test.c ../../gldriver/rage_backend.c ../../gldriver/rage_backend.h ../../common/mach64_emit.c
 	cc $(CFLAGS) -I../../gldriver -std=gnu99 -o $@ gldcore_test.c ../../gldriver/rage_backend.c ../../common/mach64_emit.c -framework IOKit -framework CoreFoundation
+reclaim_test: reclaim_test.c ../../gldriver/rage_backend.c ../../gldriver/rage_backend.h ../../common/mach64_emit.c ../../common/rage_abi.h
+	cc $(CFLAGS) -I../../gldriver -std=gnu99 -o $@ reclaim_test.c ../../gldriver/rage_backend.c ../../common/mach64_emit.c -framework IOKit -framework CoreFoundation
 bundle_test: bundle_test.c $(BUNDLE_SRC) ../../gldriver/gld.h
 	cc $(CFLAGS) -I../../gldriver -std=gnu99 -o $@ bundle_test.c $(BUNDLE_SRC) -framework IOKit -framework CoreFoundation -framework ApplicationServices
 fs_test: fs_test.c $(BUNDLE_SRC) ../../gldriver/gld.h ragegl.h

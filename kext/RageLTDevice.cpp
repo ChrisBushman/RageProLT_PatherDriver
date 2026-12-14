@@ -54,7 +54,7 @@ bool RageLTDevice::start(IOService *provider)
     if (!fLog || !fLogLock) { LOG("no memory for the event ring\n"); return false; }
     rage_log_init(fLog);
 #endif
-    rage_vram_init(&fVram);
+    rage_vram_init(&fVram); fBindClock = 0;
     fScratch = 0x770000u;          /* first word of the reserved top block (never engine-written): rewritten with its own value to flush the engine cache */
     fNextOwner = 1;
     { uint32_t k; for (k = 0; k < RAGE_MAX_SURF; k++) fSurf[k].used = 0; }
@@ -151,26 +151,59 @@ void RageLTDevice::releaseOwner(uint32_t owner)
     logEvent(RAGE_EV_OWNER_FREE, owner, n, 0, 0, 0, 0);
 }
 
-IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset)
+IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch)
 {
-    int rc;
+    int rc; uint32_t flags = 0, nv = 0, k; struct rage_vram_victim vic[RAGE_RECLAIM_MAXV];
+    if (align & RAGE_ALLOC_TEXTURE) { flags = RAGE_VX_TEXTURE; align &= ~RAGE_ALLOC_TEXTURE; }
     IOLockLock(fLock);
-    rc = rage_vram_alloc(&fVram, length, align, owner, offset);
+    if (flags && !ctxFor(owner, true)) flags = 0;                /* no context slot (all 16 in use): the block is simply not reclaimable */
+    rc = rage_vram_alloc_ex(&fVram, length, align, owner, flags, fBindClock, offset);
+    if (rc && rage_vram_plan_reclaim(&fVram, length, align, owner, fBindClock, RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv) == 0 && nv) {
+        /* Take cold texture blocks from other contexts (docs/re-notes/qe-vram-reclaim-design.md 3.2).  Drain the engine first, exactly as vramFree does: a queued
+         * batch may still read a victim.  Each victim owner's epoch moves and its bindings into the span are cleared, so nothing it submits later reads freed VRAM. */
+        if (fEngineLive && chipLive()) (void)idleWait();
+        for (k = 0; k < nv; k++) {
+            struct rage_ctx *c = ctxFor(vic[k].owner, false); uint32_t t;
+            (void)rage_vram_free(&fVram, vic[k].off, vic[k].owner);
+            if (c) {
+                for (t = 0; t < 12u; t++) if ((c->tex_set & (1u << t)) && c->tex_off[t] >= vic[k].off && c->tex_off[t] - vic[k].off < vic[k].len) c->tex_set &= ~(1u << t);
+                if (k == 0 || vic[k - 1].owner != vic[k].owner) c->epoch++;      /* once per owner per reclaim (victims are sorted by offset; an owner may reappear: an extra bump is harmless) */
+            }
+            logEvent(RAGE_EV_VRAM_FREE, vic[k].owner, vic[k].off, 2u, owner, 0, 0);    /* a = 2: reclaimed by `owner` */
+        }
+        rc = rage_vram_alloc_ex(&fVram, length, align, owner, flags, fBindClock, offset);
+    }
+    if (epoch) { struct rage_ctx *ec = ctxFor(owner, false); *epoch = ec ? ec->epoch : 0; }
     IOLockUnlock(fLock);
-    logEvent(RAGE_EV_VRAM_ALLOC, owner, length, align, rc ? 0xffffffffu : *offset, rc ? 1u : 0u, 0);
+    logEvent(RAGE_EV_VRAM_ALLOC, owner, length, align, rc ? 0xffffffffu : *offset, rc ? 1u : 0u, nv);
     return rc ? kIOReturnNoSpace : kIOReturnSuccess;
 }
 
-IOReturn RageLTDevice::vramFree(uint32_t owner, uint32_t offset)
+IOReturn RageLTDevice::vramFree(uint32_t owner, uint32_t offset, uint32_t epoch)
 {
     int rc;
     IOLockLock(fLock);
+    if (epoch != RAGE_EPOCH_ANY) { struct rage_ctx *c = ctxFor(owner, false); if (c && c->epoch != epoch) { IOLockUnlock(fLock); return kIOReturnNotReady; } }   /* stale: the offset may now belong to another of this owner's blocks */
     if (fEngineLive && chipLive()) (void)idleWait();            /* a present/fill/draw still in flight (they return before the engine finishes) may be reading or writing this block: drain before it can be reused (dmaWait alone covered DMA streams only) */
     if (fOvlOwner && fOvlOwner == owner && (fOvlOff == offset || (fOvlYuv && (fOvlU == offset || fOvlV == offset)))) { (void)ovlDisableLocked(); fOvlOwner = 0; }   /* the scaler must stop reading a block before it is freed */
     rc = rage_vram_free(&fVram, offset, owner);
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_VRAM_FREE, owner, offset, rc ? 1u : 0u, 0, 0, 0);
     return rc ? kIOReturnBadArgument : kIOReturnSuccess;
+}
+
+/* RAGE_GL_TEX_BLOCKS: the caller's texture-class blocks (ascending offsets) and its epoch, read in one lock hold, so the list and the epoch agree. */
+IOReturn RageLTDevice::texBlocks(uint32_t owner, uint32_t *list, uint32_t cap, uint32_t *count, uint32_t *epoch)
+{
+    uint32_t i, n = 0; struct rage_ctx *c;
+    IOLockLock(fLock);
+    for (i = 0; i < fVram.n; i++)
+        if (fVram.e[i].owner == owner && (fVram.e[i].flags & RAGE_VX_TEXTURE)) { if (n < cap) list[n] = fVram.e[i].off; n++; }
+    c = ctxFor(owner, false);
+    *epoch = c ? c->epoch : 0;
+    IOLockUnlock(fLock);
+    *count = n;
+    return n > cap ? kIOReturnNoSpace : kIOReturnSuccess;
 }
 
 /* ---- RAGE_FEAT_PANIC_LOG ---- */

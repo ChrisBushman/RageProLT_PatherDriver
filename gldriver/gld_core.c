@@ -215,12 +215,33 @@ static int mode_check_impl(gld_context *ctx)
 }
 
 /* ---- batching -------------------------------------------------------- */
+uint32_t mach64_nreplay, mach64_nreplay_dropped;   /* statistics: batches replayed after a reclaim, batches given up on */
 void mach64_flush_batch(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
-    if (!p || !p->batch.buf || p->batch.n == 0) return;
+    uint32_t st = 0; int tries;
+    if (!p || !p->batch.buf) return;
+    if (p->in_replay) return;                                   /* a reclaim replay is re-uploading textures: the batch it replays must stay as it is */
+    if (p->batch.n == 0) { mach64_tex_replay_drop(&p->rb); return; }
+    /* The kernel validates the textures and the owner's reclaim epoch, binds and submits under one lock; a refused batch (status != 0) bound and submitted NOTHING.  Another context may
+     * have reclaimed texture blocks this batch refers to: refresh what we still own, re-upload what was lost, remap the old offsets in the buffered TEX_n_OFF writes, submit again
+     * (docs/re-notes/qe-vram-reclaim-design.md 3.3).  The records of textures lost earlier (mach64_tex_replay_pending) are handled BEFORE the first submit: their old offset may have been
+     * given to a new block of ours, which the kernel would accept silently. */
+    for (tries = 0; ; tries++) {
+        int need = mach64_tex_replay_pending(&p->rb);
+        if (need) {
+            rgb_remap map[RGB_REMAP_MAX]; uint32_t n;
+            p->in_replay = 1; n = mach64_tex_replay_prepare(ctx, &p->rb, map, RGB_REMAP_MAX); p->in_replay = 0;
+            rgb_set_remap(&p->rb, map, n); mach64_nreplay++;
+        }
+        st = 0;
+        rgb_flush_ex(&p->rb, &p->batch, &st);
+        if (need) rgb_set_remap(&p->rb, 0, 0);
+        if (!st) break;
+        if (tries >= 1) { mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); break; }   /* a second reclaim during the replay: give the batch up rather than loop (the remap would have to be composed) */
+        mach64_tex_note_batch_refs(&p->rb);                     /* refresh residency; records the batch textures that were lost */
+    }
     mach64_batch_gen++;
-    rgb_flush(&p->rb, &p->batch);
     m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     p->dirty |= MACH64_DIRTY_STATE;          /* the next batch re-emits the render state */
 }

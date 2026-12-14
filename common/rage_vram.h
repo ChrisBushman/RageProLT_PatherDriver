@@ -11,7 +11,7 @@
 #include "rage_types.h"
 #include "rage_guard.h"
 
-#define RAGE_VRAM_MAX_EXTENTS 192u
+#define RAGE_VRAM_MAX_EXTENTS 1024u       /* a compositor may hold 512 texture slots (MACH64_TEX_SLOTS) plus surfaces; 20 KB */
 #define RAGE_OWNER_RESERVED   0u          /* never freed by a client */
 
 #define RAGE_VX_TEXTURE       1u          /* extent flag: a texture block, reclaimable (docs/re-notes/qe-vram-reclaim-design.md 3.1); surfaces, Z, overlay, staging and reservations never carry it */

@@ -138,6 +138,7 @@ typedef struct {
     volatile int rp_run;
     int        rp_started;
     unsigned long rp_thread;       /* pthread_t */
+    int        in_replay;          /* a reclaim replay is re-uploading textures: mach64_flush_batch must not recurse (qe-vram-reclaim-design.md 3.3) */
 } mach64_priv;
 
 extern float mach64_zbias;              /* added to the window depth of expanded points/lines (glPolygonOffset in line/point polygon mode) */
@@ -171,6 +172,11 @@ typedef void (*gld_render_fn)(gld_context *ctx, const void *verts, uint32_t coun
 void     mach64_init_state(mach64_priv *p);
 int      mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2);
 void     mach64_flush_batch(gld_context *ctx);
+/* reclaim replay (gld_texture.c): another context took texture blocks this one's pending batch refers to */
+int      mach64_tex_replay_pending(const rgb_t *rb);                                  /* slots of rb that the pending batch uses were reclaimed */
+void     mach64_tex_note_batch_refs(rgb_t *rb);                                       /* the kernel refused the batch: refresh residency and record which batch textures were lost */
+uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap);   /* re-upload the lost ones, return the old->new offset remap */
+void     mach64_tex_replay_drop(const rgb_t *rb);                                     /* forget the records (the batch is empty or abandoned) */
 void     mach64_sync_depth_from_gli(gld_context *ctx);
 /* Read a gli field (0 if the gli can't be located).  The cached-gli fast path is inline (the established SonicR-plugin fix, gld.h there): bind_texture / state sync read ~100 fields
  * per primitive and the out-of-line call + re-validation per field was ~3% of the main thread in the race profile. */

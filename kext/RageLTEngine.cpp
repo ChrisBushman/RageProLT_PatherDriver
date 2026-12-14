@@ -219,17 +219,46 @@ IOReturn RageLTDevice::waitFence(uint32_t seq)
 }
 
 IOReturn RageLTDevice::submitBatch(uint32_t owner, const uint32_t *pairs, uint32_t npairs)
+{ uint32_t st; return submitBatchEx(owner, pairs, npairs, 0, 0, 0, 0, RAGE_EPOCH_ANY, &st); }
+
+/* Validate + bind textures + submit in ONE lock hold (qe-vram-reclaim-design.md 3.3).  The check and the bind used to be two lock holds with the submit
+ * a third, and their results were ignored: a texture block reclaimed in between drew with a stale or missing binding and nobody knew.  Now, if the owner's
+ * epoch moved or any offset is no longer owned, NOTHING is bound or submitted and *status tells the caller (RAGE_SUBMIT_STALE | failed-index mask). */
+IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint32_t npairs, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status)
 {
-    uint32_t i, seq; IOReturn rc; struct rage_ctx c;
-    uint32_t t_v = tbl32(), t_v2; int ok_ = rage_batch_ok(pairs, npairs); t_v2 = tbl32(); pf_valid += (t_v2 - t_v) >> 2;
-    if (!ok_) {                                               /* whole batch dropped */
-        fRefused++;
-        logEvent(RAGE_EV_BATCH_REFUSED, owner, npairs, pairs ? pairs[0] : 0, pairs ? pairs[1] : 0, fRefused, 0);
-        return kIOReturnBadArgument;
+    uint32_t i, seq, k, bad = 0, stale = 0; IOReturn rc; struct rage_ctx c;
+    *status = 0;
+    if (npairs) {
+        uint32_t t_v = tbl32(), t_v2; int ok_ = rage_batch_ok(pairs, npairs); t_v2 = tbl32(); pf_valid += (t_v2 - t_v) >> 2;
+        if (!ok_) {                                               /* whole batch dropped */
+            fRefused++;
+            logEvent(RAGE_EV_BATCH_REFUSED, owner, npairs, pairs ? pairs[0] : 0, pairs ? pairs[1] : 0, fRefused, 0);
+            return kIOReturnBadArgument;
+        }
     }
-    if (!fEngineLive || (fModeGen & 1u)) return kIOReturnNotReady;
+    if (npairs && (!fEngineLive || (fModeGen & 1u))) return kIOReturnNotReady;
     IOLockLock(fLock);
-    { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
+    {   struct rage_ctx *p = ctxFor(owner, false);
+        if (!p || (npairs && !p->tgt_bpp)) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+        if (epoch != RAGE_EPOCH_ANY && p->epoch != epoch) stale = 1;
+        for (k = 0; k < ntex; k++) {                               /* an unbind (0xffffffff) and a format-only record (0xfffffffe) never fail */
+            uint32_t index = tex[2 * k], off = tex[2 * k + 1];
+            if (index > 11u || off == 0xfffffffeu || off == 0xffffffffu) continue;
+            if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << index;
+        }
+        if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; IOLockUnlock(fLock); return kIOReturnSuccess; }
+        ++fBindClock;
+        for (k = 0; k < ntex; k++) {                               /* same effect as setTextures, plus the age stamp the reclaim planner reads */
+            uint32_t index = tex[2 * k], off = tex[2 * k + 1];
+            if (index > 11u || off == 0xfffffffeu) continue;
+            if (off == 0xffffffffu) p->tex_set &= ~(1u << index);
+            else { p->tex_off[index] = off; p->tex_set |= 1u << index; (void)rage_vram_touch(&fVram, off, owner, fBindClock); }
+        }
+        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 8 || tfmt == 11 || tfmt == 12 || tfmt == 15)) p->tex_fmt = tfmt;
+        if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) p->tex2_fmt = tfmt2;
+        if (!npairs) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+        c = *p;
+    }
     logEvent(RAGE_EV_BATCH, owner, npairs, pairs[0], pairs[1], 0, 0);
     if (dmaActive() && npairs + 8u <= 8192u + 8u) {
         rc = dmaSubmit(&c, pairs, npairs);

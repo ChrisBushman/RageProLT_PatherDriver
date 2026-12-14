@@ -117,8 +117,8 @@ static void t_vram(void)
     CHECK("vram: free_owner releases all of one client", rage_vram_alloc(&v, 0x1000, 8, 4, &d) == 0 && rage_vram_alloc(&v, 0x1000, 8, 4, &d) == 0 && rage_vram_free_owner(&v, 4) == 2);
     CHECK("vram: free_owner(0) frees nothing", rage_vram_free_owner(&v, 0) == 0);
     /* exhaust the table: never overflows, never overlaps */
-    for (i = 0; i < 400; i++) if (rage_vram_alloc(&v, 8, 8, 9, &d)) break;
-    CHECK("vram: extent table full is an error, not corruption", i < 400);
+    for (i = 0; i < RAGE_VRAM_MAX_EXTENTS + 100; i++) if (rage_vram_alloc(&v, 8, 8, 9, &d)) break;
+    CHECK("vram: extent table full is an error, not corruption", i < RAGE_VRAM_MAX_EXTENTS + 100);
     { uint32_t k, ok2 = 1; for (k = 0; k + 1 < v.n; k++) if (v.e[k].off + v.e[k].len > v.e[k + 1].off) ok2 = 0;
       CHECK("vram: extents stay sorted and non-overlapping", ok2); }
     rage_vram_free_owner(&v, 9);

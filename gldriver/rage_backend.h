@@ -25,8 +25,15 @@ typedef struct {
     int      dbl;                 /* set before rgb_surface: also allocate a second colour block (hardware-overlay double buffering) */
     uint32_t col_alt;             /* the other colour block (the one NOT currently the render target); 0 = single buffered */
     int      ovl_on;              /* the kernel overlay is enabled and shows one of the two blocks */
+    uint32_t epoch_seen;          /* the kernel's reclaim epoch at the last allocation; != epoch means blocks were reclaimed since the last refresh */
+    uint32_t epoch;               /* the kernel reclaim epoch this client last validated its texture slots against (rgb_tex_blocks sets it) */
+    int      tex_reclaim;         /* the kext has texture reclaim: RAGE_GL_TEX_BLOCKS, 2-input FREE, SUBMIT_EX status */
+    uint32_t nremap; struct rgb_remap_s { uint32_t lo, len, delta; int unbind; } remap[512];   /* replay remap (rgb_set_remap) */
     int      ovl_fail;            /* the kernel refused the overlay (busy, unsupported ...): stay on the quad present */
 } rgb_t;
+typedef struct rgb_remap_s rgb_remap;
+#define RGB_REMAP_MAX 512u
+#define RGB_STALE (-1000)    /* rgb_tex_free: the client's reclaim epoch moved, refresh first */
 
 int  rgb_open(rgb_t *b);                                           /* 0 or an IOKit error */
 void rgb_close(rgb_t *b);
@@ -35,6 +42,7 @@ int  rgb_scissor(rgb_t *b, int l, int r, int t, int bt);
 /* Forward a host-order packet stream (mach64_emit.h) as a validated batch.  Kernel-owned registers (target/Z/scissor/texture offsets/pixel
  * width) are routed to the matching kernel calls instead of being written; anything else not on the allow-list is counted in b->dropped. */
 int  rgb_flush(rgb_t *b, const m64_cmdbuf *cb);
+int  rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status);   /* *status != 0: the kernel refused (stale reclaim epoch / unowned texture) and bound and submitted NOTHING; the caller re-uploads, remaps and calls again */
 int  rgb_fill(rgb_t *b, int x, int y, int w, int h, uint32_t rgb565);
 uint32_t rgb_gen(rgb_t *b);                                         /* current display generation (odd = mode change in progress) */
 int  rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear);   /* target rect -> scanout rect through the 3D engine */
@@ -48,7 +56,9 @@ int  rgb_overlay_wanted(const rgb_t *b, uint32_t src_w);                   /* 1 
 int  rgb_overlay_present(rgb_t *b, uint32_t dw, uint32_t dh);              /* show the finished target through the overlay and make the other block the target; 0 = done, else fall back to the quad */
 void rgb_overlay_off(rgb_t *b);                                            /* hide and disable the overlay (before blocks are freed or the surface rebuilt) */
 int  rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off);
-int  rgb_tex_free(rgb_t *b, uint32_t off);
+int  rgb_tex_free(rgb_t *b, uint32_t off);                           /* RGB_STALE when the epoch moved */
+int  rgb_tex_blocks(rgb_t *b, uint32_t *list, uint32_t cap, uint32_t *count);   /* texture blocks still owned, ascending; refreshes b->epoch */
+void rgb_set_remap(rgb_t *b, const rgb_remap *r, uint32_t n);        /* TEX_n_OFF remap for the next rgb_flush_ex calls (replay); n = 0 clears */
 int  rgb_upload(rgb_t *b, uint32_t off, const void *data, uint32_t len, int swap16);   /* copies through the kernel (validated span, drains the engine first) */
 int  rgb_upload2(rgb_t *b, uint32_t off, const void *data, uint32_t len, uint32_t xfer_flags);   /* RAGE_XFER_* flags: 1 swap16, 2 swap32 */
 int  rgb_upload_rows(rgb_t *b, uint32_t off, const void *data, uint32_t rowbytes, uint32_t nrows, uint32_t src_pitch, uint32_t dst_pitch, uint32_t flags);   /* RAGE_GL_VRAM_WRITE_ROWS: strided copy; flags: bits 0-1 swap, 8-12 pad bytes per row, 16-17 extra rows */

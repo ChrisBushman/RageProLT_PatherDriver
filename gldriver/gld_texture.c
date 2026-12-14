@@ -11,6 +11,7 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include "gld.h"
+#include "rage_abi.h"
 
 #define TEX_LOCK()
 #define TEX_UNLOCK()
@@ -45,6 +46,7 @@ typedef struct {
     uint32_t gen;                          /* mach64_batch_gen when last bound: still referenced by the pending (unsubmitted) batch if == current */
     void    *texobj;                       /* GLEngine texobj, for re-upload after eviction */
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
+    uint32_t pinned;                       /* a reclaim replay is running and the batch being replayed refers to this slot's block: never an eviction victim */
 } mach64_tex_slot;
 static mach64_tex_slot g_slots[MACH64_TEX_SLOTS];
 uint32_t mach64_batch_gen = 1;   /* bumped by every real submit; slots stamp the generation they were last bound in */
@@ -57,14 +59,51 @@ static uint32_t        g_nevict = 0;
  * owner), so a texture is resident for ONE context at a time: a draw from another context re-uploads it into that context's own block. ---- */
 static rgb_t *g_cur;                       /* the connection of the context being served */
 static int tex_conn(void) { return g_cur != 0; }
+/* ---- reclaim bookkeeping (docs/re-notes/qe-vram-reclaim-design.md 3.3).  Another context may take cold texture blocks of ours; the kernel then bumps our epoch.  We learn it from the
+ * epoch returned by ALLOC (and FREE refusing a stale epoch, and SUBMIT_EX refusing the batch), refresh the list of blocks we still own, and drop the slots whose block is gone: they keep
+ * key + texobj and re-upload on their next bind, like an LRU eviction.  A dropped slot that the PENDING batch already refers to is recorded so the flush can re-upload it and remap the offset. ---- */
+#define REPLAY_MAX 512
+typedef struct { rgb_t *rb; uint32_t key, off, len, hwfmt, w, h; } replay_ent;
+static replay_ent g_replay[REPLAY_MAX]; static uint32_t g_replay_n;
+static uint32_t g_blk[RAGE_TEX_BLOCKS_MAX]; static uint32_t g_nblk;
+static uint32_t g_nreclaim_refresh, g_nreplay_lost;
+static uint32_t g_tex_epoch;      /* (defined below with its comment) */
+static int blk_has(uint32_t off)
+{
+    uint32_t lo = 0, hi = g_nblk;
+    while (lo < hi) { uint32_t m = (lo + hi) >> 1; if (g_blk[m] == off) return 1; if (g_blk[m] < off) lo = m + 1; else hi = m; }
+    return 0;
+}
+static void tex_refresh(rgb_t *rb, uint32_t just_allocated)
+{
+    int i;
+    if (rgb_tex_blocks(rb, g_blk, RAGE_TEX_BLOCKS_MAX, &g_nblk)) { g_nblk = 0; return; }
+    g_nreclaim_refresh++; g_tex_epoch++;
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) {
+        mach64_tex_slot *c = &g_slots[i];
+        if (!c->key || c->owner != rb || !c->rsize) continue;
+        if (blk_has(c->off) && !(just_allocated && c->off == just_allocated)) continue;                /* still ours */
+        if (c->gen == mach64_batch_gen && g_replay_n < REPLAY_MAX) {                                    /* the pending batch refers to it */
+            replay_ent *e = &g_replay[g_replay_n++]; e->rb = rb; e->key = c->key; e->off = c->off; e->len = c->rsize; e->hwfmt = c->hwfmt; e->w = c->w; e->h = c->h;
+        }
+        c->off = 0; c->rsize = 0; c->owner = 0; c->h1 = c->h2 = c->hlen = 0;
+    }
+}
 static uint32_t heap_alloc(uint32_t size)
 {
     uint32_t off = 0;
     if (!g_cur) return 0;
     if (rgb_tex_alloc(g_cur, size, &off)) return 0;
+    if (g_cur->epoch_seen != g_cur->epoch) tex_refresh(g_cur, off);          /* blocks of ours were reclaimed: `off` may be an offset one of our stale slots still claims */
     return off;
 }
-static void heap_free(rgb_t *owner, uint32_t off) { if (off && owner) rgb_tex_free(owner, off); }
+static void heap_free(rgb_t *owner, uint32_t off)
+{
+    if (off && owner && rgb_tex_free(owner, off) == RGB_STALE) {
+        tex_refresh(owner, 0);
+        if (blk_has(off)) (void)rgb_tex_free(owner, off);                    /* still ours after the refresh */
+    }
+}
 
 /* a context is going away: the kernel frees its blocks; its textures become non-resident (key + texobj kept) */
 void mach64_tex_ctx_gone(rgb_t *rb)
@@ -105,7 +144,7 @@ static mach64_tex_slot *slot_reclaim(void)
     for (pass = 0; pass < 2 && !v; pass++)
         for (i = 0; i < MACH64_TEX_SLOTS; i++) {
             mach64_tex_slot *c = &g_slots[i];
-            if (!c->key || c->key == g_protect[0] || c->key == g_protect[1]) continue;
+            if (!c->key || c->key == g_protect[0] || c->key == g_protect[1] || c->pinned) continue;
             if (pass == 0 && c->rsize) continue;
             if (!v || c->tick < v->tick) v = c;
         }
@@ -152,7 +191,7 @@ static mach64_tex_slot *slot_alloc_locked(uint32_t key, uint32_t w, uint32_t h, 
         mach64_tex_slot *v = 0; int i;
         for (i = 0; i < MACH64_TEX_SLOTS; i++) {
             mach64_tex_slot *c = &g_slots[i];
-            if (!c->key || c == s || !c->rsize) continue;
+            if (!c->key || c == s || !c->rsize || c->pinned) continue;
             if (c->key == g_protect[0] || c->key == g_protect[1]) continue;
             if (!v || c->tick < v->tick) v = c;
         }
@@ -433,7 +472,17 @@ static void tex_invalidate_rows(uint32_t src, uint32_t rowbytes, uint32_t pitchb
     }
     __asm__ volatile("sync" : : : "memory");
 }
+static int mach64_upload_core(gld_context *ctx, void *texobj);
+static int g_in_settle;
+/* Every upload can notice a reclaim (ALLOC returns the epoch).  If it dropped a texture the PENDING batch already refers to, settle it now, before the current draw records
+ * anything: the flush re-uploads the lost texture and remaps its old offset.  Settling later would mix old draws (stale offset X) with new draws that legitimately use X. */
 static int mach64_upload(gld_context *ctx, void *texobj)
+{
+    int rc = mach64_upload_core(ctx, texobj);
+    if (g_replay_n && !g_in_settle) { g_in_settle = 1; mach64_flush_batch(ctx); g_in_settle = 0; }
+    return rc;
+}
+static int mach64_upload_core(gld_context *ctx, void *texobj)
 {
     g_tex_epoch++;
     mach64_priv *p = MACH64_PRIV(ctx);
@@ -1845,4 +1894,35 @@ int mach64_copy_tex_sub(gld_context *ctx, void *texobj, int face, uint32_t level
     mach64_cb_close(ctx, cbw, 0);
     mach64_texture_dirtied((void *)ctx, texobj);
     return 0;
+}
+
+/* ---- reclaim replay API (called by mach64_flush_batch) ---- */
+int mach64_tex_replay_pending(const rgb_t *rb) { uint32_t i; for (i = 0; i < g_replay_n; i++) if (g_replay[i].rb == rb) return 1; return 0; }
+void mach64_tex_replay_drop(const rgb_t *rb)
+{
+    uint32_t i, w = 0;
+    for (i = 0; i < g_replay_n; i++) if (g_replay[i].rb != rb) g_replay[w++] = g_replay[i];
+    g_replay_n = w;
+}
+void mach64_tex_note_batch_refs(rgb_t *rb) { tex_refresh(rb, 0); }
+/* Re-upload every texture the pending batch lost to a reclaim and describe where it went.  Slots the batch refers to are pinned for the duration: the batch is not flushed while we
+ * upload (mach64_flush_batch is a no-op during a replay), so no eviction may touch a block it still reads.  A texture that cannot come back in the same hardware format and size
+ * (heap full, compact retry) is unbound instead: the batch's state words describe the old layout. */
+uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap)
+{
+    uint32_t n = 0, guard = 0; int i;
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].key && g_slots[i].gen == mach64_batch_gen) g_slots[i].pinned = 1;
+    for (;;) {
+        replay_ent e; uint32_t j; mach64_tex_slot *s;
+        for (j = 0; j < g_replay_n; j++) if (g_replay[j].rb == rb) break;
+        if (j == g_replay_n || guard++ > 2u * REPLAY_MAX) break;
+        e = g_replay[j]; g_replay[j] = g_replay[--g_replay_n];
+        s = slot_find(e.key);
+        if (s && (!s->rsize || s->owner != rb) && s->texobj) { mach64_upload_core(ctx, s->texobj); s = slot_find(e.key); }
+        if (n >= maxmap) { g_nreplay_lost++; continue; }
+        if (s && s->rsize == e.len && s->owner == rb && s->hwfmt == e.hwfmt && s->w == e.w && s->h == e.h) { map[n].lo = e.off; map[n].len = e.len; map[n].delta = s->off - e.off; map[n].unbind = 0; n++; }
+        else { map[n].lo = e.off; map[n].len = e.len; map[n].delta = 0; map[n].unbind = 1; n++; g_nreplay_lost++; }
+    }
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) g_slots[i].pinned = 0;
+    return n;
 }

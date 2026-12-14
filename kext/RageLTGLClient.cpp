@@ -32,14 +32,15 @@ bool RageLTGLClient::start(IOService *provider)
     fOwner = fDev->newOwner();
 #define M(i, fn, kind, nin, nout) do { IOExternalMethod e = { (IOService *)0, (IOMethod)&RageLTGLClient::fn, kind, nin, nout }; fMethods[i] = e; } while (0)
     M(RAGE_GL_INFO,        selInfo,       kIOUCScalarIScalarO, 0, 4);
-    M(RAGE_GL_ALLOC,       selAlloc,      kIOUCScalarIScalarO, 2, 1);
-    M(RAGE_GL_FREE,        selFree,       kIOUCScalarIScalarO, 1, 0);
+    M(RAGE_GL_ALLOC,       selAlloc,      kIOUCScalarIScalarO, 2, 2);
+    M(RAGE_GL_FREE,        selFree,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SET_TARGET,  selSetTarget,  kIOUCScalarIScalarO, 5, 0);
     M(RAGE_GL_SET_SCISSOR, selSetScissor, kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_SET_Z,       selSetZ,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_FILL,        selFill,       kIOUCScalarIScalarO, 5, 0);
     M(RAGE_GL_SUBMIT,      selSubmit,     kIOUCScalarIScalarO, 2, 0);
-    M(RAGE_GL_SUBMIT_EX,   selSubmitEx,   kIOUCScalarIScalarO, 6, 0);
+    M(RAGE_GL_SUBMIT_EX,   selSubmitEx,   kIOUCScalarIScalarO, 6, 1);
+    M(RAGE_GL_TEX_BLOCKS,  selTexBlocks,  kIOUCScalarIScalarO, 2, 2);
     M(RAGE_GL_FENCE,       selFence,      kIOUCScalarIScalarO, 1, 1);
     M(RAGE_GL_PRESENT,     selPresent,    kIOUCScalarIScalarO, 6, 0);
     M(RAGE_GL_VRAM_WRITE,  selVramWrite,  kIOUCScalarIScalarO, 4, 0);
@@ -122,13 +123,25 @@ IOReturn RageLTGLClient::selInfo(uint32_t *gen, uint32_t *features, uint32_t *us
     *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
     return kIOReturnSuccess;
 }
-IOReturn RageLTGLClient::selAlloc(uint32_t length, uint32_t align, uint32_t *offset)
+IOReturn RageLTGLClient::selAlloc(uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch)
 {
     if (!fDev) return kIOReturnNotAttached;
     if (fDev->modeGen() & 1u) return kIOReturnNotReady;
-    return fDev->vramAlloc(fOwner, length, align, offset);
+    return fDev->vramAlloc(fOwner, length, align, offset, epoch);
 }
-IOReturn RageLTGLClient::selFree(uint32_t offset) { return fDev ? fDev->vramFree(fOwner, offset) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selFree(uint32_t offset, uint32_t epoch) { return fDev ? fDev->vramFree(fOwner, offset, epoch) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *count, uint32_t *epoch)
+{
+    uint32_t *buf; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    if (!cap || cap > RAGE_TEX_BLOCKS_MAX) return kIOReturnBadArgument;
+    buf = (uint32_t *)IOMalloc(cap * 4u);
+    if (!buf) return kIOReturnNoMemory;
+    rc = fDev->texBlocks(fOwner, buf, cap, count, epoch);
+    if (rc == kIOReturnSuccess && *count) rc = userOut(addr, (const uint8_t *)buf, *count * 4u);
+    IOFree(buf, cap * 4u);
+    return rc;
+}
 IOReturn RageLTGLClient::selSetTarget(uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h)
 { return fDev ? fDev->setRenderTarget(fOwner, off, pitch, bpp, w, h) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSetScissor(uint32_t l, uint32_t r, uint32_t t, uint32_t b)
@@ -157,15 +170,22 @@ IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
     return rc;
 }
 
-IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2)
+IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t ntex, uint32_t fmts, uint32_t epoch, uint32_t *status)
 {
-    uint32_t tex[24], t_t = tbl32(); IOReturn rc = kIOReturnSuccess;
+    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, *buf = 0, bytes = npairs * 8u; IOReturn rc = kIOReturnSuccess;
+    *status = 0;
     if (!fDev) return kIOReturnNotAttached;
     if (ntex > 12u || npairs > RAGE_BATCH_MAX_PAIRS) return kIOReturnBadArgument;
     if (ntex) { rc = userIn(texAddr, (uint8_t *)tex, ntex * 8u); if (rc != kIOReturnSuccess) return rc; }
-    (void)fDev->setTextures(fOwner, tex, ntex, tfmt, tfmt2);                                       /* same checks as SET_TEXTURE, one lock; a refused offset stays unbound */
+    if (npairs) {
+        buf = (uint32_t *)IOMalloc(bytes);
+        if (!buf) return kIOReturnNoMemory;
+        { uint32_t t0 = tbl32(); rc = userIn(addr, (uint8_t *)buf, bytes); pf_user += (tbl32() - t0) >> 2; }
+    }
+    if (rc == kIOReturnSuccess) rc = fDev->submitBatchEx(fOwner, buf, npairs, tex, ntex, tfmt, tfmt2, epoch, status);   /* validate + bind + submit under one lock; a refused texture binds and submits nothing */
+    if (buf) IOFree(buf, bytes);
     pf_tex += (tbl32() - t_t) >> 2;
-    return npairs ? selSubmit(addr, npairs) : kIOReturnSuccess;
+    return rc;
 }
 
 IOReturn RageLTGLClient::selFence(uint32_t seq, uint32_t *completed)

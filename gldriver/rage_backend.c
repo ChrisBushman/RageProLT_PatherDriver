@@ -21,6 +21,18 @@ static void st_report(uint64_t now)
 #define STAT_ON() (g_stats < 0 ? (g_stats = getenv("RAGE_STATS") ? (getenv("RAGE_STATS")[0] == '2' ? 2 : 1) : 0) : g_stats)
 #define CALL(sel, nin, nout, ...) IOConnectMethodScalarIScalarO(b->conn, sel, nin, nout, __VA_ARGS__)
 
+/* Plain (non-texture) block free: the epoch check is for texture blocks, which other contexts may reclaim; a colour/Z block is never reclaimable. */
+static int rgb_free_raw(rgb_t *b, uint32_t off)
+{ return b->tex_reclaim ? (int)CALL(RAGE_GL_FREE, 2, 0, off, RAGE_EPOCH_ANY) : (int)CALL(RAGE_GL_FREE, 1, 0, off); }
+
+/* ALLOC: the new kext returns {offset, epoch}, an older one {offset}.  `extra` is OR-ed into the align argument (RAGE_ALLOC_TEXTURE).  b->epoch_seen = the kernel's epoch for this client at the allocation. */
+static int rgb_alloc_raw(rgb_t *b, uint32_t bytes, uint32_t extra, uint32_t *off)
+{
+    uint32_t ep = 0; int rc;
+    if (b->tex_reclaim) { rc = (int)CALL(RAGE_GL_ALLOC, 2, 2, (bytes + 4095u) & ~4095u, 4096u | extra, off, &ep); if (!rc) b->epoch_seen = ep; return rc; }
+    return (int)CALL(RAGE_GL_ALLOC, 2, 1, (bytes + 4095u) & ~4095u, 4096u, off);
+}
+
 int rgb_open(rgb_t *b)
 {
     mach_port_t m; io_service_t svc; kern_return_t kr; uint32_t end;
@@ -33,6 +45,10 @@ int rgb_open(rgb_t *b)
     if (kr != KERN_SUCCESS) return (int)kr;
     kr = CALL(RAGE_GL_INFO, 0, 4, &b->gen, &b->features, &end, &b->flags);
     if (kr || !(b->flags & 1u)) { IOServiceClose(b->conn); return kr ? (int)kr : -2; }
+    {   uint32_t cnt = 0, ep = 0, probe[1];                                  /* kext with texture reclaim (RAGE_GL_TEX_BLOCKS)?  Older kexts reject the selector and keep the 1-input FREE / 0-output SUBMIT_EX */
+        b->tex_reclaim = CALL(RAGE_GL_TEX_BLOCKS, 2, 2, (uint32_t)(uintptr_t)probe, 1u, &cnt, &ep) == 0;
+        b->epoch = ep;
+    }
     return 0;
 }
 
@@ -45,21 +61,21 @@ int rgb_surface(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, int with_z)
     bytes = pitch * h * bpp; zbytes = pitch * h * 2u;
     (void)rgb_gen(b);                                  /* refresh b->flags: the target format follows the scanout depth */
     rgb_overlay_off(b);                                 /* the scaler must stop reading before its blocks are freed */
-    if (b->col_off) { CALL(RAGE_GL_FREE, 1, 0, b->col_off); b->col_off = 0; }
-    if (b->col_alt) { CALL(RAGE_GL_FREE, 1, 0, b->col_alt); b->col_alt = 0; }
-    if (b->z_off) { CALL(RAGE_GL_FREE, 1, 0, b->z_off); b->z_off = 0; }
-    kr = CALL(RAGE_GL_ALLOC, 2, 1, (bytes + 4095u) & ~4095u, 4096u, &off);
+    if (b->col_off) { rgb_free_raw(b, b->col_off); b->col_off = 0; }
+    if (b->col_alt) { rgb_free_raw(b, b->col_alt); b->col_alt = 0; }
+    if (b->z_off) { rgb_free_raw(b, b->z_off); b->z_off = 0; }
+    kr = rgb_alloc_raw(b, bytes, 0u, &off);
     if (kr) return (int)kr;
     if (with_z) {
-        kr = CALL(RAGE_GL_ALLOC, 2, 1, (zbytes + 4095u) & ~4095u, 4096u, &zoff);
-        if (kr) { CALL(RAGE_GL_FREE, 1, 0, off); return (int)kr; }
+        kr = rgb_alloc_raw(b, zbytes, 0u, &zoff);
+        if (kr) { rgb_free_raw(b, off); return (int)kr; }
     }
     kr = CALL(RAGE_GL_SET_TARGET, 5, 0, off, pitch, bpp, w, h);
     if (!kr && with_z) kr = CALL(RAGE_GL_SET_Z, 2, 0, zoff, pitch);
-    if (kr) { CALL(RAGE_GL_FREE, 1, 0, off); if (zoff) CALL(RAGE_GL_FREE, 1, 0, zoff); return (int)kr; }
+    if (kr) { rgb_free_raw(b, off); if (zoff) rgb_free_raw(b, zoff); return (int)kr; }
     b->col_off = off; b->z_off = zoff; b->w = w; b->h = h; b->pitch = pitch; b->bpp = bpp;
     b->col_alt = 0;
-    if (b->dbl) { uint32_t alt = 0; if (!CALL(RAGE_GL_ALLOC, 2, 1, (bytes + 4095u) & ~4095u, 4096u, &alt)) b->col_alt = alt; }   /* no room for a second block: single buffered, the quad present is used */
+    if (b->dbl) { uint32_t alt = 0; if (!rgb_alloc_raw(b, bytes, 0u, &alt)) b->col_alt = alt; }   /* no room for a second block: single buffered, the quad present is used */
     b->fmt555 = (bpp == 2 && (b->flags & RAGE_INFO_TGT555)) ? 1 : 0;
     return 0;
 }
@@ -71,9 +87,9 @@ int rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp)
 void rgb_release(rgb_t *b)
 {
     rgb_overlay_off(b);
-    if (b->col_alt) { CALL(RAGE_GL_FREE, 1, 0, b->col_alt); b->col_alt = 0; }
-    if (b->col_off) { CALL(RAGE_GL_FREE, 1, 0, b->col_off); b->col_off = 0; }
-    if (b->z_off) { CALL(RAGE_GL_FREE, 1, 0, b->z_off); b->z_off = 0; }
+    if (b->col_alt) { rgb_free_raw(b, b->col_alt); b->col_alt = 0; }
+    if (b->col_off) { rgb_free_raw(b, b->col_off); b->col_off = 0; }
+    if (b->z_off) { rgb_free_raw(b, b->z_off); b->z_off = 0; }
 }
 int rgb_scissor(rgb_t *b, int l, int r, int t, int bt)
 { return (int)CALL(RAGE_GL_SET_SCISSOR, 4, 0, (uint32_t)l, (uint32_t)r, (uint32_t)t, (uint32_t)bt); }
@@ -97,10 +113,19 @@ static void rt_build(void)
 }
 
 /* Decode a host-order packet stream into {reg,val} pairs, routing the kernel-owned registers. */
-int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
+/* Offset remap applied by rgb_flush to every TEX_n_OFF value (a replay after a reclaim: the textures were re-uploaded at new offsets). */
+void rgb_set_remap(rgb_t *b, const rgb_remap *r, uint32_t n) { uint32_t i; if (n > RGB_REMAP_MAX) n = RGB_REMAP_MAX; for (i = 0; i < n; i++) b->remap[i] = r[i]; b->nremap = n; }
+static uint32_t remap_off(const rgb_t *b, uint32_t v)
+{
+    uint32_t i;
+    for (i = 0; i < b->nremap; i++) if (v >= b->remap[i].lo && v - b->remap[i].lo < b->remap[i].len) return b->remap[i].unbind ? 0xffffffffu : v + b->remap[i].delta;
+    return v;
+}
+int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
 {
     static uint32_t *stage; static size_t stage_cap;                                    /* one growing staging buffer: no malloc/free per flush */
-    uint32_t *pairs, np = 0, tfmt = 0, tfmt2 = 0, tex[24], ntex = 0; size_t i = 0; int rc = 0; uint32_t *base, *p; int first = 1;
+    uint32_t *pairs, np = 0, tfmt = 0, tfmt2 = 0, tex[24], ntex = 0, st = 0; size_t i = 0; int rc = 0; uint32_t *base, *p; int first = 1;
+    if (status) *status = 0;
     if (stage_cap < 2u * (cb->n + 1u)) { free(stage); stage_cap = 2u * (cb->n + 1u) + 4096u; stage = (uint32_t *)malloc(sizeof(uint32_t) * stage_cap); if (!stage) { stage_cap = 0; return -1; } }
     pairs = base = stage; if (!rt_ready) rt_build();
     while (i < cb->n) {
@@ -111,8 +136,8 @@ int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
             unsigned cls = (reg >> 2) < RT_N ? rt_class[reg >> 2] : 0u;
             if (cls) {
                 if (cls == 1u) { if (v >> 28) tfmt = v >> 28; if ((v >> 4) & 0xfu) tfmt2 = (v >> 4) & 0xfu; }   /* the last TEXTURED state's formats: an untextured state carries none */                                         /* kernel owns the width; texel formats go via SET_TEXTURE */
-                else if (cls == 2u) { if (ntex < 12u) { tex[2 * ntex] = (reg - MACH64_TEX_0_OFF) >> 2; tex[2 * ntex + 1] = v; ntex++; } }   /* sent with the submit */
-                else if (cls == 3u) { if (ntex < 12u) { tex[2 * ntex] = 11u; tex[2 * ntex + 1] = v; ntex++; } }
+                else if (cls == 2u) { if (ntex < 12u) { tex[2 * ntex] = (reg - MACH64_TEX_0_OFF) >> 2; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }   /* sent with the submit */
+                else if (cls == 3u) { if (ntex < 12u) { tex[2 * ntex] = 11u; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }
                 else b->dropped++;
                 continue;
             }
@@ -121,6 +146,21 @@ int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
     }
     uint64_t t_st = STAT_ON() ? st_now() : 0;
     p = base;
+    if (b->tex_reclaim) {                                                                /* new kext: formats packed, the validated epoch passed, a status returned (refused = nothing bound or submitted) */
+        uint32_t fm = tfmt | (tfmt2 << 8);
+        if (!np && (ntex || tfmt || tfmt2)) { CALL(RAGE_GL_SUBMIT_EX, 6, 1, 0u, 0u, (uint32_t)(uintptr_t)tex, ntex, fm, b->epoch, &st); }
+        while (np && !rc && !st) {                                                       /* kernel cap 8192 pairs per batch */
+            uint32_t n = np > 8000u ? 8000u : np;
+            if (first) rc = (int)CALL(RAGE_GL_SUBMIT_EX, 6, 1, (uint32_t)(uintptr_t)p, n, (uint32_t)(uintptr_t)tex, ntex, fm, b->epoch, &st);
+            else rc = (int)CALL(RAGE_GL_SUBMIT, 2, 0, (uint32_t)(uintptr_t)p, n);
+            first = 0;
+            if (st) break;                                                              /* refused: no fence for it, the caller replays */
+            if (!rc) b->fence++; else b->last_err = rc;
+            np -= n; p += 2u * n;
+        }
+        if (status) *status = st;
+        if (st) { if (t_st) g_st_flush_ns += st_now() - t_st; return 0; }
+    } else {
     if (!np && (ntex || tfmt || tfmt2)) CALL(RAGE_GL_SUBMIT_EX, 6, 0, 0u, 0u, (uint32_t)(uintptr_t)tex, ntex, tfmt, tfmt2);
     while (np && !rc) {                                                                  /* kernel cap 8192 pairs per batch */
         uint32_t n = np > 8000u ? 8000u : np;
@@ -130,10 +170,12 @@ int rgb_flush(rgb_t *b, const m64_cmdbuf *cb)
         if (!rc) b->fence++; else b->last_err = rc;
         np -= n; p += 2u * n;
     }
+    }
     if (t_st) { uint64_t n2 = st_now(), n3; g_st_flush_ns += n2 - t_st;
         if (g_stats == 2) { uint32_t done; CALL(RAGE_GL_FENCE, 1, 1, b->fence, &done); n3 = st_now(); g_st_fence_ns += n3 - n2; n2 = n3; }       /* serialise: how long the chip still needed */ g_st_nfl++; g_st_pairs += (uint64_t)(p - base) / 2u; st_report(n2); }
     return rc;
 }
+int rgb_flush(rgb_t *b, const m64_cmdbuf *cb) { uint32_t st; return rgb_flush_ex(b, cb, &st); }   /* a refused (stale/reclaimed) batch is dropped here; the driver's own flush uses rgb_flush_ex and replays */
 
 
 static int st_other(int rc, uint64_t t0, int kind) { if (t0) { uint64_t n = st_now(); g_st_other_ns += n - t0; g_st_nother++; g_st_kn[kind] += n - t0; g_st_kc[kind]++; st_report(n); } return rc; }
@@ -144,8 +186,24 @@ int rgb_fence(rgb_t *b) { uint32_t done; return (int)CALL(RAGE_GL_FENCE, 1, 1, b
 int rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear)
 { return (int)CALL(RAGE_GL_PRESENT_SCALED, 5, 0, (uint32_t)sx | ((uint32_t)sy << 16), (uint32_t)sw | ((uint32_t)sh << 16), (uint32_t)dx | ((uint32_t)dy << 16), (uint32_t)dw | ((uint32_t)dh << 16), (uint32_t)bilinear); }
 int rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { uint64_t t0 = STAT_ON() ? st_now() : 0; g_st_frames++; return st_other((int)CALL(RAGE_GL_PRESENT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy), t0, 2); }
-int rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off) { return (int)CALL(RAGE_GL_ALLOC, 2, 1, (bytes + 4095u) & ~4095u, 4096u, off); }
-int rgb_tex_free(rgb_t *b, uint32_t off) { return (int)CALL(RAGE_GL_FREE, 1, 0, off); }
+int rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off) { return rgb_alloc_raw(b, bytes, b->tex_reclaim ? RAGE_ALLOC_TEXTURE : 0u, off); }   /* b->epoch_seen != b->epoch afterwards: refresh (rgb_tex_blocks) before trusting any slot */
+/* Returns RGB_STALE when the kernel's epoch for this client moved (a block of ours was reclaimed and `off` may now be another of our blocks): refresh with rgb_tex_blocks, then retry if the block is still ours. */
+int rgb_tex_free(rgb_t *b, uint32_t off)
+{
+    int rc;
+    if (!b->tex_reclaim) return (int)CALL(RAGE_GL_FREE, 1, 0, off);
+    rc = (int)CALL(RAGE_GL_FREE, 2, 0, off, b->epoch);
+    return rc == (int)kIOReturnNotReady ? RGB_STALE : rc;
+}
+/* The texture-class blocks this client still owns (ascending) and the epoch read with them.  Sets b->epoch. */
+int rgb_tex_blocks(rgb_t *b, uint32_t *list, uint32_t cap, uint32_t *count)
+{
+    uint32_t n = 0, ep = 0; int rc;
+    if (!b->tex_reclaim) { *count = 0; return -1; }
+    rc = (int)CALL(RAGE_GL_TEX_BLOCKS, 2, 2, (uint32_t)(uintptr_t)list, cap, &n, &ep);
+    if (rc == 0) { *count = n; b->epoch = ep; }
+    return rc;
+}
 int rgb_upload(rgb_t *b, uint32_t off, const void *d, uint32_t len, int swap16) { return (int)CALL(RAGE_GL_VRAM_WRITE, 4, 0, off, (uint32_t)(uintptr_t)d, len, swap16 ? RAGE_XFER_SWAP16 : 0u); }
 int rgb_upload2(rgb_t *b, uint32_t off, const void *d, uint32_t len, uint32_t fl) { return (int)CALL(RAGE_GL_VRAM_WRITE, 4, 0, off, (uint32_t)(uintptr_t)d, len, fl); }
 int rgb_upload_rows(rgb_t *b, uint32_t off, const void *d, uint32_t rowbytes, uint32_t nrows, uint32_t sp, uint32_t dp, uint32_t fl) { return (int)CALL(RAGE_GL_VRAM_WRITE_ROWS, 6, 0, off, (uint32_t)(uintptr_t)d, rowbytes | (nrows << 16), sp, dp, fl); }

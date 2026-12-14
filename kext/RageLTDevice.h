@@ -21,6 +21,7 @@ struct rage_ctx {
     uint32_t tgt_555;                  /* 16 bpp target is ARGB1555 (the scanout is 15 bit) rather than RGB565; fixed when the target is set */
     uint32_t sc_l, sc_r, sc_t, sc_b;
     uint32_t z_off, z_pitch, z_set;
+    uint32_t epoch;                    /* reclaim epoch: bumped whenever another context reclaims one of this owner's texture blocks (qe-vram-reclaim-design.md 3.3) */
     uint32_t tex_off[12], tex_set, tex_fmt, tex2_fmt;   /* TEX_0..10_OFF, SECONDARY_TEX_OFF (index 11); tex_set = bitmask of bound ones; texel formats (DP_PIX_WIDTH) */
 };
 #define RAGE_MAX_CTX 16u
@@ -122,8 +123,10 @@ public:
     uint32_t       newOwner(void);
     struct rage_ctx *ctxFor(uint32_t owner, bool create);   /* caller holds fLock */
     void         releaseOwner(uint32_t owner);
-    IOReturn     vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset);
-    IOReturn     vramFree(uint32_t owner, uint32_t offset);
+    IOReturn     vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch = 0);
+    IOReturn     vramFree(uint32_t owner, uint32_t offset, uint32_t epoch = RAGE_EPOCH_ANY);
+    IOReturn     texBlocks(uint32_t owner, uint32_t *list, uint32_t cap, uint32_t *count, uint32_t *epoch);   /* RAGE_GL_TEX_BLOCKS */
+    uint32_t     fBindClock;                                                                                 /* counts SUBMIT_EX calls: the age unit of the reclaim planner */
 
     /* ---- engine (RageLTEngine.cpp).  All checked against what `owner` owns; refused calls change nothing. ---- */
     IOReturn     engineEnable(void);                 /* reads the chip: only once the boot init is known to have run (BUS_EXT_REG_EN, CRTC on); resets + initialises the engine */
@@ -214,6 +217,7 @@ public:
     IOReturn     xferWait(void);                     /* caller holds fLock: finish the transfer in flight (bounded) */
     /* pairs[2*i] = register byte offset, pairs[2*i+1] = value.  Validated as a whole by rage_batch_ok(); refused batches change nothing. */
     IOReturn     submitBatch(uint32_t owner, const uint32_t *pairs, uint32_t npairs);
+    IOReturn     submitBatchEx(uint32_t owner, const uint32_t *pairs, uint32_t npairs, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status);   /* validate + bind textures + submit in ONE lock hold; on a stale epoch or an unowned texture: nothing bound, nothing submitted, *status says why */
 
     /* RAGE_FEAT_PANIC_LOG: all of these are no-ops (return success / do nothing) when the feature is compiled out */
     void         logEvent(uint32_t id, uint32_t owner, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
