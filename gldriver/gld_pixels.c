@@ -185,7 +185,7 @@ int mach64_ctl08(void *rb_ctx, int x, int y, int w, int h, unsigned format, unsi
     if (!win_rows_for(H, y, y + h, &fr0, &nr)) return 0;
     if (is_depth) {
         int elem;
-        if (!p->rb.z_off) return 0;
+        if (!mach64_zs_have(c)) return 0;
         switch (type) { case 0x1403u: elem = 2; break; case 0x1405u: case 0x1406u: elem = 4; break; default: return 0; }
         mach64_zs_depth_to_hw(c);                       /* the depth plane may live in the CPU copy (stencil emulation) */
         if (win_get_bpp(p, p->rb.z_off, fr0, nr, &win, 2u)) return 0;           /* the Z buffer is 16 bit whatever the colour depth */

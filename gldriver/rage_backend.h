@@ -56,6 +56,7 @@ int  rgb_display(rgb_t *b, uint32_t *w, uint32_t *h, uint32_t *bpp);
 int  rgb_surf_rect(rgb_t *b, uint32_t id, uint32_t idx, int *x, int *y, int *w, int *h, uint32_t *count);   /* rectangle idx of the update's region (display pixels); non-zero = none / old kext */
 int  rgb_surf_bounds(rgb_t *b, uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, uint32_t *gen);   /* QE display surface id -> its current shape bounds (display pixels, y down); non-zero = no such surface / old kext */   /* live scanout size and depth */
 void rgb_release(rgb_t *b);                                         /* free the colour and Z blocks */
+int  rgb_z_ensure(rgb_t *b);                                       /* bind a Z buffer to a surface that was built without one (lazy Z); 0 = bound (or already was) */
 int  rgb_clear_z(rgb_t *b, uint32_t value);                        /* fill the bound Z buffer */
 int  rgb_clear_z_rect(rgb_t *b, int x, int y, int w, int h, uint32_t value);   /* fill a rectangle of it (0.7+ kext; nonzero on an older one) */
 int  rgb_fence(rgb_t *b);                                          /* wait for everything submitted */

@@ -54,6 +54,16 @@ typedef struct {
     int rn; zrect r[MAXRECT];
 } zs_state;
 
+/* The chip's Z buffer, bound on first use for a surface built without one (QE compose).  Pending batched draws ran without it, so flush first; the kernel Z registers change. */
+int mach64_zs_have(gld_context *ctx)
+{
+    mach64_priv *p = MACH64_PRIV(ctx);
+    if (p->rb.z_off) return 1;
+    mach64_flush_batch(ctx);
+    if (rgb_z_ensure(&p->rb)) return 0;
+    p->dirty |= MACH64_DIRTY_STATE;
+    return 1;
+}
 static zs_state *zs_get(mach64_priv *p)
 {
     zs_state *z = (zs_state *)p->zs;
@@ -169,7 +179,7 @@ static void plane_to_hw(gld_context *ctx, zs_state *z, int which)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     zs_plane *pl = &z->pl[which];
-    if (pl->loc == LOC_HW || !p->rb.z_off) return;
+    if (pl->loc == LOC_HW || !mach64_zs_have(ctx)) return;
     plane_leave_hw(ctx, z, 1 - which);
     if (pl->loc == LOC_UNI) { mach64_flush_batch(ctx); rgb_clear_z(&p->rb, hw_encode(which, pl->uni)); pl->hw_uni = 1; pl->hw_cpu = 0; }
     else { hw_write_plane(ctx, z, which); pl->hw_cpu = 1; pl->hw_uni = 0; }
@@ -215,7 +225,7 @@ static void clear_rect(gld_context *ctx, int which, uint32_t val, int x0, int y0
     if (x1 <= x0 || y1 <= y0) return;
     pl = &z->pl[which];
     /* depth and stencil share the chip's Z memory: making the stencil plane chip-resident would evict the depth plane (a read-back), so only an already chip-resident stencil plane takes the engine path */
-    if (p->rb.z_off && !p->zs_no_rect && (pl->loc == LOC_HW || (pl->loc == LOC_UNI && which == PL_D && z->pl[PL_S].loc != LOC_HW))) {
+    if (!p->zs_no_rect && (pl->loc == LOC_HW || (pl->loc == LOC_UNI && which == PL_D && z->pl[PL_S].loc != LOC_HW)) && mach64_zs_have(ctx)) {
         if (pl->loc != LOC_HW) plane_to_hw(ctx, z, which);                  /* uniform -> chip (full-surface engine fill) */
         if (pl->loc == LOC_HW) {
             mach64_flush_batch(ctx);
@@ -304,7 +314,7 @@ void mach64_zs_sync(gld_context *ctx, uint32_t gli)
     z->envcpu = mach64_env_needs_cpu(gli);
     if (z->fen[0] || (z->two && z->fen[1]) || p->query || z->cb || z->envcpu) {
         mode = 2;
-        if (!p->query && !z->cb && !z->envcpu && !z->depth_en && !z->two && z->fen[0] && p->rb.z_off && mode1_ok(&z->face[0], &ref, &zf, &wop)) mode = 1;
+        if (!p->query && !z->cb && !z->envcpu && !z->depth_en && !z->two && z->fen[0] && mode1_ok(&z->face[0], &ref, &zf, &wop) && mach64_zs_have(ctx)) mode = 1;
     }
     p->zs_mode = mode;
     if (mode == 1) {
@@ -315,7 +325,7 @@ void mach64_zs_sync(gld_context *ctx, uint32_t gli)
         mach64_zforce = -1.0f; zc = 0;                                       /* the CPU depth/stencil buffers decide; the chip draws plain */
     } else {
         mach64_zforce = -1.0f;
-        if (z->depth_en) zc = MACH64_Z_EN | zt[z->dfunc - 0x200] | (z->dmask ? MACH64_Z_MASK_EN : 0u);
+        if (z->depth_en && mach64_zs_have(ctx)) zc = MACH64_Z_EN | zt[z->dfunc - 0x200] | (z->dmask ? MACH64_Z_MASK_EN : 0u);
     }
     if (p->hw.z_cntl != zc) { p->hw.z_cntl = zc; p->dirty |= MACH64_DIRTY_STATE; }
 }
@@ -326,7 +336,6 @@ void mach64_zs_prepare(gld_context *ctx)
     mach64_priv *p = MACH64_PRIV(ctx); zs_state *z = (zs_state *)p->zs;
     if (!z) return;
     if (p->zs_mode == 2) { plane_to_cpu(ctx, z, PL_S); if (z->depth_en) plane_to_cpu(ctx, z, PL_D); return; }   /* CPU shading needs its planes with or without a chip Z buffer */
-    if (!p->rb.z_off) return;
     if (p->zs_mode == 1) { plane_to_hw(ctx, z, PL_S); return; }
     if (z->depth_en) plane_to_hw(ctx, z, PL_D);
 }

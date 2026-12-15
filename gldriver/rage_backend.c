@@ -156,6 +156,23 @@ int rgb_surface_band(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, uint32_t y0
     b->fmt555 = (bpp == 2 && (b->flags & RAGE_INFO_TGT555)) ? 1 : 0;
     return 0;
 }
+/* Lazy Z: a surface built with with_z = 0 (the QE compose target) gets its Z memory only when something first needs depth/stencil in the chip.  Same shape as the colour target (a band
+ * target backs only its rows).  The planes' truth lives with the caller (gld_stencil.c) and starts uniform, so fresh memory needs no clear. */
+int rgb_z_ensure(rgb_t *b)
+{
+    uint32_t rows, zoff = 0, y0 = b->band_y0; kern_return_t kr;
+    if (b->z_off) return 0;
+    if (!b->col_off || !b->w || !b->h) return -1;
+    rows = b->band_y1 ? b->band_y1 - y0 : b->h;
+    kr = rgb_alloc_raw(b, b->pitch * rows * 2u, 0u, &zoff);
+    if (kr) return (int)kr;
+    if (zoff < b->pitch * y0 * 2u) { rgb_free_raw(b, zoff); return -3; }
+    kr = CALL(RAGE_GL_SET_Z, 2, 0, zoff, b->pitch);
+    if (kr) { rgb_free_raw(b, zoff); return (int)kr; }
+    b->z_real = b->band_y1 ? zoff : 0u; b->z_off = zoff - b->pitch * y0 * 2u;
+    if (getenv("RAGE_SURF_LOG")) fprintf(stderr, "RAGE_SURF: lazy Z bound %ux%u band %u-%u at 0x%x\n", b->w, b->h, b->band_y0, b->band_y1, zoff);
+    return 0;
+}
 int rgb_scissor(rgb_t *b, int l, int r, int t, int bt)
 { return (int)CALL(RAGE_GL_SET_SCISSOR, 4, 0, (uint32_t)l, (uint32_t)r, (uint32_t)t, (uint32_t)bt); }
 

@@ -162,6 +162,7 @@ void     mach64_zs_clear_depth(gld_context *ctx);
 void     mach64_zs_clear_depth_rect(gld_context *ctx, int x0, int y0, int x1, int y1);              /* glClear under GL_SCISSOR_TEST: depth 1.0 in [x0,x1) x [y0,y1) (framebuffer pixels, top-left origin) */
 void     mach64_zs_clear_stencil_rect(gld_context *ctx, uint32_t v, int x0, int y0, int x1, int y1);   /* the same for the stencil plane */
 void     mach64_zs_depth_to_hw(gld_context *ctx);
+int      mach64_zs_have(gld_context *ctx);                /* bind the chip's Z buffer if the surface was built without one (lazy Z); 1 = present */
 void     mach64_zs_clear_stencil(gld_context *ctx, uint32_t v);
 uint32_t mach64_zs_peek(gld_context *ctx, int which, int x, int y);     /* which 0 = stencil, 1 = depth (tests) */
 int      mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2);

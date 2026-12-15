@@ -155,6 +155,8 @@ static int evict_offscreen(mach64_priv *self)
 
 /* (Re)build the kernel render target (+ Z) for the drawable size.  Called at attach and again after a display mode change. */
 static int build_surface_impl(gld_context *ctx);
+/* test hook: /Library/RageProLT/lazy-z makes EVERY surface build without Z (bound on first depth/stencil use) so the lazy path is exercised by ordinary depth-testing apps */
+static int lazy_z(void) { static int v = -1; if (v < 0) v = access("/Library/RageProLT/lazy-z", F_OK) == 0; return v; }
 int mach64_build_surface(gld_context *ctx) { int rc; sm_lock(); rc = build_surface_impl(ctx); sm_unlock(); return rc; }
 static int build_surface_impl(gld_context *ctx)
 {
@@ -203,14 +205,14 @@ static int build_surface_impl(gld_context *ctx)
                 int ri, y0 = (int)dh, y1 = 0;
                 for (ri = 0; ri < p->qe_rn; ri++) { if (p->qe_r[ri][1] < y0) y0 = p->qe_r[ri][1]; if (p->qe_r[ri][1] + p->qe_r[ri][3] > y1) y1 = p->qe_r[ri][1] + p->qe_r[ri][3]; }
                 rc = -1;
-                if (p->qe_rn > 0 && y0 >= 0 && y1 > y0 && (uint32_t)y1 <= dh && access("/Library/RageProLT/qe-no-band", F_OK) != 0) rc = rgb_surface_band(&p->rb, dw, dh, dbpp, (uint32_t)y0, (uint32_t)y1, 1);
-                if (rc) rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);
+                if (p->qe_rn > 0 && y0 >= 0 && y1 > y0 && (uint32_t)y1 <= dh && access("/Library/RageProLT/qe-no-band", F_OK) != 0) rc = rgb_surface_band(&p->rb, dw, dh, dbpp, (uint32_t)y0, (uint32_t)y1, 0);      /* Z is lazy (rgb_z_ensure): most updates never use depth */
+                if (rc) rc = rgb_surface(&p->rb, dw, dh, dbpp, 0);
                 if (!rc) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
             }
             if (!rc) { p->qe_priv = 1; p->qe_need = 1; } else { rgb_release(&p->rb); rc = 0; }   /* refused (old kext, no VRAM): draw on the live display instead */
         }
         if (!p->qe_priv && !p->win_mode && !p->offscreen && !p->dbuf && !p->fs_scale && !p->bk_scale && dw && dh && (p->surf_mode || (p->fb_w == dw && p->fb_h == dh)) && (dbpp == 2u || dbpp == 4u) && !getenv("RAGE_NO_DIRECT")) {
-            rc = rgb_surface_scanout(&p->rb, 1);
+            rc = rgb_surface_scanout(&p->rb, !lazy_z());
             if (!rc) p->direct = 1;
             /* a QE display surface is a sub-rectangle of the scanout target: the hardware clip is that rectangle (the target, scissor and Z stay display-sized and display-addressed) */
             if (!rc && p->surf_mode) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
@@ -219,8 +221,8 @@ static int build_surface_impl(gld_context *ctx)
         if (!p->direct && !p->qe_priv) {   int attempt;
             for (attempt = 0; attempt < 2; attempt++) {
                 p->rb.pot_pitch = (p->fs_scale || p->bk_scale) ? 1u : 0u;
-                rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, want, 1);
-                if (rc && want == 4u) { p->rb.pot_pitch = 1; rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, 2, 1); }
+                rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, want, !lazy_z());
+                if (rc && want == 4u) { p->rb.pot_pitch = 1; rc = rgb_surface(&p->rb, p->fb_w, p->fb_h, 2, !lazy_z()); }
                 if (!rc || attempt || !p->win_mode || !evict_offscreen(p)) break;       /* out of VRAM: free the off-screen windows' surfaces and try once more */
             }
         }
@@ -342,7 +344,6 @@ void mach64_clear_color(gld_context *ctx) { colour_clear(ctx, 0); }
 void mach64_clear_zbuffer(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
-    if (!p->rb.z_off) return;
     mach64_zs_clear_depth(ctx);                       /* lazy unless the chip's Z currently holds the depth plane */
 }
 
@@ -364,7 +365,7 @@ void mach64_frame_start(gld_context *ctx)
         p->z_clear_pending = 1;
         p->frame_new = 0;
     }
-    if (p->z_clear_pending && p->rb.z_off) {
+    if (p->z_clear_pending) {
         p->z_clear_pending = 0;
         mach64_zs_clear_depth(ctx);
     }
@@ -645,7 +646,7 @@ int mach64_flush(gld_context *ctx, uint32_t a2, uint32_t a3, uint32_t a4, uint32
         if (a2 & 0x4000u) colour_clear(ctx, part ? box : 0);
         if (a2 & 0x0100u) {
             if (part) mach64_zs_clear_depth_rect(ctx, box[0], box[1], box[2], box[3]);
-            else { p->z_clear_pending = 0; if (p->rb.z_off) mach64_zs_clear_depth(ctx); else p->z_clear_pending = 1; }
+            else { p->z_clear_pending = 0; mach64_zs_clear_depth(ctx); }
         }
         if (a2 & 0x0200u) mach64_accum_clear(ctx);
         if (a2 & 0x0400u) { if (part) mach64_zs_clear_stencil_rect(ctx, mach64_gli_u32(ctx, 0x6334), box[0], box[1], box[2], box[3]); else mach64_zs_clear_stencil(ctx, mach64_gli_u32(ctx, 0x6334)); }
