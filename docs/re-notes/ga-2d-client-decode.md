@@ -325,8 +325,10 @@ allocation failures; textures fall back to the CPU path).
 **Open:** one run in about 30 of "four mode changes then a drag" left the Finder window drawn plain white (screenshot `hwexp/y_after4changes.png`); 28 identical runs since were clean and `RQstale`/`RQnotReady` stay 0.
 Not established; if it recurs, read the `RQ*` properties and `ragelt dump` before touching the session.
 
-**QE at 32 bpp is refused (Dec 14).**  At 1024x768x32 the compose target does not fit (scanout 3 MB + target 3 MB + Z 1.5 MB > 7.4 MB), so every update fell through to direct drawing on the live display and the
-dock flickered (every magnify update took 14-44 ms and crossed the beam).  `build_surface_impl` now returns 0x2720 for a WindowServer display surface when the scanout is 32 bpp, so WindowServer composites on the
-CPU (clean, like QE off).  GL apps at 32 bpp are unaffected (only `surf_mode` surfaces).  `/Library/RageProLT/qe-allow-32bpp` restores direct drawing.
-Verified: a session that starts at 32 bpp renders correctly with no QE updates (`RQn` never set).  WindowServer decides QE once per session, so QE comes back only after a login at 16 bpp.
-Not verified: a QE session that switches to 32 bpp (the stored mode was 32, so a 16 bpp session start could not be arranged from ssh; `cgmodeperm` returned 1014 after the restart).
+**QE at 32 bpp: refusing the surface does NOT work (Dec 14).**  At 1024x768x32 the compose target does not fit (scanout 3 MB + target 3 MB + Z 1.5 MB > 7.4 MB), so each update falls back to direct drawing on the live
+display and the dock flickers (magnify updates take 14-44 ms and nearly all cross the beam).  Returning 0x2720 from `gldAttachDrawable` for a WindowServer display surface at 32 bpp (so it would composite on the CPU)
+crashes WindowServer: GLEngine dereferences freed state during the next `CGXDisplaysDidReconfigure -> CGXRedrawDisplay -> CGXGLAccelAccess` pass (`EXC_BAD_ACCESS`, `WindowServer.crash.log`).  The respawned session has a dead hardware
+cursor (the stub receives `hide` + `setCursorImage` x4 after the mode set but never `show`) and every later `CGCompleteDisplayConfiguration` returns 1014.  The refusal was reverted; 28 earlier mode-change loops without
+it never crashed, and four 800x600x32 <-> 1024x768x16 changes after the revert leave the cursor and configs healthy.
+Proper fix for the 32 bpp flicker (not done): compose into a dirty-region-sized target (about 0.6 MB for a dock update) instead of a display-sized one.
+The stub now logs every cursor call after a mode set (`setCursorState(x,y,show|hide)`, first 40 per mode set) and `setCursorImage` results.

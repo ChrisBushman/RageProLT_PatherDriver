@@ -173,13 +173,6 @@ static int build_surface_impl(gld_context *ctx)
          * (RAGE_GL_SET_TARGET_SCANOUT); if the kernel does not offer it (older kext) the private-target path below is used as before. */
         p->direct = 0;
         p->qe_priv = 0; p->qe_dirty = 0; p->qe_need = 0;
-        if (p->surf_mode && dbpp == 4u && access("/Library/RageProLT/qe-allow-32bpp", F_OK) != 0) {
-            /* Quartz Extreme at 32 bpp does not fit VRAM (scanout 3 MB + compose target 3 MB + Z 1.5 MB > 7.4 MB), so its updates would draw straight onto the live display and flicker.  Refuse the display
-             * surface: WindowServer composites on the CPU, as with QE off, which is clean.  Only WindowServer's display surfaces (surf_mode) are refused; GL apps at 32 bpp are unaffected.
-             * /Library/RageProLT/qe-allow-32bpp restores the direct-draw behaviour. */
-            p->surf_mode = 0; p->attached = 0;
-            return 0x2720;
-        }
         if (p->surf_mode && !p->win_mode && !p->offscreen && dw && dh && (dbpp == 2u || dbpp == 4u) && access("/Library/RageProLT/qe-no-compose", F_OK) != 0) {
             /* Off-screen compose: the layers of one update (desktop tiles, bar, icons) are drawn into a private display-sized target (same addressing as the display, so the origin/scissor logic is
              * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  On by default; /Library/RageProLT/qe-no-compose disables it.  The target is pre-filled with the screen rectangle (rgb_copy_from_scanout) so
