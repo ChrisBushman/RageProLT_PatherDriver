@@ -26,7 +26,7 @@ static inline void ragegl_close(ragegl_t c) { IOServiceClose(c); }
 static inline kern_return_t ragegl_info(ragegl_t c, uint32_t *gen, uint32_t *feat, uint32_t *end, uint32_t *flags)
 { return RGL_CALL(RAGE_GL_INFO, 0, 4, gen, feat, end, flags); }
 static inline kern_return_t ragegl_alloc(ragegl_t c, uint32_t len, uint32_t align, uint32_t *off)
-{ return RGL_CALL(RAGE_GL_ALLOC, 2, 1, len, align, off); }
+{ uint32_t epoch = 0; return RGL_CALL(RAGE_GL_ALLOC, 2, 2, len, align, off, &epoch); }     /* the kext returns {offset, reclaim epoch} since the VRAM-reclaim ABI (P3); a 1-output call is refused as a bad argument */
 static inline kern_return_t ragegl_free(ragegl_t c, uint32_t off) { return RGL_CALL(RAGE_GL_FREE, 1, 0, off); }
 static inline kern_return_t ragegl_target(ragegl_t c, uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h)
 { return RGL_CALL(RAGE_GL_SET_TARGET, 5, 0, off, pitch, bpp, w, h); }
