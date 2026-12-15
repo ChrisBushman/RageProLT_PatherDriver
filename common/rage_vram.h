@@ -119,6 +119,13 @@ static inline int rage_vram_touch(struct rage_vram *v, uint32_t off, uint32_t ow
  * Does not modify the table, so the kernel can drain the engine before applying it.  Returns 0 and fills out[0..*nv) (sorted by offset), or -1. */
 /* self_ok: the requester's OWN cold textures may be taken too.  Used for a target / Z buffer (never for a texture, which would just move the shortage around): the window
  * server's compositing context holds nearly all VRAM as cached window textures, and a display-sized compose target must be able to displace its own cold ones. */
+/* Idle time ages cached textures.  The bind clock only moves when somebody submits textured work, so an idle Quartz Extreme desktop would keep every cached texture 'fresh'
+ * forever and a new client (a GL app's target, a DMA test) could not get a large block: measured, a 3 MB request failed against an idle desktop.  idle_ns is the time since the last
+ * bind; every 2^25 ns (33.5 ms) of it counts as one clock tick (a shift: the kernel has no 64-bit divide).  Saturating.  An active context binds continuously, idle_ns stays ~0 and the
+ * grace window protects it as before. */
+static inline uint32_t rage_vram_reclaim_clock(uint32_t bindclock, uint64_t idle_ns)
+{ uint64_t t = idle_ns >> 25; if (t > 0x100000u) t = 0x100000u; if (t > (uint64_t)(0xffffffffu - bindclock)) t = 0xffffffffu - bindclock; return bindclock + (uint32_t)t; }
+
 /* self_grace: the age own textures need (a target that cannot otherwise be placed may displace its own FRESH textures: they are re-uploaded through the epoch protocol, whereas the
  * alternative is a flickering direct-to-scanout fallback).  Other owners' textures always need `grace`. */
 static inline int rage_vram_reclaimable_ex3(const struct rage_vram_extent *e, uint32_t owner, uint32_t now, uint32_t grace, int self_ok, uint32_t self_grace)

@@ -71,6 +71,11 @@ int main(void)
     fill_tex(1, 0x10000);
     CHECK("own textures are not victims", rage_vram_plan_reclaim(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv) != 0);
     CHECK("own cold textures ARE victims for a target (self_ok)", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv, 1) == 0 && nv >= 1 && vic[0].owner == 1);
+    CHECK("idle time ages blocks: 0 ns adds nothing", rage_vram_reclaim_clock(200, 0) == 200);
+    CHECK("idle time ages blocks: ~270 ms = 8 ticks", rage_vram_reclaim_clock(200, 8ull << 25) == 208);
+    CHECK("idle clock saturates (no wrap)", rage_vram_reclaim_clock(0xfff00000u, ~0ull) >= 0xfff00000u);
+    CHECK("fresh textures of an idle desktop become victims once idle >= grace", rage_vram_plan_reclaim(&v, 0x10000, 8, 7, rage_vram_reclaim_clock(200, 9ull << 25), 8, vic, 16, &nv) == 0 && nv >= 1);
+    CHECK("... but not while the bind clock is moving (idle 0)", rage_vram_plan_reclaim(&v, 0x10000, 8, 7, rage_vram_reclaim_clock(200, 0), 100000, vic, 16, &nv) != 0);
     CHECK("own textures bound within the grace window are not victims even with self_ok", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 200, 100000, vic, 16, &nv, 1) != 0);
     CHECK("fresh own textures ARE victims with self_grace 0 (target second pass)", rage_vram_plan_reclaim_ex3(&v, 0x10000, 8, 1, 200, 100000, vic, 16, &nv, 1, 0) == 0 && nv >= 1 && vic[0].owner == 1);
     CHECK("self_grace 0 does not take another owner's fresh textures", rage_vram_plan_reclaim_ex3(&v, 0x10000, 8, 7, 200, 100000, vic, 16, &nv, 1, 0) != 0);

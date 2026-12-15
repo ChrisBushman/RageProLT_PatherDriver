@@ -136,6 +136,8 @@ public:
     IOReturn     surfRectById(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count);   /* RAGE_GL_SURF_RECT */
     IOReturn     surfBoundsById(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen);   /* RAGE_GL_SURF_BOUNDS */
     IOReturn     texBlocks(uint32_t owner, uint32_t *list, uint32_t cap, uint32_t *count, uint32_t *epoch);   /* RAGE_GL_TEX_BLOCKS */
+    uint64_t     fLastBindNs;                                                                                /* uptime of the last bind-clock tick (idle time ages cached textures)  */
+    uint32_t     reclaimClock(void);                                                                         /* fBindClock plus idle ticks: the `now` of the reclaim planner         */
     uint32_t     fBindClock;                                                                                 /* counts SUBMIT_EX calls: the age unit of the reclaim planner */
 
     /* ---- engine (RageLTEngine.cpp).  All checked against what `owner` owns; refused calls change nothing. ---- */

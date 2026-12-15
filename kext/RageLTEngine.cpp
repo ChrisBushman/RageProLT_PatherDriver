@@ -321,7 +321,7 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << index;
         }
         if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
-        ++fBindClock;
+        ++fBindClock; { AbsoluteTime bt; clock_get_uptime(&bt); absolutetime_to_nanoseconds(bt, &fLastBindNs); }
         for (k = 0; k < ntex; k++) {                               /* same effect as setTextures, plus the age stamp the reclaim planner reads */
             uint32_t index = tex[2 * k], off = tex[2 * k + 1];
             if (index > 11u || off == 0xfffffffeu) continue;

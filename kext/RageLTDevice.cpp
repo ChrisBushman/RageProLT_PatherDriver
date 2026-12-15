@@ -54,7 +54,7 @@ bool RageLTDevice::start(IOService *provider)
     if (!fLog || !fLogLock) { LOG("no memory for the event ring\n"); return false; }
     rage_log_init(fLog);
 #endif
-    rage_vram_init(&fVram); fBindClock = 0;
+    rage_vram_init(&fVram); fBindClock = 0; fLastBindNs = 0;
     fScratch = 0x770000u;          /* first word of the reserved top block (never engine-written): rewritten with its own value to flush the engine cache */
     fNextOwner = 1;
     { uint32_t k; for (k = 0; k < RAGE_MAX_SURF; k++) fSurf[k].used = 0; }
@@ -151,6 +151,13 @@ void RageLTDevice::releaseOwner(uint32_t owner)
     logEvent(RAGE_EV_OWNER_FREE, owner, n, 0, 0, 0, 0);
 }
 
+uint32_t RageLTDevice::reclaimClock(void)
+{
+    AbsoluteTime t; uint64_t ns;
+    clock_get_uptime(&t); absolutetime_to_nanoseconds(t, &ns);
+    return rage_vram_reclaim_clock(fBindClock, ns > fLastBindNs ? ns - fLastBindNs : 0);
+}
+
 IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch)
 {
     int rc; uint32_t flags = 0, nv = 0, k; struct rage_vram_victim vic[RAGE_RECLAIM_MAXV];
@@ -159,8 +166,8 @@ IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align
     if (flags && !ctxFor(owner, true)) flags = 0;                /* no context slot (all 16 in use): the block is simply not reclaimable */
     rc = rage_vram_alloc_ex(&fVram, length, align, owner, flags, fBindClock, offset);
     nv = 0;
-    if (rc && rage_vram_plan_reclaim_ex(&fVram, length, align, owner, fBindClock, RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0) != 0) nv = 0;
-    if (rc && !nv && flags == 0 && rage_vram_plan_reclaim_ex3(&fVram, length, align, owner, fBindClock, RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, 1, 0) != 0) nv = 0;     /* second pass for a target: own textures of any age */
+    if (rc && rage_vram_plan_reclaim_ex(&fVram, length, align, owner, reclaimClock(), RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0) != 0) nv = 0;
+    if (rc && !nv && flags == 0 && rage_vram_plan_reclaim_ex3(&fVram, length, align, owner, reclaimClock(), RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, 1, 0) != 0) nv = 0;     /* second pass for a target: own textures of any age */
     if (rc && nv) {      /* a non-texture block (compose target, Z) may also displace the owner's own cold textures */
         /* Take cold texture blocks from other contexts (docs/re-notes/qe-vram-reclaim-design.md 3.2).  Drain the engine first, exactly as vramFree does: a queued
          * batch may still read a victim.  Each victim owner's epoch moves and its bindings into the span are cleared, so nothing it submits later reads freed VRAM. */
