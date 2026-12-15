@@ -332,3 +332,11 @@ cursor (the stub receives `hide` + `setCursorImage` x4 after the mode set but ne
 it never crashed, and four 800x600x32 <-> 1024x768x16 changes after the revert leave the cursor and configs healthy.
 Proper fix for the 32 bpp flicker (not done): compose into a dirty-region-sized target (about 0.6 MB for a dock update) instead of a display-sized one.
 The stub now logs every cursor call after a mode set (`setCursorState(x,y,show|hide)`, first 40 per mode set) and `setCursorImage` results.
+
+### 13.x Band compose target (Dec 14)
+
+A QE compose target is now a *band*: display-shaped (same pitch and row numbers) but with memory only for rows [y0, y1) around the update's region rectangles (`RAGE_GL_SET_TARGET_BAND`, selector 43).
+The kernel gives the engine the virtual base `real - y0 rows`; scissor, Z clears, present and copy-from-scanout are clamped to the band, swap and scaled present are refused, and SET_Z takes the real start
+of the band's Z rows.  A dock update is ~70 rows: at 32 bpp the band + Z is ~0.6 MB instead of 4.5 MB, so compose now works at 32 bpp (previously the update drew straight onto the live display and the dock
+flickered).  Userspace falls back to the full target (old kext, no room, `/Library/RageProLT/qe-no-band`).  CPU pixel/stencil paths refuse rows outside the band (`rgb_band_rows_ok`).
+Verified on the G4: dock band marks at 32 bpp, desktop/drag screenshots correct, 5 depth changes (16/32 bpp, 800x600/1024x768) with window drags and dock hover: cursor healthy, no WindowServer crash.

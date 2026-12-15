@@ -31,6 +31,7 @@ public:
     IOReturn selFree(uint32_t offset, uint32_t epoch);
     IOReturn selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *count, uint32_t *epoch);
     IOReturn selSetTarget(uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h);
+    IOReturn selSetTargetBand(uint32_t off, uint32_t pitchbpp, uint32_t wh, uint32_t y01);
     IOReturn selSetTargetScanout(void);
     IOReturn selSurfRect(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count);
     IOReturn selSurfBounds(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen);

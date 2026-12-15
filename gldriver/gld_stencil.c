@@ -124,6 +124,7 @@ static void hw_read_plane(gld_context *ctx, zs_state *z, int which)      /* chip
     mach64_flush_batch(ctx);
     while (row < z->rows) {
         uint32_t n = z->rows - row < nr ? z->rows - row : nr, cnt = n * z->stride;
+        if (!rgb_band_rows_ok(&p->rb, (int)row, (int)n)) { row += n; continue; }              /* a QE band target has Z for only some rows */
         rgb_readback2(&p->rb, p->rb.z_off + row * z->stride * 2u, tmp, cnt * 2u, 1u /* SWAP16 */);
         if (which == PL_S) { uint8_t *d = (uint8_t *)z->pl[PL_S].buf + (size_t)row * z->stride; for (i = 0; i < cnt; i++) d[i] = (uint8_t)((tmp[i] * 2u + 129u) / 257u); }
         else memcpy((uint16_t *)z->pl[PL_D].buf + (size_t)row * z->stride, tmp, (size_t)cnt * 2u);
@@ -140,6 +141,7 @@ static void hw_write_plane(gld_context *ctx, zs_state *z, int which)     /* CPU 
     mach64_flush_batch(ctx);
     while (row < z->rows) {
         uint32_t n = z->rows - row < nr ? z->rows - row : nr, cnt = n * z->stride;
+        if (!rgb_band_rows_ok(&p->rb, (int)row, (int)n)) { row += n; continue; }
         if (which == PL_S) { const uint8_t *s = (const uint8_t *)z->pl[PL_S].buf + (size_t)row * z->stride; for (i = 0; i < cnt; i++) tmp[i] = (uint16_t)((s[i] * 257u) >> 1); }
         else memcpy(tmp, (const uint16_t *)z->pl[PL_D].buf + (size_t)row * z->stride, (size_t)cnt * 2u);
         rgb_upload(&p->rb, p->rb.z_off + row * z->stride * 2u, tmp, cnt * 2u, 1);

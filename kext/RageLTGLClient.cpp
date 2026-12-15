@@ -37,6 +37,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_ALLOC,       selAlloc,      kIOUCScalarIScalarO, 2, 2);
     M(RAGE_GL_FREE,        selFree,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SET_TARGET,  selSetTarget,  kIOUCScalarIScalarO, 5, 0);
+    M(RAGE_GL_SET_TARGET_BAND, selSetTargetBand, kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_SET_TARGET_SCANOUT, selSetTargetScanout, kIOUCScalarIScalarO, 0, 0);
     M(RAGE_GL_SURF_BOUNDS, selSurfBounds, kIOUCScalarIScalarO, 1, 3);
     M(RAGE_GL_SURF_RECT,   selSurfRect,   kIOUCScalarIScalarO, 2, 3);
@@ -150,6 +151,8 @@ IOReturn RageLTGLClient::selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *cou
 }
 IOReturn RageLTGLClient::selSetTarget(uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h)
 { return fDev ? fDev->setRenderTarget(fOwner, off, pitch, bpp, w, h) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selSetTargetBand(uint32_t off, uint32_t pitchbpp, uint32_t wh, uint32_t y01)
+{ return fDev ? fDev->setRenderTargetBand(fOwner, off, pitchbpp & 0xffffu, pitchbpp >> 16, wh & 0xffffu, wh >> 16, y01 & 0xffffu, y01 >> 16) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSetTargetScanout(void) { return fDev ? fDev->setScanoutTarget(fOwner) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSurfRect(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count)
 { return fDev ? fDev->surfRectById(id, idx, xy, wh, count) : kIOReturnNotAttached; }

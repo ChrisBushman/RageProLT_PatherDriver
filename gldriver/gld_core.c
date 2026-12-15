@@ -178,9 +178,8 @@ static int build_surface_impl(gld_context *ctx)
              * unchanged) and only the finished rectangle is copied to the scanout (mach64_qe_commit): the intermediate states are never visible.  On by default; /Library/RageProLT/qe-no-compose disables it.  The target is pre-filled with the screen rectangle (rgb_copy_from_scanout) so
              * that pixels the update does not draw (a 2D window-move copy has already moved them on the display) survive the blit back. */
             p->rb.pot_pitch = 0;
-            rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);
-            if (!rc) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
-            if (!rc) {   /* the update draws the shape's REGION (not the whole bounds: a 2D window-move copy fills the rest on the display); copy those rectangles in, and blit only them back */
+            rc = 0;
+            {   /* the update draws the shape's REGION (not the whole bounds: a 2D window-move copy fills the rest on the display); copy those rectangles in, and blit only them back */
                 uint32_t cnt = 0, ri; int rx, ry, rw, rh;
                 p->qe_rn = 0;
                 if (rgb_surf_rect(&p->rb, p->surf_id, 0, &rx, &ry, &rw, &rh, &cnt) || cnt == 0 || cnt > 16u) { rx = (int)p->sx; ry = (int)p->sy; rw = (int)p->fb_w; rh = (int)p->fb_h; cnt = 1; }
@@ -191,6 +190,17 @@ static int build_surface_impl(gld_context *ctx)
                     if (rw <= 0 || rh <= 0) continue;
                     p->qe_r[p->qe_rn][0] = rx; p->qe_r[p->qe_rn][1] = ry; p->qe_r[p->qe_rn][2] = rw; p->qe_r[p->qe_rn][3] = rh; p->qe_rn++;
                 }
+            }
+            if (!rc) {
+                /* Only the rows the update touches get memory: the target is display-shaped (same pitch and row numbers, so the origin/scissor logic is unchanged) but backed by a BAND of rows
+                 * [y0, y1) around the region rectangles (kernel RAGE_GL_SET_TARGET_BAND).  A dock magnify update is ~100 rows, not 768: at 32 bpp a display-sized target plus Z (3 + 1.5 MB) does not fit
+                 * next to the 3 MB scanout, a band does.  Falls back to the full-size target (old kext, no room, /Library/RageProLT/qe-no-band). */
+                int ri, y0 = (int)dh, y1 = 0;
+                for (ri = 0; ri < p->qe_rn; ri++) { if (p->qe_r[ri][1] < y0) y0 = p->qe_r[ri][1]; if (p->qe_r[ri][1] + p->qe_r[ri][3] > y1) y1 = p->qe_r[ri][1] + p->qe_r[ri][3]; }
+                rc = -1;
+                if (p->qe_rn > 0 && y0 >= 0 && y1 > y0 && (uint32_t)y1 <= dh && access("/Library/RageProLT/qe-no-band", F_OK) != 0) rc = rgb_surface_band(&p->rb, dw, dh, dbpp, (uint32_t)y0, (uint32_t)y1, 1);
+                if (rc) rc = rgb_surface(&p->rb, dw, dh, dbpp, 1);
+                if (!rc) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);
             }
             if (!rc) { p->qe_priv = 1; p->qe_need = 1; } else { rgb_release(&p->rb); rc = 0; }   /* refused (old kext, no VRAM): draw on the live display instead */
         }

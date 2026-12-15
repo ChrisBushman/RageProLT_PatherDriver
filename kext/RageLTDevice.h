@@ -18,6 +18,7 @@
 struct rage_ctx {
     uint32_t owner;                    /* 0 = slot free */
     uint32_t tgt_off, tgt_pitch, tgt_bpp, tgt_w, tgt_h;   /* tgt_bpp 0 = no target set */
+    uint32_t tgt_y0, tgt_y1;           /* rows [y0, y1) of the target exist in VRAM and are the only ones the context may touch; a normal target has 0 and tgt_h.  A band target (setRenderTargetBand) has tgt_off = the real start - y0 rows */
     uint32_t tgt_scan;                 /* the target IS the live display block (setScanoutTarget): present/swap are no-ops/refused */
     uint32_t tgt_555;                  /* 16 bpp target is ARGB1555 (the scanout is 15 bit) rather than RGB565; fixed when the target is set */
     uint32_t sc_l, sc_r, sc_t, sc_b;
@@ -141,6 +142,7 @@ public:
     IOReturn     engineEnable(void);                 /* reads the chip: only once the boot init is known to have run (BUS_EXT_REG_EN, CRTC on); resets + initialises the engine */
     IOReturn     reserveDisplay(void);               /* reserves the scanout buffer (from the live CRTC) and the cursor/framebuffer block at the top */
     IOReturn     setRenderTarget(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t bpp, uint32_t w, uint32_t h);
+    IOReturn     setRenderTargetBand(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t bpp, uint32_t w, uint32_t h, uint32_t y0, uint32_t y1);   /* RAGE_GL_SET_TARGET_BAND */
     IOReturn     setScanoutTarget(uint32_t owner);
     IOReturn     setScissor(uint32_t owner, int32_t l, int32_t r, int32_t t, int32_t b);
     IOReturn     setZBuffer(uint32_t owner, uint32_t off, uint32_t pitch_px);

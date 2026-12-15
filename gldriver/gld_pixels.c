@@ -38,6 +38,7 @@ static int win_get_bpp(mach64_priv *p, uint32_t off, int fr0, int nr, pxwin *w, 
     w->ox = p->surf_mode ? p->sx : 0u;
     w->off = off + (p->surf_mode ? p->sy * pb : 0u);                  /* a QE display surface starts sy rows down the (display-sized) target */
     if (nr <= 0) return 0;
+    if (!rgb_band_rows_ok(&p->rb, (int)(p->surf_mode ? p->sy : 0u) + fr0, nr)) return -1;     /* a QE band target has memory for only some rows: never address the others */
     total = pb * (uint32_t)nr;
     w->buf = (uint16_t *)malloc(total);
     if (!w->buf) return -1;
@@ -55,6 +56,7 @@ static int win_put(mach64_priv *p, pxwin *w)
 {
     uint32_t pb = p->rb.pitch * w->bpp, done = 0, total = pb * (uint32_t)w->nr, chunk; int rows, rc = 0;
     if (!w->buf) return 0;
+    if (!rgb_band_rows_ok(&p->rb, (int)(p->surf_mode ? p->sy : 0u) + w->fr0, w->nr)) { free(w->buf); w->buf = 0; return -1; }
     rows = (int)(0x100000u / pb); if (rows < 1) rows = 1;
     chunk = pb * (uint32_t)rows;
     while (done < total) {

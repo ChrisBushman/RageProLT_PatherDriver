@@ -102,7 +102,7 @@ IOReturn RageLTDevice::setRenderTarget(uint32_t owner, uint32_t off, uint32_t pi
     IOLockLock(fLock);
     if ((bpp == 2 || bpp == 4) && w && h && w <= pitch_px && !(pitch_px & 7u) && pitch_px <= 8184u && !(off & 7u) && h <= 8191u &&
         rage_vram_owns(&fVram, off, (uint32_t)len, owner) && len < 0x800000u && (c = ctxFor(owner, true)) != 0) {
-        c->tgt_off = off; c->tgt_pitch = pitch_px; c->tgt_bpp = bpp; c->tgt_w = w; c->tgt_h = h; c->tgt_scan = 0;
+        c->tgt_off = off; c->tgt_pitch = pitch_px; c->tgt_bpp = bpp; c->tgt_w = w; c->tgt_h = h; c->tgt_scan = 0; c->tgt_y0 = 0; c->tgt_y1 = h;
         c->tgt_555 = (bpp == 2 && fDisp.depth == 3) ? 1u : 0u;
         c->sc_l = 0; c->sc_r = w - 1; c->sc_t = 0; c->sc_b = h - 1;      /* default scissor = the whole target */
         c->z_set = 0;
@@ -110,6 +110,28 @@ IOReturn RageLTDevice::setRenderTarget(uint32_t owner, uint32_t off, uint32_t pi
     }
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_MARK, owner, 0xe0050000u, off, (pitch_px << 8) | bpp, (w << 16) | (h & 0xffffu), r == kIOReturnSuccess ? 0u : 1u);
+    return r;
+}
+
+/* A band target: the context's target looks like a display-sized one (same pitch, same row numbers) but only rows [y0, y1) have memory behind them, at `off` (the real start).  The
+ * engine is given the VIRTUAL base off - y0 rows, so row y lands at off + (y - y0) rows for the rows that exist.  Everything that could address another row is clamped to the band
+ * below (scissor, Z clear, present, copy from scanout) or refused (swap, scaled present), so the virtual part of the address space is never touched. */
+IOReturn RageLTDevice::setRenderTargetBand(uint32_t owner, uint32_t off, uint32_t pitch_px, uint32_t bpp, uint32_t w, uint32_t h, uint32_t y0, uint32_t y1)
+{
+    struct rage_ctx *c; IOReturn r = kIOReturnBadArgument;
+    uint64_t len = (uint64_t)pitch_px * (y1 > y0 ? y1 - y0 : 0u) * bpp, skip = (uint64_t)pitch_px * y0 * bpp;
+    if (fModeGen & 1u) return kIOReturnNotReady;
+    IOLockLock(fLock);
+    if ((bpp == 2 || bpp == 4) && w && h && w <= pitch_px && !(pitch_px & 7u) && pitch_px <= 8184u && !(off & 7u) && h <= 8191u && y0 < y1 && y1 <= h && (uint64_t)off >= skip &&
+        rage_vram_owns(&fVram, off, (uint32_t)len, owner) && len < 0x800000u && (c = ctxFor(owner, true)) != 0) {
+        c->tgt_off = off - (uint32_t)skip; c->tgt_pitch = pitch_px; c->tgt_bpp = bpp; c->tgt_w = w; c->tgt_h = h; c->tgt_scan = 0; c->tgt_y0 = y0; c->tgt_y1 = y1;
+        c->tgt_555 = (bpp == 2 && fDisp.depth == 3) ? 1u : 0u;
+        c->sc_l = 0; c->sc_r = w - 1; c->sc_t = y0; c->sc_b = y1 - 1;      /* default scissor = the whole band */
+        c->z_set = 0;
+        r = kIOReturnSuccess;
+    }
+    IOLockUnlock(fLock);
+    logEvent(RAGE_EV_MARK, owner, 0xe0050002u, off, (pitch_px << 8) | bpp, (w << 16) | (h & 0xffffu), r == kIOReturnSuccess ? ((y0 << 16) | y1) : 1u);
     return r;
 }
 
@@ -125,7 +147,7 @@ IOReturn RageLTDevice::setScanoutTarget(uint32_t owner)
     if (!fDispReserved) r = kIOReturnNotReady;
     else if ((fDisp.depth == 3 || fDisp.depth == 4 || fDisp.depth == 6) && fDisp.w && fDisp.h && fDisp.pitch_px && !(fDisp.pitch_px & 7u) && fDisp.pitch_px <= 8184u && !(fDisp.base & 7u) &&
              (c = ctxFor(owner, true)) != 0) {
-        c->tgt_off = fDisp.base; c->tgt_pitch = fDisp.pitch_px; c->tgt_bpp = fDisp.depth == 6 ? 4u : 2u; c->tgt_w = fDisp.w; c->tgt_h = fDisp.h; c->tgt_scan = 1;
+        c->tgt_off = fDisp.base; c->tgt_pitch = fDisp.pitch_px; c->tgt_bpp = fDisp.depth == 6 ? 4u : 2u; c->tgt_w = fDisp.w; c->tgt_h = fDisp.h; c->tgt_scan = 1; c->tgt_y0 = 0; c->tgt_y1 = fDisp.h;
         c->tgt_555 = fDisp.depth == 3 ? 1u : 0u;
         c->sc_l = 0; c->sc_r = c->tgt_w - 1; c->sc_t = 0; c->sc_b = c->tgt_h - 1;
         c->z_set = 0;
@@ -143,9 +165,9 @@ IOReturn RageLTDevice::setScissor(uint32_t owner, int32_t l, int32_t r, int32_t 
     c = ctxFor(owner, false);
     if (c && c->tgt_bpp) {                                    /* clamp to the target: the hardware clip then keeps every primitive inside it */
         if (l < 0) l = 0;
-        if (t < 0) t = 0;
+        if (t < (int32_t)c->tgt_y0) t = (int32_t)c->tgt_y0;                   /* a band target only has rows [y0, y1) */
         if (r > (int32_t)c->tgt_w - 1) r = (int32_t)c->tgt_w - 1;
-        if (b > (int32_t)c->tgt_h - 1) b = (int32_t)c->tgt_h - 1;
+        if (b > (int32_t)c->tgt_y1 - 1) b = (int32_t)c->tgt_y1 - 1;
         c->sc_l = (uint32_t)l; c->sc_r = (uint32_t)r; c->sc_t = (uint32_t)t; c->sc_b = (uint32_t)b;   /* l > r etc.: stored as-is, draws nothing (proven) */
         if (r < 0) c->sc_r = 0, c->sc_l = 1;                  /* entirely off the target on the negative side: make it an empty (inverted) box */
         if (b < 0) c->sc_b = 0, c->sc_t = 1;
@@ -161,8 +183,9 @@ IOReturn RageLTDevice::setZBuffer(uint32_t owner, uint32_t off, uint32_t pitch_p
     IOLockLock(fLock);
     c = ctxFor(owner, false);
     if (c && c->tgt_bpp && !(off & 7u) && !(pitch_px & 7u) && pitch_px >= c->tgt_w && pitch_px <= 8184u &&
-        rage_vram_owns(&fVram, off, pitch_px * c->tgt_h * 2u, owner)) {         /* 16-bit Z, same height as the target */
-        c->z_off = off; c->z_pitch = pitch_px; c->z_set = 1; rc = kIOReturnSuccess;
+        (uint64_t)off >= (uint64_t)pitch_px * c->tgt_y0 * 2u &&
+        rage_vram_owns(&fVram, off, pitch_px * (c->tgt_y1 - c->tgt_y0) * 2u, owner)) {         /* 16-bit Z, same rows as the target (a band target: only its rows, `off` is their real start) */
+        c->z_off = off - pitch_px * c->tgt_y0 * 2u; c->z_pitch = pitch_px; c->z_set = 1; rc = kIOReturnSuccess;
     }
     IOLockUnlock(fLock);
     return rc;
@@ -338,8 +361,8 @@ IOReturn RageLTDevice::clearZ(uint32_t owner, uint32_t value)
     IOLockLock(fLock);
     { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->z_set || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
-    rc = (IOReturn)eng_fill16(fRegs, c.z_off, c.z_pitch, 0, 0, c.tgt_w, c.tgt_h, value & 0xffffu,
-                              ((c.tgt_w - 1u) << 16), ((c.tgt_h - 1u) << 16), 3u);
+    rc = (IOReturn)eng_fill16(fRegs, c.z_off, c.z_pitch, 0, c.tgt_y0, c.tgt_w, c.tgt_y1 - c.tgt_y0, value & 0xffffu,
+                              ((c.tgt_w - 1u) << 16), ((c.tgt_y1 - 1u) << 16) | c.tgt_y0, 3u);
     if (rc) { IOLockUnlock(fLock); return kIOReturnTimeout; }
     seq = ++fFenceSubmitted;
     rc = RAGE_OP_DONE(seq);
@@ -357,13 +380,13 @@ IOReturn RageLTDevice::clearZRect(uint32_t owner, int32_t x, int32_t y, int32_t 
     if (w <= 0 || h <= 0) { IOLockUnlock(fLock); return kIOReturnSuccess; }
     x1 = x + w; y1 = y + h;
     if (x < 0) x = 0;
-    if (y < 0) y = 0;
+    if (y < (int32_t)c.tgt_y0) y = (int32_t)c.tgt_y0;
     if (x1 > (int32_t)c.tgt_w) x1 = (int32_t)c.tgt_w;
-    if (y1 > (int32_t)c.tgt_h) y1 = (int32_t)c.tgt_h;
+    if (y1 > (int32_t)c.tgt_y1) y1 = (int32_t)c.tgt_y1;
     if (x1 <= x || y1 <= y) { IOLockUnlock(fLock); return kIOReturnSuccess; }
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
     rc = (IOReturn)eng_fill16(fRegs, c.z_off, c.z_pitch, (uint32_t)x, (uint32_t)y, (uint32_t)(x1 - x), (uint32_t)(y1 - y), value & 0xffffu,
-                              ((c.tgt_w - 1u) << 16), ((c.tgt_h - 1u) << 16), 3u);
+                              ((c.tgt_w - 1u) << 16), ((c.tgt_y1 - 1u) << 16) | c.tgt_y0, 3u);
     if (rc) { IOLockUnlock(fLock); return kIOReturnTimeout; }
     seq = ++fFenceSubmitted;
     rc = RAGE_OP_DONE(seq);

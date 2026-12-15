@@ -73,7 +73,11 @@ enum {
     RAGE_GL_SURF_RECT = 42,    /* QE display surfaces: in 2 {surface id, rectangle index}, out 3 {x | y << 16, w | h << 16, rectangle count}: rectangle `index` of the region WindowServer last set with set_shape on the surface
                                 * carrying that id (display pixels, y down); a shape without rectangles reports one: its bounds.  The region is what the update draws; the rest of the bounds is not drawn (a 2D window-move
                                 * copy fills it), so a private-target present must blit only these rectangles.  Fails (not found) like SURF_BOUNDS */
-    RAGE_GL_SEL_COUNT = 43
+    RAGE_GL_SET_TARGET_BAND = 43, /* QE compose of a small update: in 4 {offset, pitch_px | bpp << 16, width | height << 16, y0 | y1 << 16}: like SET_TARGET for a target of `height` rows and `width` pixels whose pixel rows are
+                                   * addressed like the display's but only rows [y0, y1) exist in VRAM: `offset` is the REAL start of those (y1 - y0) rows (owned, pitch_px * (y1 - y0) * bpp bytes).  The kernel keeps the whole
+                                   * context inside the band: scissor, Z clears, present and copy-from-scanout are clamped to rows [y0, y1), SET_Z then takes the real start of (y1 - y0) rows of Z, SWAP_TARGET and
+                                   * the scaled present are refused.  Needs offset >= y0 * pitch_px * bpp (the band's virtual origin must not go below VRAM 0).  Absent on older kexts (the call fails) */
+    RAGE_GL_SEL_COUNT = 44
 };
 #define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
 #define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */

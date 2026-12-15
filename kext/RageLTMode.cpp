@@ -251,6 +251,7 @@ IOReturn RageLTDevice::presentEx(uint32_t owner, uint32_t sx, uint32_t sy, uint3
     if (d.bpp == 2 && c.tgt_bpp == 2 && (c.tgt_555 != 0) != (d.depth == 3)) { IOLockUnlock(fLock); return kIOReturnNotReady; }   /* the mode changed depth under this target: the client must rebuild it */
     if (!w || !h || !dw || !dh) { IOLockUnlock(fLock); return kIOReturnSuccess; }
     if (sx >= c.tgt_w || sy >= c.tgt_h || dx >= d.w || dy >= d.h) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+    if (sy < c.tgt_y0 || sy >= c.tgt_y1 || h > c.tgt_y1 - sy) { IOLockUnlock(fLock); return kIOReturnBadArgument; }                  /* a band target only has rows [y0, y1): never read the others */
     if (w > c.tgt_w - sx || h > c.tgt_h - sy) { IOLockUnlock(fLock); return kIOReturnBadArgument; }    /* the source rectangle must lie inside the target */
     if (!scaled && c.tgt_bpp == d.bpp) {
         /* same-format raw copy: clip the source to the target and the destination to the scanout (both shift the other side to match) */
@@ -264,6 +265,7 @@ IOReturn RageLTDevice::presentEx(uint32_t owner, uint32_t sx, uint32_t sy, uint3
         uint32_t wl = 0, texfmt = c.tgt_bpp == 4 ? 6u : (c.tgt_555 ? 3u : 4u), right, bottom;
         int32_t ub = fQuadU, vb = fQuadV, xb = fQuadX;
         while ((1u << wl) < c.tgt_pitch) wl++;
+        if (c.tgt_y0 || c.tgt_y1 != c.tgt_h) { IOLockUnlock(fLock); return kIOReturnUnsupported; }              /* the scaled present samples the whole target as a texture: not for a band */
         if ((1u << wl) != c.tgt_pitch || wl < 3 || wl > 10 || c.tgt_h > c.tgt_pitch || dw > 4000u || dh > 4000u || dx > 4000u || dy > 4000u) { IOLockUnlock(fLock); return kIOReturnUnsupported; }
         right = dx + dw; if (right > d.w) right = d.w;
         bottom = dy + dh; if (bottom > d.h) bottom = d.h;
@@ -292,6 +294,7 @@ IOReturn RageLTDevice::swapTarget(uint32_t owner, uint32_t dstOff)
     IOLockLock(fLock);
     { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
     bytes = c.tgt_bpp == 4 ? 4u : 2u;
+    if (c.tgt_y0 || c.tgt_y1 != c.tgt_h) { IOLockUnlock(fLock); return kIOReturnUnsupported; }                      /* a band target has no second block of the same shape */
     if (c.tgt_scan || (dstOff & 7u) || dstOff == c.tgt_off || !c.tgt_w || !c.tgt_h || (c.tgt_bpp != 2 && c.tgt_bpp != 4) ||
         !rage_vram_owns(&fVram, dstOff, (uint64_t)c.tgt_pitch * bytes * c.tgt_h, owner)) { IOLockUnlock(fLock); return kIOReturnBadArgument; }
     pixw = c.tgt_bpp == 4 ? RAGE_PIXW_8888 : c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565;
@@ -316,6 +319,8 @@ IOReturn RageLTDevice::copyFromScanout(uint32_t owner, uint32_t sx, uint32_t sy,
     d = fDisp;
     if (c.tgt_scan || !fDispReserved || (d.depth != 3 && d.depth != 4 && d.depth != 6) || c.tgt_bpp != d.bpp) { IOLockUnlock(fLock); return kIOReturnUnsupported; }
     if (d.bpp == 2 && (c.tgt_555 != 0) != (d.depth == 3)) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (h && dy < c.tgt_y0) { uint32_t k = c.tgt_y0 - dy; if (k >= h) h = 0; else { sy += k; h -= k; dy = c.tgt_y0; } }   /* a band target only has rows [y0, y1): clip the destination to them (the source shifts with it) */
+    if (h) { if (dy >= c.tgt_y1) h = 0; else if (h > c.tgt_y1 - dy) h = c.tgt_y1 - dy; }
     if (!w || !h || sx >= d.w || sy >= d.h || dx >= c.tgt_w || dy >= c.tgt_h) { IOLockUnlock(fLock); return kIOReturnSuccess; }
     if (w > d.w - sx) w = d.w - sx;
     if (h > d.h - sy) h = d.h - sy;

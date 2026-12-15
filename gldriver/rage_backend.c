@@ -61,10 +61,7 @@ int rgb_surface(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, int with_z)
     bytes = pitch * h * bpp; zbytes = pitch * h * 2u;
     (void)rgb_gen(b);                                  /* refresh b->flags: the target format follows the scanout depth */
     rgb_overlay_off(b);                                 /* the scaler must stop reading before its blocks are freed */
-    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_off);
-    b->col_off = 0; b->direct = 0;
-    if (b->col_alt) { rgb_free_raw(b, b->col_alt); b->col_alt = 0; }
-    if (b->z_off) { rgb_free_raw(b, b->z_off); b->z_off = 0; }
+    rgb_release(b);
     kr = rgb_alloc_raw(b, bytes, 0u, &off);
     if (kr) return (int)kr;
     if (with_z) {
@@ -91,10 +88,7 @@ int rgb_surface_scanout(rgb_t *b, int with_z)
     if (kr) return (int)kr;
     if (!base || !w || !h || (bpp != 2 && bpp != 4) || (pitch & 7u) || pitch < w) return KERN_NOT_SUPPORTED;     /* base 0 would read as "no surface" everywhere */
     rgb_overlay_off(b);
-    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_off);
-    if (b->col_alt) rgb_free_raw(b, b->col_alt);
-    if (b->z_off) rgb_free_raw(b, b->z_off);
-    b->col_off = b->col_alt = b->z_off = 0; b->direct = 0;
+    rgb_release(b);
     if (with_z) { kr = rgb_alloc_raw(b, pitch * h * 2u, 0u, &zoff); if (kr) return (int)kr; }
     kr = IOConnectMethodScalarIScalarO(b->conn, RAGE_GL_SET_TARGET_SCANOUT, 0, 0);
     if (!kr && with_z) kr = CALL(RAGE_GL_SET_Z, 2, 0, zoff, pitch);
@@ -126,9 +120,41 @@ void rgb_release(rgb_t *b)
 {
     rgb_overlay_off(b);
     if (b->col_alt) { rgb_free_raw(b, b->col_alt); b->col_alt = 0; }
-    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_off);      /* a scanout target is the display's, not ours to free */
-    b->col_off = 0; b->direct = 0;
-    if (b->z_off) { rgb_free_raw(b, b->z_off); b->z_off = 0; }
+    if (b->col_off && !b->direct) rgb_free_raw(b, b->col_real ? b->col_real : b->col_off);      /* a scanout target is the display's, not ours to free; a band target frees its real block */
+    b->col_off = 0; b->direct = 0; b->col_real = 0;
+    if (b->z_off) { rgb_free_raw(b, b->z_real ? b->z_real : b->z_off); b->z_off = 0; }
+    b->z_real = 0; b->band_y0 = b->band_y1 = 0;
+}
+int rgb_band_rows_ok(const rgb_t *b, int first, int n)
+{
+    if (!b->band_y1) return 1;
+    return first >= (int)b->band_y0 && n >= 0 && first + n <= (int)b->band_y1;
+}
+int rgb_surface_band(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, uint32_t y0, uint32_t y1, int with_z)
+{
+    uint32_t pitch = (w + 7u) & ~7u, rows = y1 - y0, bytes, zbytes, off, zoff = 0; kern_return_t kr;
+    if (y1 <= y0 || y1 > h) return -1;
+    bytes = pitch * rows * bpp; zbytes = pitch * rows * 2u;
+    (void)rgb_gen(b);
+    rgb_overlay_off(b);
+    rgb_release(b);
+    kr = rgb_alloc_raw(b, bytes, 0u, &off);
+    if (kr) return (int)kr;
+    if (off < pitch * y0 * bpp) { rgb_free_raw(b, off); return -3; }                 /* the band's virtual origin would be below VRAM 0 */
+    if (with_z) {
+        kr = rgb_alloc_raw(b, zbytes, 0u, &zoff);
+        if (kr) { rgb_free_raw(b, off); return (int)kr; }
+        if (zoff < pitch * y0 * 2u) { rgb_free_raw(b, off); rgb_free_raw(b, zoff); return -3; }
+    }
+    kr = CALL(RAGE_GL_SET_TARGET_BAND, 4, 0, off, pitch | (bpp << 16), w | (h << 16), y0 | (y1 << 16));
+    if (!kr && with_z) kr = CALL(RAGE_GL_SET_Z, 2, 0, zoff, pitch);
+    if (kr) { rgb_free_raw(b, off); if (zoff) rgb_free_raw(b, zoff); return (int)kr; }
+    b->col_real = off; b->col_off = off - pitch * y0 * bpp;
+    b->z_real = zoff; b->z_off = zoff ? zoff - pitch * y0 * 2u : 0u;
+    b->band_y0 = y0; b->band_y1 = y1;
+    b->w = w; b->h = h; b->pitch = pitch; b->bpp = bpp; b->col_alt = 0;
+    b->fmt555 = (bpp == 2 && (b->flags & RAGE_INFO_TGT555)) ? 1 : 0;
+    return 0;
 }
 int rgb_scissor(rgb_t *b, int l, int r, int t, int bt)
 { return (int)CALL(RAGE_GL_SET_SCISSOR, 4, 0, (uint32_t)l, (uint32_t)r, (uint32_t)t, (uint32_t)bt); }

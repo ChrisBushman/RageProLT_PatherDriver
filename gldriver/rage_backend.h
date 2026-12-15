@@ -30,12 +30,16 @@ typedef struct {
     int      tex_reclaim;         /* the kext has texture reclaim: RAGE_GL_TEX_BLOCKS, 2-input FREE, SUBMIT_EX status */
     uint32_t nremap; struct rgb_remap_s { uint32_t lo, len, delta; int unbind; } remap[512];   /* replay remap (rgb_set_remap) */
     int      direct;              /* the colour target is the LIVE DISPLAY BLOCK (rgb_surface_scanout): col_off is the scanout base, NOT an allocation, and is never freed */
+    uint32_t col_real, z_real;    /* band target (rgb_surface_band): the REAL blocks; col_off/z_off are then the virtual bases (real - band_y0 rows) the engine and the CPU row arithmetic use.  0 = not a band */
+    uint32_t band_y0, band_y1;    /* band target: rows [y0, y1) have memory; 0/0 otherwise */
     int      ovl_fail;            /* the kernel refused the overlay (busy, unsupported ...): stay on the quad present */
 } rgb_t;
 typedef struct rgb_remap_s rgb_remap;
 #define RGB_REMAP_MAX 512u
 #define RGB_STALE (-1000)    /* rgb_tex_free: the client's reclaim epoch moved, refresh first */
 
+int  rgb_surface_band(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, uint32_t y0, uint32_t y1, int with_z);   /* like rgb_surface for a w x h target of which only rows [y0, y1) get memory (QE compose of a small update); kernel RAGE_GL_SET_TARGET_BAND, fails on older kexts */
+int  rgb_band_rows_ok(const rgb_t *b, int first, int n);   /* 1 if display rows [first, first+n) all exist in the target (always for a normal target) */
 int  rgb_open(rgb_t *b);                                           /* 0 or an IOKit error */
 void rgb_close(rgb_t *b);
 int  rgb_surface(rgb_t *b, uint32_t w, uint32_t h, uint32_t bpp, int with_z);   /* allocate colour (+Z), make it the target; frees the previous one */
