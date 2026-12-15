@@ -212,7 +212,7 @@ static int build_surface_impl(gld_context *ctx)
             if (!rc) { p->qe_priv = 1; p->qe_need = 1; } else { rgb_release(&p->rb); rc = 0; }   /* refused (old kext, no VRAM): draw on the live display instead */
         }
         if (!p->qe_priv && !p->win_mode && !p->offscreen && !p->dbuf && !p->fs_scale && !p->bk_scale && dw && dh && (p->surf_mode || (p->fb_w == dw && p->fb_h == dh)) && (dbpp == 2u || dbpp == 4u) && !getenv("RAGE_NO_DIRECT")) {
-            rc = rgb_surface_scanout(&p->rb, !lazy_z());
+            rc = rgb_surface_scanout(&p->rb, !(lazy_z() || p->surf_mode));      /* a QE display surface never uses depth: Z is bound on first use */
             if (!rc) p->direct = 1;
             /* a QE display surface is a sub-rectangle of the scanout target: the hardware clip is that rectangle (the target, scissor and Z stay display-sized and display-addressed) */
             if (!rc && p->surf_mode) rc = rgb_scissor(&p->rb, (int)p->sx, (int)(p->sx + p->fb_w) - 1, (int)p->sy, (int)(p->sy + p->fb_h) - 1);

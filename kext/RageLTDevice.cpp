@@ -158,7 +158,10 @@ IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align
     IOLockLock(fLock);
     if (flags && !ctxFor(owner, true)) flags = 0;                /* no context slot (all 16 in use): the block is simply not reclaimable */
     rc = rage_vram_alloc_ex(&fVram, length, align, owner, flags, fBindClock, offset);
-    if (rc && rage_vram_plan_reclaim_ex(&fVram, length, align, owner, fBindClock, RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0) == 0 && nv) {      /* a non-texture block (compose target, Z) may also displace the owner's own cold textures */
+    nv = 0;
+    if (rc && rage_vram_plan_reclaim_ex(&fVram, length, align, owner, fBindClock, RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0) != 0) nv = 0;
+    if (rc && !nv && flags == 0 && rage_vram_plan_reclaim_ex3(&fVram, length, align, owner, fBindClock, RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, 1, 0) != 0) nv = 0;     /* second pass for a target: own textures of any age */
+    if (rc && nv) {      /* a non-texture block (compose target, Z) may also displace the owner's own cold textures */
         /* Take cold texture blocks from other contexts (docs/re-notes/qe-vram-reclaim-design.md 3.2).  Drain the engine first, exactly as vramFree does: a queued
          * batch may still read a victim.  Each victim owner's epoch moves and its bindings into the span are cleared, so nothing it submits later reads freed VRAM. */
         if (fEngineLive && chipLive()) (void)idleWait();

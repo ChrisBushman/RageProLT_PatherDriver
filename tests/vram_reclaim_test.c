@@ -72,6 +72,8 @@ int main(void)
     CHECK("own textures are not victims", rage_vram_plan_reclaim(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv) != 0);
     CHECK("own cold textures ARE victims for a target (self_ok)", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv, 1) == 0 && nv >= 1 && vic[0].owner == 1);
     CHECK("own textures bound within the grace window are not victims even with self_ok", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 200, 100000, vic, 16, &nv, 1) != 0);
+    CHECK("fresh own textures ARE victims with self_grace 0 (target second pass)", rage_vram_plan_reclaim_ex3(&v, 0x10000, 8, 1, 200, 100000, vic, 16, &nv, 1, 0) == 0 && nv >= 1 && vic[0].owner == 1);
+    CHECK("self_grace 0 does not take another owner's fresh textures", rage_vram_plan_reclaim_ex3(&v, 0x10000, 8, 7, 200, 100000, vic, 16, &nv, 1, 0) != 0);
     rage_vram_init(&v);
     rage_vram_reserve(&v, 0, 0x96000); rage_vram_reserve(&v, 0x770000, 0x8f800);
     { uint32_t o2, n = 0; while (rage_vram_alloc_ex(&v, 0x10000, 8, 2, 0, n, &o2) == 0) n++; }   /* owner 2 SURFACES */
