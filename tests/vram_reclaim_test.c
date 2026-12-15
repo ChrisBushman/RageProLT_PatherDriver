@@ -70,10 +70,13 @@ int main(void)
     rage_vram_reserve(&v, 0, 0x96000); rage_vram_reserve(&v, 0x770000, 0x8f800);
     fill_tex(1, 0x10000);
     CHECK("own textures are not victims", rage_vram_plan_reclaim(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv) != 0);
+    CHECK("own cold textures ARE victims for a target (self_ok)", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv, 1) == 0 && nv >= 1 && vic[0].owner == 1);
+    CHECK("own textures bound within the grace window are not victims even with self_ok", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 200, 100000, vic, 16, &nv, 1) != 0);
     rage_vram_init(&v);
     rage_vram_reserve(&v, 0, 0x96000); rage_vram_reserve(&v, 0x770000, 0x8f800);
     { uint32_t o2, n = 0; while (rage_vram_alloc_ex(&v, 0x10000, 8, 2, 0, n, &o2) == 0) n++; }   /* owner 2 SURFACES */
     CHECK("surfaces are never victims", rage_vram_plan_reclaim(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv) != 0);
+    CHECK("surfaces are never victims, self_ok or not", rage_vram_plan_reclaim_ex(&v, 0x10000, 8, 1, 99999, 16, vic, 16, &nv, 1) != 0);
 
     /* ---- a pinned surface in the middle splits runs: request must fit one run ---- */
     rage_vram_init(&v);

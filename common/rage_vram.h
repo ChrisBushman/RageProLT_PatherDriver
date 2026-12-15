@@ -117,11 +117,15 @@ static inline int rage_vram_touch(struct rage_vram *v, uint32_t off, uint32_t ow
  * someone other than the requester, not a reservation, and not bound within the last `grace` stamps.  The plan is the cheapest run of consecutive
  * reclaimable extents (plus the free space around them) that yields one aligned span of `len` bytes; cost prefers few, small, cold victims.
  * Does not modify the table, so the kernel can drain the engine before applying it.  Returns 0 and fills out[0..*nv) (sorted by offset), or -1. */
+/* self_ok: the requester's OWN cold textures may be taken too.  Used for a target / Z buffer (never for a texture, which would just move the shortage around): the window
+ * server's compositing context holds nearly all VRAM as cached window textures, and a display-sized compose target must be able to displace its own cold ones. */
+static inline int rage_vram_reclaimable_ex(const struct rage_vram_extent *e, uint32_t owner, uint32_t now, uint32_t grace, int self_ok)
+{ return (e->flags & RAGE_VX_TEXTURE) && e->owner != RAGE_OWNER_RESERVED && (e->owner != owner || self_ok) && (uint32_t)(now - e->stamp) >= grace; }
 static inline int rage_vram_reclaimable(const struct rage_vram_extent *e, uint32_t owner, uint32_t now, uint32_t grace)
-{ return (e->flags & RAGE_VX_TEXTURE) && e->owner != RAGE_OWNER_RESERVED && e->owner != owner && (uint32_t)(now - e->stamp) >= grace; }
+{ return rage_vram_reclaimable_ex(e, owner, now, grace, 0); }
 
-static inline int rage_vram_plan_reclaim(const struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t now, uint32_t grace,
-                                         struct rage_vram_victim *out, uint32_t maxv, uint32_t *nv)
+static inline int rage_vram_plan_reclaim_ex(const struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t now, uint32_t grace,
+                                            struct rage_vram_victim *out, uint32_t maxv, uint32_t *nv, int self_ok)
 {
     uint32_t s = 0, a, b, k, bestA = 0, bestB = 0; uint64_t bestCost = ~(uint64_t)0; int found = 0;
     if (!out || !nv || owner == RAGE_OWNER_RESERVED || len == 0 || align < 8u || (align & (align - 1u))) return -1;
@@ -129,9 +133,9 @@ static inline int rage_vram_plan_reclaim(const struct rage_vram *v, uint32_t len
     *nv = 0;
     while (s < v->n) {
         uint32_t rs, re, run_lo, run_hi;
-        if (!rage_vram_reclaimable(&v->e[s], owner, now, grace)) { s++; continue; }
+        if (!rage_vram_reclaimable_ex(&v->e[s], owner, now, grace, self_ok)) { s++; continue; }
         rs = s; re = s;
-        while (re < v->n && rage_vram_reclaimable(&v->e[re], owner, now, grace)) re++;
+        while (re < v->n && rage_vram_reclaimable_ex(&v->e[re], owner, now, grace, self_ok)) re++;
         run_lo = rs ? v->e[rs - 1].off + v->e[rs - 1].len : 0;
         run_hi = re < v->n ? v->e[re].off : RAGE_VRAM_USABLE_END;
         for (a = rs; a < re; a++) {
@@ -154,6 +158,9 @@ static inline int rage_vram_plan_reclaim(const struct rage_vram *v, uint32_t len
     *nv = bestB - bestA + 1u;
     return 0;
 }
+static inline int rage_vram_plan_reclaim(const struct rage_vram *v, uint32_t len, uint32_t align, uint32_t owner, uint32_t now, uint32_t grace,
+                                         struct rage_vram_victim *out, uint32_t maxv, uint32_t *nv)
+{ return rage_vram_plan_reclaim_ex(v, len, align, owner, now, grace, out, maxv, nv, 0); }
 
 /* Free one allocation.  Must match offset and owner; reservations and foreign ranges are refused. */
 static inline int rage_vram_free(struct rage_vram *v, uint32_t off, uint32_t owner)
