@@ -549,7 +549,12 @@ static void present_impl(gld_context *ctx)
     if (!mach64_mode_check(ctx)) return;
     if (p->offscreen) { rgb_fence(&p->rb); mach64_offscreen_flush(p); p->presents++; return; }       /* off-screen: into the app's memory, never onto the scanout */
     if (p->qe_priv) {
-        if (p->qe_dirty) { p->qe_dirty = 0; { int ri; for (ri = 0; ri < p->qe_rn; ri++) (void)rgb_present(&p->rb, p->qe_r[ri][0], p->qe_r[ri][1], p->qe_r[ri][2], p->qe_r[ri][3], p->qe_r[ri][0], p->qe_r[ri][1]); } } p->presents++; return; }   /* QE off-screen compose: the finished rectangle goes to the screen in one blit */
+        if (p->qe_dirty) { p->qe_dirty = 0; { int ri; for (ri = 0; ri < p->qe_rn; ri++) (void)rgb_present(&p->rb, p->qe_r[ri][0], p->qe_r[ri][1], p->qe_r[ri][2], p->qe_r[ri][3], p->qe_r[ri][0], p->qe_r[ri][1]); }
+            /* The finished update is on the screen: give the private target (band + lazy Z) back.  Held between updates it was up to a whole display (3 MB at 1024x768x32, next to the 3 MB scanout), and an idle
+             * Quartz Extreme desktop then left a GL client (Flurry, Sonic R) too little VRAM for its own target.  The next draw rebuilds it (mach64_mode_check, the surf_evicted path) and copies the
+             * screen back in, so a later layer of the same update still sees the committed pixels. */
+            p->batch.n = 0; rgb_fence(&p->rb); rgb_release(&p->rb); p->surf_evicted = 1; }
+        p->presents++; return; }   /* QE off-screen compose: the finished rectangle goes to the screen in one blit */
     if (p->direct) { (void)rgb_present(&p->rb, 0, 0, 1, 1, 0, 0); p->presents++; return; }   /* the kernel only waits for the engine and flushes its pixel cache: the batch just flushed already drew on the screen */                         /* front-buffer rendering: the batch just flushed already drew on the screen; no copy, and the window server knows these pixels (it composited them) */
     if (!p->win_mode) p->scan_dirty = 1;                              /* full screen: the window server knows nothing of these pixels (see mach64_desktop_refresh) */
     {   static const char *dd = (const char *)1; static unsigned ndump;      /* debug: RAGE_DUMP=<dir> writes the render target (before the present) as a PPM every 25th present, and a line of statistics to <dir>/dump.log */
