@@ -593,11 +593,9 @@ bool RageStubFB::applyMode(int idx, int depth)
     return true;
 }
 
-void rage_stub_cursor_mode_marker(void);
 IOReturn RageStubFB::setDisplayMode(IODisplayModeID mode, IOIndex depth)
 {
-    IOLog("RageStubFB: setDisplayMode(%d, %d)  [cursor: curOk %d curVis %d GEN_TEST_CNTL %08x]\n", (int)mode, (int)depth, (int)fCurOk, (int)fCurVis, (unsigned)rd(0xd0));
-    rage_stub_cursor_mode_marker();
+    IOLog("RageStubFB: setDisplayMode(%d, %d)\n", (int)mode, (int)depth);
     if (mode < 1 || mode > fNModes || depth < 0 || depth > 1 || (depth && !fModes32[mode - 1])) return kIOReturnUnsupportedMode;
     if ((mode - 1 != fMode || depth != fDepth) && !applyMode(mode - 1, depth)) return kIOReturnUnsupportedMode;
     checkDisplay(true);
@@ -667,16 +665,12 @@ IOReturn RageStubFB::setStartupDisplayMode(IODisplayModeID mode, IOIndex depth) 
  * IOFramebuffer converts the system cursor to an 8-bit indexed image with two colours and transparency (one byte per pixel: unambiguous), repacked here. */
 enum { kGenTestCntl = 0xd0 /* RRG "0_34" is a dword index: byte offset 0xd0 */, kGenCurEnable = 1u << 7, kCurClr0 = 0x60, kCurClr1 = 0x64, kCurOffset = 0x68, kCurPosn = 0x6c, kCurOff = 0x70, kCurImageOff = 0x40 };
 
-static unsigned gCsSinceMode;      /* cursor-state calls since the last display mode set: the first ones are logged (diagnosing a cursor that stops being driven after a mode change) */
-static unsigned gCsTotal;
-void rage_stub_cursor_mode_marker(void) { gCsSinceMode = 0; }
 IOReturn RageStubFB::setCursorImage(void *cursorImage)
 {
     if (!fCurLock) return kIOReturnUnsupported;
     IOLockLock(fCurLock);
     IOReturn rc = setCursorImageLocked(cursorImage);
     IOLockUnlock(fCurLock);
-    IOLog("RageStubFB: setCursorImage -> %d (curOk %d curVis %d hwOff %d)\n", (int)rc, (int)fCurOk, (int)fCurVis, (int)fHwCursorOff);
     return rc;
 }
 
@@ -748,8 +742,6 @@ IOReturn RageStubFB::setCursorState(SInt32 x, SInt32 y, bool visible)
     if (!fCurLock) return kIOReturnUnsupported;
     IOLockLock(fCurLock);
     IOReturn rc = setCursorStateLocked(x, y, visible);
-    gCsTotal++;
-    if (gCsSinceMode++ < 40u || (gCsTotal % 500u) == 0u) IOLog("RageStubFB: setCursorState(%d,%d,%s) -> %d  [call %u since mode set, %u total] GEN_TEST_CNTL %08x\n", (int)x, (int)y, visible ? "show" : "hide", (int)rc, gCsSinceMode, gCsTotal, (unsigned)rd(0xd0));
     IOLockUnlock(fCurLock);
     return rc;
 }
