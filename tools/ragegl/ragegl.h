@@ -27,7 +27,7 @@ static inline kern_return_t ragegl_info(ragegl_t c, uint32_t *gen, uint32_t *fea
 { return RGL_CALL(RAGE_GL_INFO, 0, 4, gen, feat, end, flags); }
 static inline kern_return_t ragegl_alloc(ragegl_t c, uint32_t len, uint32_t align, uint32_t *off)
 { uint32_t epoch = 0; return RGL_CALL(RAGE_GL_ALLOC, 2, 2, len, align, off, &epoch); }     /* the kext returns {offset, reclaim epoch} since the VRAM-reclaim ABI (P3); a 1-output call is refused as a bad argument */
-static inline kern_return_t ragegl_free(ragegl_t c, uint32_t off) { return RGL_CALL(RAGE_GL_FREE, 1, 0, off); }
+static inline kern_return_t ragegl_free(ragegl_t c, uint32_t off) { return RGL_CALL(RAGE_GL_FREE, 2, 0, off, RAGE_EPOCH_ANY); }     /* {offset, epoch}: a 1-input call is refused as a bad argument by the reclaim-ABI kext */
 static inline kern_return_t ragegl_target(ragegl_t c, uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h)
 { return RGL_CALL(RAGE_GL_SET_TARGET, 5, 0, off, pitch, bpp, w, h); }
 static inline kern_return_t ragegl_scissor(ragegl_t c, int32_t l, int32_t r, int32_t t, int32_t b)
