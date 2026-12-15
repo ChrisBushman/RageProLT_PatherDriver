@@ -39,8 +39,14 @@ static void rage_fill_descriptor(gld_context *ctx)
     a8 = *(uint32_t *)(c + 0x10);
     if (a8 < 0x13610u || a8 > M64_UADDR_MAX) return;
     g = a8 - 0x3610u;
-    if (*(uint32_t *)(uintptr_t)(g + 0x7898) != (uint32_t)(uintptr_t)ctx) return;
     descp = *(uint32_t *)(uintptr_t)(g + 0x789c);
+    if (*(uint32_t *)(uintptr_t)(g + 0x7898) != (uint32_t)(uintptr_t)ctx) {
+        /* A fresh context's gli is (re)initialised by GLEngine after our first driver calls, and WindowServer's glViewport comes before the first texture call -- the only place this used to
+         * run -- so the viewport clamped against an all-zero descriptor (0x0) and the first update after a session restart (the desktop picture) drew as degenerate triangles.  The back-pointer
+         * is not set yet then, but gli = ctx[0x10] - 0x3610 holds for every context: accept it when the descriptor pointer is plausible and the descriptor still zero (or already ours). */
+        if (!(descp > 0x10000u && descp <= M64_UADDR_MAX && !(descp & 3u)) || (g & 3u)) return;
+        { uint32_t w = ((uint32_t *)(uintptr_t)descp)[3]; if (w != 0u && w != 0x800u) return; }
+    }
     if (descp > 0x10000 && descp <= M64_UADDR_MAX) {
         uint32_t *dd = (uint32_t *)(uintptr_t)descp;
         if (*(uint16_t *)(uintptr_t)(descp + 0xb2) == 1024) return;           /* already done */
@@ -106,6 +112,7 @@ int gldAttachDrawable(gld_context *ctx, int type, void *drawable, uint32_t flags
         uint8_t *c = (uint8_t *)ctx;
         uint32_t width = 0, height = 0, dw = 0, dh = 0, dbpp = 0;
         int wx = 0, wy = 0, ww = 0, wh = 0;
+        rage_fill_descriptor(ctx);                         /* before WindowServer's glViewport (see there) */
         mach64_repaint_stop(pv);                          /* a re-attach (resize, full screen) tears the surface down below: the idle-repaint thread must not present from it meanwhile (restarted after the rebuild) */
         mach64_flush_batch(ctx);
         if (pv->attached && pv->qe_priv) mach64_present(ctx);          /* QE off-screen compose: the finished rectangle must reach the screen before the private target goes away */
@@ -248,6 +255,7 @@ int gldGetInteger(gld_context *ctx, uint32_t pname, int *params)
 {
     /* GLEngine never calls this for the texture caps (GL_MAX_TEXTURE_SIZE comes
      * from the drawable descriptor +0xb2, set in gldAttachDrawable). */
+    rage_fill_descriptor(ctx);
     int_log("GET", ctx, pname, (uint32_t)(uintptr_t)params);
     if (params) *params = 0;
     return 0;
@@ -255,6 +263,7 @@ int gldGetInteger(gld_context *ctx, uint32_t pname, int *params)
 
 int gldSetInteger(gld_context *ctx, uint32_t pname, int value)
 {
+    rage_fill_descriptor(ctx);
     int_log("SET", ctx, pname, (uint32_t)value);
     if (pname == 0x12au && ctx && ctx->backend && value) {       /* back-buffer size: {7, width, height}; the stock Rage 128 driver stores these 3 words (ctx+0x50) and hands them to its kernel surface at attach */
         mach64_priv *pv = MACH64_PRIV(ctx); const uint32_t *q = (const uint32_t *)(uintptr_t)(uint32_t)value;
@@ -268,6 +277,7 @@ int gldSetInteger(gld_context *ctx, uint32_t pname, int value)
  * Install our render slots so the table is usable from the start. */
 void gldInitDispatch(gld_context *ctx, void *table, void *outinfo)
 {
+    rage_fill_descriptor(ctx);
     /* CONTRACT (ref gldInitDispatch 0x60a60): arg3(r5) is an OUTPUT struct that
      * GLEngine reads back for the drawable geometry.  The reference copies
      * ctx[0x94..0xa8] into outinfo[0..0x14]; we ignored it, leaving GLEngine a
