@@ -23,7 +23,12 @@ extern void mach64_tex_ctx_gone(rgb_t *rb);
  * (Bit-exact against the float casts: tests/vmath_test.c.) */
 void mach64_pack_vertex(m64_vertex *out, float x, float y, float z, float w, uint32_t argb)
 {
-    int32_t xi = rage_f2q(gld_bits(x)), yi = rage_f2q(gld_bits(y));
+    /* The conversion truncates to a quarter pixel.  GLEngine's float transform leaves coordinates that are exactly on a pixel edge a few ulp short (a 30 px quad at x=435 arrives as
+     * 464.99998), and truncating that drops a whole sub-pixel: the quad's right/bottom edge falls 1/4 px early, the last pixel column is under-covered and the texture is squeezed
+     * (a QE menu-bar highlight came out one pixel narrower than with the CPU compositor).  A bias of 1/256 px, far above the float noise and far below a sub-pixel step, keeps
+     * exact edges exact.  (Skipped for |coord| >= 2^15, where it is lost in rounding and no screen coordinate lives.) */
+    const float bias = 1.0f / 256.0f;
+    int32_t xi = rage_f2q(gld_bits(x + bias)), yi = rage_f2q(gld_bits(y + bias));
     int32_t zi = rage_f2q(gld_bits((z * 65535.0f + 0.5f) * 0.25f));      /* (int)(z*65535+0.5) via the exact x4 conversion */
     uint32_t wb = (w != 0.0f) ? gld_bits(w) : gld_bits(1.0f);
     if (zi < 0) zi = 0; else if (zi > 0xffff) zi = 0xffff;
