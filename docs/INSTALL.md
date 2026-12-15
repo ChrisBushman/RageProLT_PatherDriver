@@ -37,6 +37,15 @@ back to software decoding and the windowed GL paths misbehave until the next reb
     sudo kextload kext/ATIRageProLT.kext
     kextstat | grep ATIRageProLT       # must be listed
 
+## Quartz Extreme (default since 0.11)
+
+After the kext and GL bundle are in place, enable QE for the desktop:
+
+    sudo sh tools/install/rage-qe-config.sh on        # or `off` to go back to Apple's configuration
+
+Log out and in (or reboot). Details, diagnostics and limits: `docs/QUARTZ-EXTREME.md`. The release tarball `RageProLT-QE-config-<version>.tar.gz`
+contains the script, the plist and the document, so no source tree is needed.
+
 ## DVD hardware assist (optional)
 
 DVD Player only asks a third-party bundle for hardware assist when its built-in VSP probe fails. The rig script

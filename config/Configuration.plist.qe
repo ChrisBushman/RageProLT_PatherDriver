@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist SYSTEM "file://localhost/System/Library/DTDs/PropertyList.dtd">
+<plist version="0.9">
+<dict>
+        <key>GLCompositorConfiguration</key>
+        <dict>
+                <key>GLCompositorMinimumDisplayDepth</key>
+                <integer>16</integer>
+                <key>GLCompositorMinimumVRAM</key>
+                <integer>4</integer>
+                <key>GLCompositorRequiredClasses</key>
+                <array>
+                </array>
+                <key>GLCompositorUseOnPortable</key>
+                <true/>
+                <key>tileHeight</key>
+                <integer>256</integer>
+                <key>tileWidth</key>
+                <integer>256</integer>
+        </dict>
+</dict>
+</plist>
