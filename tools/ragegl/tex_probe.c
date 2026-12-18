@@ -111,6 +111,33 @@ int main(int argc, char **argv)
             for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3, got = (r5 << 11) | (g6 << 5) | b5, w = want[y * 16 + x]; if (((w ^ got) & 0xf7df) && ((got ^ w) != 0)) bad++; }
             printf("pal2 round %d: %u of 256 entries wrong (r740 %u)\n", rep, bad, (unsigned)r740);
         }
+    } else if (!strcmp(mode, "key")) {   /* E1: texel-source colour compare (chroma key) on a colour-index draw.  Palette entry 0 = KEY565 (default 0xf81f), entries 1..3 distinct non-key colours; index texel = (x ^ y) & 3, so a quarter of the
+                                          * texels are the key.  CNTL (default 0x02000005 = CLR_CMP_SRC 2 texel source, FN 5 equal), CLR (default key expanded, 0x00f800f8), MSK (default 0x00f8fcf8) via env.  Reports how many pixels were
+                                          * NOT written (still 0xA5A5A5A5) and whether they are exactly the key texels, and whether the others carry their palette colour. */
+        static unsigned char seedb[4096], idxb[4096]; uint16_t want[256]; uint32_t ci, x, y, kept = 0, keyed_ok = 0, keyed_bad = 0, other_ok = 0, other_bad = 0;
+        uint32_t key565 = getenv("KEY565") ? (uint32_t)strtoul(getenv("KEY565"), 0, 0) : 0xf81fu;
+        uint32_t cntl = getenv("CNTL") ? (uint32_t)strtoul(getenv("CNTL"), 0, 0) : 0x02000005u, clr = getenv("CLR") ? (uint32_t)strtoul(getenv("CLR"), 0, 0) : 0x00f800f8u, msk = getenv("MSK") ? (uint32_t)strtoul(getenv("MSK"), 0, 0) : 0x00f8fcf8u;
+        static const uint16_t cols[4] = { 0, 0x07e0, 0x001f, 0xffe0 };      /* index 0 replaced by the key; 1 green, 2 blue, 3 yellow */
+        memset(seedb, 0, sizeof seedb); memset(idxb, 0, sizeof idxb);
+        for (ci = 0; ci < 256; ci++) { uint32_t T = 4 * ci + 2 * ((ci >> 3) & 1), v = ci == 0 ? key565 : ci < 4 ? cols[ci] : 0x1234u; want[ci] = (uint16_t)v; seedb[T * 4] = (unsigned char)v; seedb[T * 4 + 1] = (unsigned char)(v >> 8); }
+        for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) idxb[y * 16 + x] = (unsigned char)((x ^ y) & 3);
+        g_toff_add = 0; if (ragegl_vwrite(c, texOff, idxb, 4096, 0)) return 1;
+        g_toff_add = 0x1000; if (ragegl_vwrite(c, texOff + 0x1000, seedb, 4096, 0)) return 1;
+        RGL_CALL(RAGE_GL_CONFIG, 2, 0, 31u, 0u);                                              /* compare OFF for the seed draw */
+        g_toff_add = 0x1000; if (probe(6u, 5, 4u | 128u, 0, 0, &r740, &r77c, 0)) return 1;
+        if (cntl) { RGL_CALL(RAGE_GL_CONFIG, 2, 0, 32u, clr); RGL_CALL(RAGE_GL_CONFIG, 2, 0, 33u, msk); RGL_CALL(RAGE_GL_CONFIG, 2, 0, 31u, cntl); }
+        g_toff_add = 0; if (probe(2, 4, 4u, 0, 0, &r740, &r77c, 1)) return 1;
+        RGL_CALL(RAGE_GL_CONFIG, 2, 0, 31u, 0u);
+        for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) {
+            const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t idx = (x ^ y) & 3, unwritten = (p[0] == 0xA5 && p[1] == 0xA5 && p[2] == 0xA5 && p[3] == 0xA5);
+            uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3, got = (r5 << 11) | (g6 << 5) | b5, w = want[idx];
+            if (unwritten) kept++;
+            if (idx == 0) { if (unwritten) keyed_ok++; else keyed_bad++; }
+            else { if (!unwritten && !((w ^ got) & 0xf7df)) other_ok++; else other_bad++; }
+        }
+        printf("key: CNTL 0x%08x CLR 0x%08x MSK 0x%08x key565 0x%04x -> unwritten pixels %u of 256 | key texels (64): discarded %u, drawn %u | other texels (192): correct %u, wrong/missing %u\n",
+               (unsigned)cntl, (unsigned)clr, (unsigned)msk, (unsigned)key565, kept, keyed_ok, keyed_bad, other_ok, other_bad);
+        if (getenv("WIDE")) { for (y = 0; y < 4; y++) { printf("  row %u (B G R A):", y); for (x = 0; x < 8; x++) { const unsigned char *p = dst + (y * 64 + x) * 4; printf(" %02x%02x%02x%02x", p[0], p[1], p[2], p[3]); } printf("\n"); } }
     } else if (!strcmp(mode, "pal3")) {   /* ladder from pal2 toward the driver.  STAGE 1: seed by TEX_PROBE, index draw = the driver's captured 55-pair vertex stream through RAGE_GL_SUBMIT (target 32 bpp, pitch 64, same block as the probe's destination) */
         static unsigned char seedb[4096], idxb[4096]; uint16_t want[256]; uint32_t ci, bad, x, y; int rep, nrep = getenv("REP") ? atoi(getenv("REP")) : 4;
         static const uint32_t stream[] = { 0x770,0x444, 0x774,0x200, 0x774,0x800200, 0x5fc,0x0101009b, 0x550,0x470, 0x304,0, 0x54c,0, 0x6c8,0xffffffff, 0x708,0, 0x6d4,0x70007, 0x6d8,0x505,

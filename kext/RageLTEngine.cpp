@@ -311,6 +311,9 @@ static void ci_pal_log(volatile uint8_t *regs, const char *what)
 #else
 #define ci_pal_log(r, w) ((void)0)
 #endif
+#if RAGE_DEBUG_ENGTEST
+uint32_t g_rage_cmp_dbg[3] = { 0, 0, 0xffffffffu };      /* debug knob (RAGE_DEBUG_ENGTEST builds, RAGE_GL_CONFIG keys 31..33): texel-source colour compare for eng_texquad (experiment E1) */
+#endif
 uint32_t g_rage_ci_dbg = 0;      /* debug knob (RAGE_GL_CONFIG key 30, RAGE_DEBUG_ENGTEST builds): bit3 no seed draw, bit10 log the palette RAM readback */
 
 IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint32_t npairs, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status)

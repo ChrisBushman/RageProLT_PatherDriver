@@ -194,6 +194,9 @@ static inline void eng_vertex(volatile uint8_t *regs, int slot, int32_t x, int32
     eng_wq(regs, b + 0x0c, 0); eng_wq(regs, b + 0x10, 0); eng_wq(regs, b + 0x14, 0xffffffffu);   /* SPEC, Z, ARGB white (modulate = identity) */
     eng_wq(regs, b + 0x18, (((uint32_t)x & 0xffffu) << 16) | ((uint32_t)y & 0xffffu));          /* X_Y last: latches the slot */
 }
+#if RAGE_DEBUG_ENGTEST
+extern uint32_t g_rage_cmp_dbg[3];         /* CLR_CMP_CNTL, CLR_CMP_CLR, CLR_CMP_MASK used by eng_texquad (0 = off) */
+#endif
 static uint32_t g_eng_texquad_wmask = 0xffffffffu;   /* DP_WRITE_MASK for eng_texquad (texture-palette seed draws use 0: texels are fetched, no pixel is written) */
 static inline int eng_texquad(volatile uint8_t *regs, uint32_t dst_pixw, uint32_t dst_off, uint32_t dst_pitch, uint32_t tex_fmt, uint32_t tex_off, uint32_t wl,
                               int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t u0, int32_t v0, int32_t u1, int32_t v1,
@@ -217,7 +220,12 @@ static inline int eng_texquad(volatile uint8_t *regs, uint32_t dst_pixw, uint32_
     eng_wq(regs, MACH64_SC_LEFT_RIGHT, sc_lr);
     eng_wq(regs, MACH64_SC_TOP_BOTTOM, sc_tb);
     eng_wq(regs, MACH64_DP_WRITE_MASK, g_eng_texquad_wmask);
+#if RAGE_DEBUG_ENGTEST
+    if (g_rage_cmp_dbg[0]) { eng_wq(regs, 0x0700, g_rage_cmp_dbg[1]); eng_wq(regs, 0x0704, g_rage_cmp_dbg[2]); }      /* debug knob (RAGE_GL_CONFIG keys 31..33): colour compare on the texel source, experiment E1 */
+    eng_wq(regs, MACH64_CLR_CMP_CNTL, g_rage_cmp_dbg[0]);
+#else
     eng_wq(regs, MACH64_CLR_CMP_CNTL, 0);
+#endif
     eng_wq(regs, MACH64_DP_MIX, MACH64_DP_MIX_SS);
     eng_wq(regs, MACH64_DP_SRC, MACH64_DP_SRC_3D);
     eng_vertex(regs, 0, x0, y0, s0, t0); eng_vertex(regs, 1, x1, y0, s1, t0); eng_vertex(regs, 2, x0, y1, s0, t1);
