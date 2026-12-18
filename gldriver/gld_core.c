@@ -68,6 +68,49 @@ uint32_t mach64_gli_u32_slow(gld_context *ctx, uint32_t off)
     return g ? *(const uint32_t *)(uintptr_t)(g + off) : 0;
 }
 
+#ifdef RAGE_DEBUG_SCAN
+/* Debug (compiled only with -DRAGE_DEBUG_SCAN): find where GLEngine keeps a client palette.  The test (tools/ragegl/ci_shared_pal) gives the palette entries (i, 255-i, 7*i); this looks for entries 0..2
+ * inline in GLEngine's per-context block (stride 3 or 4 bytes) or behind a pointer stored in it, using vm_read_overwrite so a bad pointer cannot fault.  Output on stderr, first 12 calls only. */
+#include <mach/mach.h>
+static int dbg_rd(uintptr_t a, void *buf, size_t n) { vm_size_t sz = n; return vm_read_overwrite(mach_task_self(), (vm_address_t)a, (vm_size_t)n, (vm_address_t)buf, &sz) == KERN_SUCCESS && sz == n; }
+static int dbg_pal_at(const unsigned char *b, int stride)   /* ci_shared_pal palette A: entry i = (i, 0, 255-i); palette B: (0, i, 255-i): entries 1..3 (entry 0 alone is too common) */
+{
+    int i, a = 1, bb = 1;
+    for (i = 1; i < 4; i++) {
+        if (b[i * stride] != (unsigned char)i || b[i * stride + 1] != 0 || b[i * stride + 2] != (unsigned char)(255 - i)) a = 0;
+        if (b[i * stride] != 0 || b[i * stride + 1] != (unsigned char)i || b[i * stride + 2] != (unsigned char)(255 - i)) bb = 0;
+    }
+    return a ? 1 : bb ? 2 : 0;
+}
+static int g_scan_hits; static uint32_t g_scan_ptr;
+/* scan [base, base+size) (already copied to buf): inline palette at any 4-byte offset, or a pointer to memory holding it; depth > 0 follows pointers to structs (first 0x300 bytes) */
+static void dbg_scan_buf(const unsigned char *buf, uint32_t size, const char *chain, int depth)
+{
+    uint32_t o; unsigned char t[0x300];
+    for (o = 0; o + 12 <= size && g_scan_hits < 40; o += 4) {
+        uint32_t w = *(const uint32_t *)(buf + o);
+        if (g_scan_ptr && w == g_scan_ptr) { fprintf(stderr, "  %s+0x%04x: == target\n", chain, o); g_scan_hits++; continue; }
+        if (!g_scan_ptr && dbg_pal_at(buf + o, 3)) { fprintf(stderr, "  %s+0x%04x: inline stride-3 palette %c\n", chain, o, "?AB"[dbg_pal_at(buf + o, 3)]); g_scan_hits++; }
+        else if (!g_scan_ptr && dbg_pal_at(buf + o, 4)) { fprintf(stderr, "  %s+0x%04x: inline stride-4 palette %c\n", chain, o, "?AB"[dbg_pal_at(buf + o, 4)]); g_scan_hits++; }
+        else if (w >= 0x10000u && w <= M64_UADDR_MAX && dbg_rd(w, t, 16)) {
+            if (!g_scan_ptr && dbg_pal_at(t, 3)) { fprintf(stderr, "  %s+0x%04x: pointer 0x%08x -> stride-3 palette %c\n", chain, o, w, "?AB"[dbg_pal_at(t, 3)]); g_scan_hits++; }
+            else if (!g_scan_ptr && dbg_pal_at(t, 4)) { fprintf(stderr, "  %s+0x%04x: pointer 0x%08x -> stride-4 palette %c\n", chain, o, w, "?AB"[dbg_pal_at(t, 4)]); g_scan_hits++; }
+            else if (depth > 0 && (w & 3u) == 0) { uint32_t n = 0x1000u - (w & 0xfffu); if (n > sizeof t) n = sizeof t; if (n >= 16u && dbg_rd(w, t, n)) { char c2[96]; snprintf(c2, sizeof c2, "%s+0x%04x->(0x%08x)", chain, o, w); dbg_scan_buf(t, n, c2, depth - 1); } }
+        }
+    }
+}
+void mach64_dbg_scan_pal(gld_context *ctx, const char *tag)
+{
+    (void)0;
+    static int calls; uint32_t g = gli_find(ctx); static unsigned char blk[0x7a00];
+    if (!g || calls++ >= 60) return;
+    if (!dbg_rd(g, blk, sizeof blk)) { fprintf(stderr, "SCANPAL %s: cannot read the GLI block 0x%x\n", tag, g); return; }
+    fprintf(stderr, "SCANPAL %s: GLI block 0x%08x\n", tag, g); g_scan_hits = 0; { const char *e = getenv("RAGE_SCANPTR"); g_scan_ptr = e ? (uint32_t)strtoul(e, 0, 16) : 0; }
+    { const char *e = getenv("RAGE_DUMPAT"); if (e) { uint32_t d = (uint32_t)strtoul(e, 0, 16), k; unsigned char x[0xc0]; if (dbg_rd(d, x, sizeof x)) { fprintf(stderr, "  DUMP %08x:", d); for (k = 0; k < sizeof x; k += 4) fprintf(stderr, "%s%08x", (k & 31) ? " " : "\n   ", *(uint32_t *)(x + k)); fprintf(stderr, "\n"); } } }
+    dbg_scan_buf(blk, sizeof blk, "GLI", g_scan_ptr ? 1 : 3);
+    if (g_scan_hits == 0) fprintf(stderr, "  (no palette found, 3 levels)\n");
+}
+#endif
 static void glidiff(gld_context *ctx, const char *tag)
 {
     static uint32_t snap[0x2000]; static int have; static const char *fn; static int fn_set; uint32_t g, o, n = 0; FILE *f;

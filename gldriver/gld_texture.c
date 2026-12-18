@@ -501,12 +501,29 @@ static void tex_border_pixel(uint16_t fmt, uint16_t type, const float *c, unsign
 }
 /* EXT_paletted_texture: GLEngine keeps the palette (glColorTableEXT) as the bytes the app gave, pointed to by state+0x98, its internal format in the low half of state+0x54
  * (0x8051 RGB8 -> 3 bytes per entry, 0x8058 RGBA8 -> 4).  Returns the entry size, 0 if unsupported. */
-static uint32_t pal_info(const unsigned char *s, const unsigned char **pal)
+/* The palette of a colour-index texture: its own (glColorTableEXT on the texture: pointer at state+0x98, entry format at +0x56) or, if it has none, the shared palette
+ * (GL_SHARED_TEXTURE_PALETTE_EXT).  GLEngine keeps the shared palette in a texture-shaped object: the GL state block's share-group pointer (+0x789c) holds that object's
+ * pointer at +0x25c, the object's +0x30 is its state, and the state has the same +0x56 format and +0x98 palette pointer as a texture's (found with RAGE_DEBUG_SCAN, Dec 18).
+ * Returns bytes per entry (3 RGB8, 4 RGBA8) or 0 if there is no usable palette. */
+#define UPTR_OK(v) ((v) >= 0x10000u && (v) <= M64_UADDR_MAX)
+static uint32_t pal_of_state(const unsigned char *s, const unsigned char **pal)
 {
     uint32_t pp = *(const uint32_t *)(s + 0x98), f = *(const uint16_t *)(s + 0x56);
-    if (pp < 0x10000u || pp > M64_UADDR_MAX) return 0;
+    if (!UPTR_OK(pp)) return 0;
     *pal = (const unsigned char *)(uintptr_t)pp;
     return f == 0x8051u ? 3u : f == 0x8058u ? 4u : 0u;
+}
+static uint32_t pal_info(gld_context *ctx, const unsigned char *s, const unsigned char **pal)
+{
+    uint32_t be = pal_of_state(s, pal), sh, to, st;
+    if (be) return be;
+    sh = mach64_gli_u32(ctx, 0x789cu);
+    if (!UPTR_OK(sh)) return 0;
+    to = *(const uint32_t *)(uintptr_t)(sh + 0x25cu);
+    if (!UPTR_OK(to)) return 0;
+    st = *(const uint32_t *)(uintptr_t)(to + 0x30u);
+    if (!UPTR_OK(st)) return 0;
+    return pal_of_state((const unsigned char *)(uintptr_t)st, pal);
 }
 /* Rows of a client-storage image with a row length larger than the width, packed tightly into a new buffer (caller frees). */
 static unsigned char *tex_tighten(uint32_t src, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp)
@@ -642,7 +659,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 fclose(f); ntl++; } } }
     for (L = 0; L < nlevels; L++) if (ypitch[L]) tex_invalidate_rows(lvl[L].src, lvl[L].w * 2u, ypitch[L] * 2u, lvl[L].h);   /* video frames: drop cached lines of the previous picture before the CPU reads them */
     if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && lvl[0].w >= 4u) {      /* colour index: stored as indices if the palette has no alpha, the wrap is not CLAMP_TO_BORDER (needs a colour) and the texture never shared the chip with a second unit */
-        uint32_t be = pal_info(s, &ci_pl), wp = *(const uint32_t *)(s + 0x10);
+        uint32_t be = pal_info(ctx, s, &ci_pl), wp = *(const uint32_t *)(s + 0x10);
         static int native_ok = -1; if (native_ok < 0) native_ok = !(getenv("RAGE_NATIVE_CI8") && getenv("RAGE_NATIVE_CI8")[0] == '0');       /* native colour index is on unless RAGE_NATIVE_CI8=0; needs a kext that reports RAGE_FBIT_CI8 and no overlay (docs/re-notes/texture-formats.md, "CI8 in the driver") */
         if (native_ok && (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CI8) && !MACH64_PRIV(ctx)->rb.ovl_on && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || ci_opaque(ci_pl))) {
             ci_try = ci_native = 1; ci_be = be; tex_hash(ci_pl, 256u * be, &ci_ph1, &ci_ph2);
@@ -658,7 +675,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 h1 = (h1 * 31u) ^ a1; h2 = (h2 * 31u) ^ a2; hl += nb;
             }
             if (ci_try) h2 ^= 0x0c18c18u;                    /* native colour index: the palette is NOT part of the image hash (a palette change only rewrites the 4 KB seed) */
-            else if (lvl[0].fmt == 0x1900u) { const unsigned char *pl; uint32_t be = pal_info(s, &pl), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
+            else if (lvl[0].fmt == 0x1900u) { const unsigned char *pl; uint32_t be = pal_info(ctx, s, &pl), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
             h1 ^= *(const uint32_t *)(s + 0x10) * 0x9e3779b1u; h1 ^= (*(const uint32_t *)(s + 0x1c) ^ (*(const uint32_t *)(s + 0x20) << 3) ^ (*(const uint32_t *)(s + 0x24) << 6) ^ (*(const uint32_t *)(s + 0x28) << 9)) * 0x85ebca6bu;   /* the wrap modes and border colour shape the stored image */
             h2 ^= (((uint32_t)lvl[0].type << 16) | (uint16_t)lvl[0].fmt) * 0xc2b2ae35u;   /* the source layout picks the stored format: identical bytes uploaded as another type must not be skipped as 'unchanged' (a 16-bit slot would be read as 32-bit) */
             TEX_LOCK(); ex = slot_find(tex_key(texobj));
@@ -681,7 +698,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     }
 
     if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && !ci_native) {            /* colour-index levels not stored natively: expand through the palette to RGB / RGBA bytes */
-        const unsigned char *pl; uint32_t be = pal_info(s, &pl);
+        const unsigned char *pl; uint32_t be = pal_info(ctx, s, &pl);
         if (be && !ci_expand_levels(lvl, nlevels, dec_bufs, pl, be)) { int q; for (q = 0; q < 12; q++) free(dec_bufs[q]); return 0; }
     }
     for (L = 0; L < nlevels; L++) {          /* compressed (S3TC) levels: decode to RGBA bytes; the rest of the upload sees an ordinary GL_RGBA image */
@@ -1209,9 +1226,15 @@ static uint32_t mt_cntl(const mach64_tex_slot *b2)
  * in VRAM regardless of enable state), then -- only if the app has GL_TEXTURE_2D
  * enabled -- programs the texture registers into p->hw and enables textured state
  * emission.  Returns 1 if a texture is bound (the primitive should feed S/T). */
+#ifdef RAGE_DEBUG_SCAN
+void mach64_dbg_scan_pal(gld_context *ctx, const char *tag);
+#endif
 static int bind_texture_full(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
+#ifdef RAGE_DEBUG_SCAN
+    { static int sc = -1; if (sc < 0) sc = getenv("RAGE_SCANPAL") != 0; if (sc) mach64_dbg_scan_pal(ctx, "bind"); }
+#endif
     g_cur = &p->rb;
     m64_state *st = &p->hw;
     mach64_tex_slot *bound, *bound2;
@@ -1386,6 +1409,17 @@ static int bind_texture_full(gld_context *ctx)
                 }
                 if (ub[u] && !ub[u]->cpu_only && (!ub[u]->rsize || ub[u]->owner != g_cur)) ub[u] = 0;                   /* could not be made resident even host-side (video frame, no memory): draw untextured */
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; }
+                if (ub[u] && ub[u]->hwfmt == 2u && ub[u]->seed_off && ub[u]->rsize && ub[u]->owner == g_cur && UPTR_OK(key)) {          /* native colour index: a palette changed after the upload (glColorTableEXT, shared or own) only rewrites the 4 KB seed */
+                    const unsigned char *pl; uint32_t be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, &pl), a1, a2;
+                    if (be && (be == 3u || ci_opaque(pl))) {
+                        tex_hash(pl, 256u * be, &a1, &a2);
+                        if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2) {
+                            mach64_flush_batch(ctx);                          /* the pending batch samples the old palette */
+                            ci_build_pal(pl, be, ub[u]->pal);
+                            if (ci_seed_write(ub[u])) { ub[u]->ph1 = a1; ub[u]->ph2 = a2; }
+                        }
+                    }
+                }
             }
         }
         if ((ub[0] && ub[1]) || MACH64_PRIV(ctx)->rb.ovl_on) {   /* two units share the chip's one texture cache, and so does the overlay scaler (its line buffer takes the lower half of the cache RAM: measured, docs/re-notes/texture-formats.md): a colour-index map cannot keep its palette there, so it is re-stored expanded (once; remembered by key) */
