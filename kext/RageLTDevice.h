@@ -76,6 +76,10 @@ class RageLTDevice : public ATIRagePro
     uint32_t               fRefused;     /* batches refused by the guard (diagnostic) */
     uint32_t               fDiagSurfFail, fDiagAllocFail, fDiagStale, fDiagNotReady, fDiagRevoked;   /* failure counters published as RQ* ioreg properties (diagnostics for intermittent QE glitches) */
     void                   publishDiag(uint32_t allocLen, uint32_t freeBytes, uint32_t bigGap);
+#if RAGE_DMA_FIX
+    uint32_t               fDmaFails, fDmaFailLimit;       /* consecutive GUI-stream timeouts / the limit that switches the DMA command path off (0 = never) */
+    uint32_t               pciClearAborts(void);           /* returns the abort bits that were set (now cleared, write-1-to-clear) */
+#endif
 #if RAGE_DIAG
     /* DIAGNOSTIC build only (RAGE_DIAG): DMA timeout reporting, register-read timing, allocator snapshot */
     uint32_t               fDgDmaTimeouts, fDgDmaBusy, fDgDmaAborts, fDgNsPerRead, fDgCalDone, fDgVramTick;
@@ -231,6 +235,10 @@ public:
     IOReturn     idleWait(void);                     /* drain DMA, then engine idle: before any CPU/PIO use of the engine or the aperture */
     uint32_t       dmaMinimalTest(uint32_t variant);   /* DEBUG ONLY */
     void         dmaConfig(uint32_t key, uint32_t value);
+#if RAGE_DMA_FIX
+    void         publishDmaFix(void);                  /* ioreg RQfix* / RQdmaFails */
+    void         setDmaFailLimit(uint32_t n);
+#endif
     bool         mcViaDma(void) const { return fMcDma && fDmaOk && fDmaUse && fDmaCmd2 && fEngineLive; }
     bool         dmaActive(void) const { return fDmaOk && fDmaUse; }
     void         xferInit(void);

@@ -73,9 +73,16 @@ IOReturn RageLTLogClient::selRead(uint32_t fromSeq, void *out, IOByteCount *outS
 }
 
 #if RAGE_DIAG
+#if RAGE_DMA_FIX
+extern uint32_t rage_wait_ms;
+#endif
 IOReturn RageLTLogClient::selDmaCfg(uint32_t key, uint32_t value)
 {
     if (!fDev) return kIOReturnNotAttached;
+#if RAGE_DMA_FIX
+    if (key == 100u) { rage_wait_ms = value; IOLog("RageLT: DIAG: wall-time wait floor := %u ms (0 = register-read count only)\n", (unsigned)value); fDev->publishDmaFix(); return kIOReturnSuccess; }
+    if (key == 101u) { fDev->setDmaFailLimit(value); return kIOReturnSuccess; }
+#endif
     if (key != 1u && key != 13u) return kIOReturnBadArgument;                  /* DMA command path, DMA scatter upload: nothing else is switchable from here */
     IOLog("RageLT: DIAG: DMA config key %u := %u (from ragelt)\n", (unsigned)key, (unsigned)value);
     fDev->dmaConfig(key, value);

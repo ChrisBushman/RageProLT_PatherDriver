@@ -61,6 +61,13 @@ int main(int argc, char **argv)
         if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, 1, on)) { fprintf(stderr, "ragelt: dma switch refused (not a diagnostic kext?)\n"); return 1; }
         printf("DMA command path %s\n", on ? "ON" : "OFF (PIO)"); return 0;
     }
+    if (!strcmp(cmd, "fix")) {          /* DMA-fix candidate builds only: ragelt fix wait MS | ragelt fix limit N */
+        unsigned key; if (argc < 4 || (strcmp(argv[2], "wait") && strcmp(argv[2], "limit"))) { fprintf(stderr, "usage: ragelt fix wait MS   (wall-time floor of every engine wait, 0 = register-read count only)\n       ragelt fix limit N  (consecutive DMA timeouts before DMA is switched off, 0 = never)\n"); return 2; }
+        key = !strcmp(argv[2], "wait") ? 100 : 101;
+        if (!(c = open_log())) return 1;
+        if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, key, (int)strtoul(argv[3], 0, 0))) { fprintf(stderr, "ragelt: refused (not a DMA-fix candidate kext?)\n"); return 1; }
+        printf("%s := %s\n", argv[2], argv[3]); return 0;
+    }
     if (!strcmp(cmd, "mark")) {
         if (argc < 3 || !(c = open_log())) return argc < 3 ? 2 : 1;
         return IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_MARK, 2, 0, (int)strtoul(argv[2], 0, 0), argc > 3 ? (int)strtoul(argv[3], 0, 0) : 0) ? 1 : 0;
@@ -114,6 +121,6 @@ int main(int argc, char **argv)
         (void)total_lost;
         return 0;
     }
-    fprintf(stderr, "usage: ragelt info | dump | dma on|off | mark N [M] | panic TOKEN [DELAY_MS] | engtest [MASK] | daemon FILE [HOST:PORT]\n");
+    fprintf(stderr, "usage: ragelt info | dump | dma on|off | fix wait MS|limit N | mark N [M] | panic TOKEN [DELAY_MS] | engtest [MASK] | daemon FILE [HOST:PORT]\n");
     return 2;
 }

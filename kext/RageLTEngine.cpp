@@ -418,3 +418,8 @@ IOReturn RageLTDevice::fillRect(uint32_t owner, int32_t x, int32_t y, int32_t w,
     IOLockUnlock(fLock);
     return rc;
 }
+
+#if RAGE_DMA_FIX
+uint32_t rage_wait_ms = RAGE_WAIT_MS_DEFAULT;
+uint64_t rage_now_ns(void) { AbsoluteTime t; uint64_t ns; clock_get_uptime(&t); absolutetime_to_nanoseconds(t, &ns); return ns; }
+#endif

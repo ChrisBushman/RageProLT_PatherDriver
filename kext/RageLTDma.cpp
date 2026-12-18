@@ -88,6 +88,9 @@ bool RageLTDevice::dmaInit(void)
     fDmaRingBus = ((uint32_t)pr + 0x3fffu) & ~0x3fffu;
     fDmaRingKva = fDmaRingKva0 + (fDmaRingBus - (uint32_t)pr);
     fDmaUse = true;                                                     /* default on; RAGE_GL_CONFIG key 1 selects PIO */
+#if RAGE_DMA_FIX
+    fDmaFails = 0; fDmaFailLimit = RAGE_DMA_FAIL_LIMIT_DEFAULT; publishDmaFix();
+#endif
     fPCI->setBusMasterEnable(true);                                    /* PCI command bit 2: without it the engine never fetches the ring (measured) */
     fDmaOk = true;
     xferInit();
@@ -294,9 +297,20 @@ IOReturn RageLTDevice::guiWait(bool restore)
 #if RAGE_DIAG
     uint64_t dgT0 = dgNow();
 #endif
-    for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
+#if RAGE_DMA_FIX
+    uint64_t fxT0 = rage_wait_ms ? rage_now_ns() : 0;
+#endif
+    for (spins = 0; ; spins++) {
         uint32_t tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;
         if (tbl == end && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) { if (++idle >= 8) break; } else idle = 0;
+        if (spins >= RAGE_WAIT_SPINS) {
+#if RAGE_DMA_FIX
+            /* the spin count is a number of PCI register reads, i.e. a different wall time on every machine; a batch the chip is still drawing is not a hang */
+            if (!rage_wait_ms || rage_now_ns() - fxT0 >= (uint64_t)rage_wait_ms * 1000000ull) break;
+#else
+            break;
+#endif
+        }
     }
     fGuiPending = false; fDmaPending = fXferPending;
     if (idle < 8) {
@@ -311,8 +325,20 @@ IOReturn RageLTDevice::guiWait(bool restore)
         eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);
         fXferPending = false; fXferOverGui = false; fDmaPending = false;      /* the reset killed a transfer in flight too */
         fFenceCompleted = fFenceSubmitted;
+#if RAGE_DMA_FIX
+        (void)pciClearAborts();                                            /* a master abort is sticky: clear it so the next one is a new one */
+        if (fDmaFailLimit && ++fDmaFails >= fDmaFailLimit && fDmaUse) {    /* DMA keeps failing: stop paying the timeout on every batch (PIO is slower but proven), as the texture upload path already does */
+            fDmaUse = false;
+            IOLog("RageLT: DMA command path switched OFF after %u consecutive GUI-stream timeouts: drawing continues through PIO (ragelt dma on re-enables)\n", (unsigned)fDmaFails);
+            setProperty("RQdmaFallback", (unsigned long long)1, 32);
+        }
+        setProperty("RQdmaFails", (unsigned long long)fDmaFails, 32);
+#endif
         return kIOReturnTimeout;
     }
+#if RAGE_DMA_FIX
+    fDmaFails = 0;
+#endif
     if (restore) eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);          /* bus mastering off again between batches */
     fFenceCompleted = fFenceSubmitted;
     return kIOReturnSuccess;
@@ -512,5 +538,29 @@ void RageLTDevice::dgDmaTimeout(const char *where, uint64_t t0ns)
               (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted, (unsigned)fDmaNDesc);
     setProperty("RQdgDmaTimeouts", (unsigned long long)n, 32); setProperty("RQdgDmaBusyAtTimeout", (unsigned long long)fDgDmaBusy, 32);
     setProperty("RQdgPciAborts", (unsigned long long)fDgDmaAborts, 32); setProperty("RQdgLastTimeoutMs", (unsigned long long)ms, 32);
+}
+#endif
+
+#if RAGE_DMA_FIX
+/* PCI status register (high half of the command dword): bits 15 parity error, 14 signalled SERR, 13 received master abort, 12 received target abort, 11 signalled target abort, 8 data parity.
+ * They are write-1-to-clear; the command half is written back unchanged.  Returns the bits that were set. */
+uint32_t RageLTDevice::pciClearAborts(void)
+{
+    uint32_t cmd32 = fPCI->configRead32(kIOPCIConfigCommand), ab = (cmd32 >> 16) & 0xf900u;
+    if (ab) { fPCI->configWrite32(kIOPCIConfigCommand, (cmd32 & 0xffffu) | (ab << 16)); IOLog("RageLT: PCI status abort bits 0x%x cleared\n", (unsigned)ab); }
+    return ab;
+}
+#endif
+
+#if RAGE_DMA_FIX
+void RageLTDevice::publishDmaFix(void)
+{
+    setProperty("RQfixWaitMs", (unsigned long long)rage_wait_ms, 32); setProperty("RQfixFailLimit", (unsigned long long)fDmaFailLimit, 32); setProperty("RQdmaFails", (unsigned long long)fDmaFails, 32);
+}
+void RageLTDevice::setDmaFailLimit(uint32_t n)
+{
+    IOLockLock(fLock); fDmaFailLimit = n; fDmaFails = 0; IOLockUnlock(fLock);
+    IOLog("RageLT: DIAG: DMA fallback limit := %u consecutive timeouts (0 = never)\n", (unsigned)n);
+    publishDmaFix();
 }
 #endif

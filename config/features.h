@@ -41,6 +41,15 @@
 #ifndef RAGE_WD_NOPANIC
 #define RAGE_WD_NOPANIC       0   /* DIAGNOSTIC builds: the watchdog logs to system.log and never panics.  Never in release. */
 #endif
+#ifndef RAGE_DMA_FIX
+#define RAGE_DMA_FIX          0   /* CANDIDATE fixes for the Lombard DMA stall: wall-time wait bound, PCI abort clearing, fallback to PIO after repeated GUI-stream timeouts.  Off in release until proven. */
+#endif
+#ifndef RAGE_WAIT_MS_DEFAULT
+#define RAGE_WAIT_MS_DEFAULT  1500 /* RAGE_DMA_FIX: every bounded engine wait lasts at least this many ms (it is otherwise 400000 register reads = 155 ms on a G4, ~100 ms on a Lombard) */
+#endif
+#ifndef RAGE_DMA_FAIL_LIMIT_DEFAULT
+#define RAGE_DMA_FAIL_LIMIT_DEFAULT 3 /* RAGE_DMA_FIX: consecutive GUI-stream timeouts after which the DMA command path is switched off (PIO).  0 = never */
+#endif
 #ifndef RAGE_DIAG
 #define RAGE_DIAG             0   /* DIAGNOSTIC builds: DMA timeout reports (system.log), register-read timing, VRAM allocator snapshot, `ragelt dma on|off`.  Never in release. */
 #endif

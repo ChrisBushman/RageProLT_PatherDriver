@@ -35,11 +35,27 @@ extern uint32_t pf2[20];   /* PROFILE of the DVD MC / blit calls (ticks >> 2 = 9
 static inline uint32_t tbl32(void) { uint32_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }   /* PROFILE: raw timebase ticks (41.66 MHz on the MDD) */
 extern uint32_t pf_user, pf_valid, pf_tex, pf_err;
 
+#if RAGE_DMA_FIX
+extern uint32_t rage_wait_ms;                 /* wall-time floor of every bounded idle wait (ms); 0 = the register-read count alone, as in release */
+extern uint64_t rage_now_ns(void);
+#endif
 static inline int eng_wait_idle(volatile uint8_t *regs)
 {
     uint32_t i, ok = 0;
+#if RAGE_DMA_FIX
+    uint64_t t0 = rage_wait_ms ? rage_now_ns() : 0;
+#endif
     for (i = 0; i < 16; i++) (void)eng_rd(regs, MACH64_GUI_STAT);
-    for (i = 0; i < RAGE_WAIT_SPINS; i++) { if (eng_is_idle(regs)) { if (++ok >= 8) return 0; } else ok = 0; }
+    for (i = 0; ; i++) {
+        if (eng_is_idle(regs)) { if (++ok >= 8) return 0; } else ok = 0;
+        if (i >= RAGE_WAIT_SPINS) {
+#if RAGE_DMA_FIX
+            if (!rage_wait_ms || rage_now_ns() - t0 >= (uint64_t)rage_wait_ms * 1000000ull) break;
+#else
+            break;
+#endif
+        }
+    }
     return -1;
 }
 
