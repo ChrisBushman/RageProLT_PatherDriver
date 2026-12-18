@@ -71,6 +71,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_OVL_FLIP,    selOvlFlip,    kIOUCScalarIScalarO, 1, 0);
     M(RAGE_GL_APERTURE_BENCH, selApertureBench, kIOUCScalarIScalarO, 3, 2);
     M(RAGE_GL_MC_EXP,      selMcExp,      kIOUCScalarIScalarO, 5, 1);
+    M(RAGE_GL_TEX_PROBE,   selTexProbe,   kIOUCScalarIScalarO, 4, 2);
 #if RAGE_FEAT_DVD
     M(RAGE_GL_MC_BATCH,    selMcBatch,    kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_COPY_PLANE,  selCopyPlane,  kIOUCScalarIScalarO, 4, 0);
@@ -87,7 +88,7 @@ bool RageLTGLClient::start(IOService *provider)
 IOExternalMethod *RageLTGLClient::getTargetAndMethodForIndex(IOService **target, UInt32 index)
 {
     if (!fDev || index >= RAGE_GL_SEL_COUNT) return 0;
-    if ((index == RAGE_GL_SCANOUT_READ || index == RAGE_GL_REG_DUMP || index == RAGE_GL_OVL_B0 || index == RAGE_GL_APERTURE_BENCH || index == RAGE_GL_MC_EXP) && !RAGE_DEBUG_ENGTEST) return 0;
+    if ((index == RAGE_GL_SCANOUT_READ || index == RAGE_GL_REG_DUMP || index == RAGE_GL_OVL_B0 || index == RAGE_GL_APERTURE_BENCH || index == RAGE_GL_MC_EXP || index == RAGE_GL_TEX_PROBE) && !RAGE_DEBUG_ENGTEST) return 0;
     *target = this;
     return &fMethods[index];
 }
@@ -522,6 +523,18 @@ IOReturn RageLTGLClient::selMcExp(uint32_t src, uint32_t dst, uint32_t ph, uint3
     return fDev->mcExp(fOwner, src, dst, ph, xy, mv, out);
 #else
     (void)src; (void)dst; (void)ph; (void)xy; (void)mv; (void)out; return kIOReturnUnsupported;
+#endif
+}
+IOReturn RageLTGLClient::selTexProbe(uint32_t tex, uint32_t dst, uint32_t packed, uint32_t palData, uint32_t *r740, uint32_t *r77c)
+{
+#if RAGE_DEBUG_ENGTEST
+    uint32_t out[2] = { 0, 0 }; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    rc = fDev->texProbe(fOwner, tex, dst, packed, palData, out);
+    *r740 = out[0]; *r77c = out[1];
+    return rc;
+#else
+    (void)tex; (void)dst; (void)packed; (void)palData; (void)r740; (void)r77c; return kIOReturnUnsupported;
 #endif
 }
 IOReturn RageLTGLClient::selApertureBench(uint32_t off, uint32_t len, uint32_t mode, uint32_t *wns, uint32_t *rns)

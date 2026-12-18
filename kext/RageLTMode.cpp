@@ -1076,6 +1076,35 @@ done:
     *out = status | ((fifo & 0xffffu) << 8) | ((gui >> 16) << 24);              /* status | FIFO_STAT[15:0] << 8 | GUI_STAT[23:16] << 24 */
     return rc;
 }
+
+/* Texture format / texture palette experiment (docs/re-notes/texture-formats.md).  One 1:1 textured quad from a square power-of-two texture into a 64 x 64 ARGB8888 block,
+ * using the kernel's own proven recipe (eng_texquad, the one the scaled present uses).  The caller chooses ONLY: the texel datatype code in DP_PIX_WIDTH[31:28] (any of 0..15),
+ * and whether to write TEX_PALETTE_INDEX (0x740) / TEX_PALETTE (0x77c).  Both registers are read back afterwards.  Both blocks must be the caller's own. */
+IOReturn RageLTDevice::texProbe(uint32_t owner, uint32_t texOff, uint32_t dstOff, uint32_t packed, uint32_t palData, uint32_t *out)
+{
+    uint32_t fmt = packed & 15u, lg = (packed >> 4) & 15u, op = (packed >> 8) & 0xffu, idx = (packed >> 16) & 0xffu, S = 1u << lg, rep = (packed >> 24) + 1u, k;
+    IOReturn rc = kIOReturnSuccess;
+    out[0] = out[1] = 0;
+    if (lg > 6u || (texOff & 7u) || (dstOff & 7u) || (op & ~0x7fu)) return kIOReturnBadArgument;
+    if (texOff < dstOff ? texOff + 16384u > dstOff : dstOff + 16384u > texOff) return kIOReturnBadArgument;
+    IOLockLock(fLock);
+    if (!chipOK() || (fModeGen & 1u) || !fEngineLive) { IOLockUnlock(fLock); return kIOReturnNotReady; }
+    if (!rage_vram_owns(&fVram, texOff, 16384u, owner) || !rage_vram_owns(&fVram, dstOff, 16384u, owner)) { IOLockUnlock(fLock); return kIOReturnNotPermitted; }
+    if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    if (op & 1u) eng_wq(fRegs, 0x740, idx);                                            /* TEX_PALETTE_INDEX */
+    if (op & 8u) eng_wq(fRegs, 0x740, palData);                                        /* the whole 32-bit TEX_PALETTE_INDEX (does it carry data above bit 7?) */
+    if (op & 2u) eng_wq(fRegs, 0x77c, palData);                                        /* TEX_PALETTE (documented read-only; this finds out) */
+    if (op & 16u) for (k = 1; k < rep; k++) eng_wq(fRegs, 0x77c, palData);            /* repeated writes (auto-increment of the index?) */
+    if (op & 4u) {
+        RAGE_FLUSH_DST_CACHE();
+        if (eng_texquad(fRegs, RAGE_PIXW_8888, dstOff, 64u, fmt, texOff, lg, 0, 0, (int32_t)(S * 4u), (int32_t)(S * 4u), 0, 0, (int32_t)(S * 256u), (int32_t)(S * 256u),
+                        (63u << 16), (63u << 16), RAGE_SCALE3D_TEX_NEAREST ^ ((op & 64u) ? palData : 0u), (op & 32u) ? (idx << 24) : 0u)) rc = kIOReturnTimeout;
+    }
+    if (eng_wait_idle(fRegs)) { (void)eng_reset(fRegs, 1); rc = kIOReturnTimeout; }
+    out[0] = eng_rd(fRegs, 0x740); out[1] = eng_rd(fRegs, 0x77c);
+    IOLockUnlock(fLock);
+    return rc;
+}
 #endif
 
 IOReturn RageLTDevice::scanoutCopyOut(uint32_t byteOff, uint8_t *dst, uint32_t len)

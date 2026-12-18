@@ -77,7 +77,12 @@ enum {
                                    * addressed like the display's but only rows [y0, y1) exist in VRAM: `offset` is the REAL start of those (y1 - y0) rows (owned, pitch_px * (y1 - y0) * bpp bytes).  The kernel keeps the whole
                                    * context inside the band: scissor, Z clears, present and copy-from-scanout are clamped to rows [y0, y1), SET_Z then takes the real start of (y1 - y0) rows of Z, SWAP_TARGET and
                                    * the scaled present are refused.  Needs offset >= y0 * pitch_px * bpp (the band's virtual origin must not go below VRAM 0).  Absent on older kexts (the call fails) */
-    RAGE_GL_SEL_COUNT = 44
+    RAGE_GL_TEX_PROBE = 44,    /* debug builds only (RAGE_DEBUG_ENGTEST), texture-format / texture-palette experiment (docs/re-notes/texture-formats.md): in 4 {texture VRAM offset, destination VRAM offset,
+                                * fmt | log2(size) << 4 | op << 8 | palette index << 16 | (repeat - 1) << 24, palette data}, out 2 {TEX_PALETTE_INDEX (0x740), TEX_PALETTE (0x77c)} read back AFTER the op.  Both blocks must be the caller's
+                                * own and at least 16 KB (the destination is 64 x 64 ARGB8888, pitch 64 px; the texture is a square of 2^log2(size) texels, log2 <= 6).  op bits: 1 = write 0x740 <- index,
+                                * 2 = write 0x77c <- data (after the index write), 8 = write the whole 0x740 <- data, 16 = repeat the 0x77c write `repeat` times, 32 = XOR (palette index byte << 24) into TEX_CNTL for the draw (e.g. 0x40 = CACHE_SIZE_4K), 64 = XOR the data word into SCALE_3D_CNTL for the draw (bit 30 = TEX_MAP_AEN), 4 = draw the texture 1:1 into the destination with DP_PIX_WIDTH[31:28] = fmt (any value 0..15: this selector does
+                                * NOT use the format whitelist of SET_TEXTURE).  The engine is reset first and on a hang.  Nothing else a client chooses reaches a register. */
+    RAGE_GL_SEL_COUNT = 45
 };
 #define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
 #define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */

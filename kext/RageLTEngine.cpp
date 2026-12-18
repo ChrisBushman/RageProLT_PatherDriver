@@ -194,7 +194,7 @@ IOReturn RageLTDevice::setZBuffer(uint32_t owner, uint32_t off, uint32_t pitch_p
 IOReturn RageLTDevice::setTexture(uint32_t owner, uint32_t index, uint32_t off, uint32_t fmt)
 {
     struct rage_ctx *c; IOReturn rc = kIOReturnBadArgument;
-    if (index > 11u || !(fmt == 0 || fmt == 3 || fmt == 4 || fmt == 6 || fmt == 8 || fmt == 11 || fmt == 12 || fmt == 15)) return rc;
+    if (index > 11u || !(fmt == 0 || fmt == 3 || fmt == 4 || fmt == 6 || fmt == 7 || fmt == 8 || fmt == 9 || fmt == 11 || fmt == 12 || fmt == 15)) return rc;
     IOLockLock(fLock);
     c = ctxFor(owner, false);
     if (c) {
@@ -227,7 +227,7 @@ IOReturn RageLTDevice::setTextures(uint32_t owner, const uint32_t *rec, uint32_t
             if (off == 0xffffffffu) c->tex_set &= ~(1u << index);
             else if (!(off & 7u) && rage_vram_owns(&fVram, off, 8u, owner)) { c->tex_off[index] = off; c->tex_set |= 1u << index; }
         }
-        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 8 || tfmt == 11 || tfmt == 12 || tfmt == 15)) c->tex_fmt = tfmt;     /* 6 (ARGB8888) is a format like any other: the stored value is sticky, so skipping it left the previous 16-bit texture's format in force for the next ARGB8888 texture */
+        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) c->tex_fmt = tfmt;     /* 6 (ARGB8888) is a format like any other: the stored value is sticky, so skipping it left the previous 16-bit texture's format in force for the next ARGB8888 texture */
         if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) c->tex2_fmt = tfmt2;
     }
     IOLockUnlock(fLock);
@@ -328,7 +328,7 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             if (off == 0xffffffffu) p->tex_set &= ~(1u << index);
             else { p->tex_off[index] = off; p->tex_set |= 1u << index; (void)rage_vram_touch(&fVram, off, owner, fBindClock); }
         }
-        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 8 || tfmt == 11 || tfmt == 12 || tfmt == 15)) p->tex_fmt = tfmt;
+        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) p->tex_fmt = tfmt;
         if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) p->tex2_fmt = tfmt2;
         if (!npairs) { IOLockUnlock(fLock); return kIOReturnSuccess; }
         c = *p;

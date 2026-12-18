@@ -64,6 +64,7 @@ public:
     IOReturn selMcFix(uint32_t addr, uint32_t n);                                                      /* RAGE_FEAT_DVD */
     IOReturn selMcBatch(uint32_t addr, uint32_t n);                                                    /* RAGE_FEAT_DVD */
     IOReturn selMcExp(uint32_t src, uint32_t dst, uint32_t ph, uint32_t xy, uint32_t mv, uint32_t *out);   /* RAGE_DEBUG_ENGTEST only */
+    IOReturn selTexProbe(uint32_t tex, uint32_t dst, uint32_t packed, uint32_t palData, uint32_t *r740, uint32_t *r77c);   /* RAGE_DEBUG_ENGTEST only */
     IOReturn selRegDump(uint32_t addr, uint32_t len);       /* debug builds only, read-only */
     IOReturn selOvlOn(uint32_t off, uint32_t pitch, uint32_t src, uint32_t dst, uint32_t dsz, uint32_t bpp);   /* RAGE_FEAT_OVERLAY */
     IOReturn selOvlOnYuv(uint32_t addr);                                                              /* RAGE_FEAT_OVERLAY */

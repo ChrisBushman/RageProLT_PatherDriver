@@ -808,6 +808,18 @@ static void t_texfmt8(void)
         texreset(); mach64_texture_deleted(0, t);
     }
     unsetenv("MACH64_TEX_NOY8");
+    {   /* GL_UNSIGNED_BYTE_3_3_2 -> hardware datatype 7 (RGB332): bit layout RRRGGGBB, expanded by bit replication */
+        unsigned char c332[64]; static const unsigned char cv[4] = { 0xE0, 0x1C, 0x03, 0xFF };
+        for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) c332[y * 8 + x] = cv[(y < 4 ? 0 : 2) + (x < 4 ? 0 : 1)];
+        t = mktex_typed(8, 8, 0x1907, 0x8032, c332);
+        default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+        printf("    (RGB332: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
+        CHECK("RGB332 texture: red",   isclr(px(36, 36), 255, 0, 0));
+        CHECK("RGB332 texture: green", isclr(px(132, 36), 0, 255, 0));
+        CHECK("RGB332 texture: blue",  isclr(px(36, 132), 0, 0, 255));
+        CHECK("RGB332 texture: white", isclr(px(132, 132), 255, 255, 255));
+        texreset(); mach64_texture_deleted(0, t);
+    }
     /* YCbCr 4:2:2 (GL_APPLE_ycbcr_422): memory order [Y0 Cb Y1 Cr] for 8_8_APPLE, [Cb Y0 Cr Y1] for 8_8_REV_APPLE (the layout DVD Player's decoder sends, verified on the MDD with ycbcr_test; the driver's byte order was fixed to it in 22e92d9 on Nov 27 -- this test still had the old, opposite layout and failed).  Quadrants: Y = eb/80/40/10 with neutral chroma
      * (greys) -- then a chroma probe: Y=0x80 with Cr high (V = 0xf0) must tint red, not blue (catches a U/V swap). */
     for (k = 0; k < 2; k++) {

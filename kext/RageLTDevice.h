@@ -183,6 +183,7 @@ public:
     IOReturn     mcFix(uint32_t owner, const RageMcFix *fx, uint32_t n);                               /* RAGE_GL_MC_FIX */
     IOReturn     mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n, bool hold = false);                           /* RAGE_GL_MC_BATCH */
     IOReturn     mcExp(uint32_t owner, uint32_t srcOff, uint32_t dstOff, uint32_t pitchH, uint32_t xy, uint32_t mv, uint32_t *out);   /* debug: MC experiment stage 1 */
+    IOReturn     texProbe(uint32_t owner, uint32_t texOff, uint32_t dstOff, uint32_t packed, uint32_t palData, uint32_t *out);   /* debug: texture format / palette experiment (RAGE_GL_TEX_PROBE) */
     IOReturn     ovlB0(uint32_t *before, uint32_t *readback, uint32_t *after);                                     /* debug: overlay plan step B0 (the only write) */                                        /* debug, READ-ONLY fixed register list */
     IOReturn     displayInfo(struct rage_display *out, uint32_t *gen);
     IOReturn     exec2D(const struct rage2d_op *ops, uint32_t n);                 /* B1b: validated abstract 2D ops on the scanout (RageLT2D.cpp) */

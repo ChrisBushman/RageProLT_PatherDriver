@@ -786,7 +786,8 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
             else if (t0 == 0x8033u) { hwfmt = 15u; bpt = 2u; }
             else if (t0 == 0x8034u) { hwfmt = 3u; bpt = 2u; }
             else if (f0 == 0x85B9u && (t0 == 0x85BAu || t0 == 0x85BBu)) { hwfmt = (t0 == 0x85BAu) ? 11u : 12u; bpt = 2u; }   /* GL_APPLE_ycbcr_422: 8_8_APPLE = memory [Y0 Cb Y1 Cr] = hardware datatype 11; _REV [Cb Y0 Cr Y1] = datatype 12 (which takes Y from the 2nd byte).  Established from DVD Player's AltiVec driver: its decoder writes Y Cb Y Cr and uploads it as 8_8_APPLE (this was swapped before: the colours came out wrong, red->green); tools/ragegl/ycbcr_test. */
-            else if (f0 == 0x1909u && t0 == 0x1401u && lvl[0].w >= 4) { hwfmt = 8u; bpt = 1u; }   /* GL_LUMINANCE -> Y8 (1 byte/texel) */
+            else if (f0 == 0x1909u && t0 == 0x1401u && lvl[0].w >= 4) { hwfmt = 9u; bpt = 1u; }   /* GL_LUMINANCE -> datatype 9, full-range 8-bit grey (exact: 255/128/64/0 read back unchanged; datatype 8 is video-range Y and gave 0xf6/0x7e/0x36/0x00), 1 byte/texel */
+            else if (f0 == 0x1907u && t0 == 0x8032u && lvl[0].w >= 4) { hwfmt = 7u; bpt = 1u; }   /* GL_RGB, GL_UNSIGNED_BYTE_3_3_2 -> datatype 7 RGB332 (1 byte/texel), the same bit layout */
             else if (alpha0 && f0 == 0x1908u && t0 == 0x8035u && lvl[0].w * lvl[0].h <= 4096u) { /* small 8-bit RGBA texture (<= 64x64, e.g. a soft shadow / glow / HUD gradient): keep ARGB8888 (the retry below drops to 16-bit if the heap is full): as ARGB4444 an alpha ramp had only 16 levels and showed as visible bands (Boss Rally car shadow) */ }
             else { hwfmt = alpha0 ? 15u : 4u; bpt = 2u; }   /* default: 16-bit (565 / 4444) -- the 1.5 MB heap otherwise thrashes (Sonic R: 6800 evictions/20 s as ARGB8888) */
         }
@@ -1840,7 +1841,8 @@ static void cpu_decode(const mach64_tex_slot *sl, const unsigned char *raw, uint
         case 4u:  v = ((uint32_t)raw[i*2] << 8) | raw[i*2+1]; r = (v >> 11) & 31u; g = (v >> 5) & 63u; b = v & 31u; r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2); break;
         case 15u: v = ((uint32_t)raw[i*2] << 8) | raw[i*2+1]; a = ((v >> 12) & 15u) * 17u; r = ((v >> 8) & 15u) * 17u; g = ((v >> 4) & 15u) * 17u; b = (v & 15u) * 17u; break;
         case 3u:  v = ((uint32_t)raw[i*2] << 8) | raw[i*2+1]; a = (v & 0x8000u) ? 255u : 0u; r = (v >> 10) & 31u; g = (v >> 5) & 31u; b = v & 31u; r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2); break;
-        case 8u:  r = g = b = raw[i]; break;
+        case 7u:  v = raw[i]; r = (v >> 5) & 7u; g = (v >> 2) & 7u; b = v & 3u; r = (r << 5) | (r << 2) | (r >> 1); g = (g << 5) | (g << 2) | (g >> 1); b = b * 85u; break;   /* RGB332, exact replication */
+        case 8u:  case 9u:  r = g = b = raw[i]; break;
         default:  v = ((uint32_t)raw[i*4] << 24) | ((uint32_t)raw[i*4+1] << 16) | ((uint32_t)raw[i*4+2] << 8) | raw[i*4+3]; out[i] = v; continue;
         }
         out[i] = (a << 24) | (r << 16) | (g << 8) | b;
