@@ -718,7 +718,7 @@ void RageLTDevice::dgPioProbe(void)
 void RageLTDevice::dgKnob(uint32_t key, uint32_t value)
 {
     switch (key) {
-    case 20: if (value >= 8u && value <= DMA_CHUNK && !(value & 7u)) fDgChunk = value; break;         /* descriptor size in bytes (multiple of 8) */
+    case 20: if (value >= 8u && value <= DMA_CHUNK && (!(value & 7u) || value == DMA_CHUNK)) fDgChunk = value; break;         /* descriptor size in bytes (multiple of 8) */
     case 21: fDgSingle = value ? 1u : 0u; break;                                                       /* one command buffer instead of two */
     case 22: fDgSettleUs = value > 10000u ? 10000u : value; break;                                      /* microseconds between the stream being built and the kick */
     case 23: fDgBusClr = value & 0x000fc001u; break;                                                   /* BUS_CNTL bits to clear while a stream runs (only bit 0 and bits 14..19 are allowed) */
