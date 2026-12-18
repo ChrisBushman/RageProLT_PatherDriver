@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "gld.h"
+#include "gld_diag.h"
 
 #define GLI_CLEAR_COLOR 0x6320
 extern uint32_t mach64_batch_gen;
@@ -272,6 +273,7 @@ void mach64_flush_batch(gld_context *ctx)
     mach64_priv *p = MACH64_PRIV(ctx);
     uint32_t st = 0; int tries;
     if (!p || !p->batch.buf) return;
+    GD_WHERE("flush_batch");
     if (p->in_replay) return;                                   /* a reclaim replay is re-uploading textures: the batch it replays must stay as it is */
     if (p->batch.n == 0) { mach64_tex_replay_drop(&p->rb); return; }
     /* The kernel validates the textures and the owner's reclaim epoch, binds and submits under one lock; a refused batch (status != 0) bound and submitted NOTHING.  Another context may
@@ -280,11 +282,12 @@ void mach64_flush_batch(gld_context *ctx)
      * given to a new block of ours, which the kernel would accept silently. */
     {   rgb_remap map[RGB_REMAP_MAX]; uint32_t nmap = 0;
         for (tries = 0; ; tries++) {
-            if (mach64_tex_replay_pending(&p->rb)) { p->in_replay = 1; nmap = mach64_tex_replay_prepare(ctx, &p->rb, map, RGB_REMAP_MAX, nmap); p->in_replay = 0; mach64_nreplay++; }
+            if (mach64_tex_replay_pending(&p->rb)) { p->in_replay = 1; nmap = mach64_tex_replay_prepare(ctx, &p->rb, map, RGB_REMAP_MAX, nmap); p->in_replay = 0; mach64_nreplay++; GD_INC(GD_REPLAY); }
             rgb_set_remap(&p->rb, map, nmap);                   /* the remap always applies to the ORIGINAL offsets in the buffer; tries compose it */
             st = 0;
             rgb_flush_ex(&p->rb, &p->batch, &st);
             if (!st) break;
+            GD_INC(GD_REFUSED); GD_WHERE("flush_retry");
             if (tries >= 5) { if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: DROPPED batch: status 0x%x nmap %u epoch %u (bgen %u, batch n %u)\n", st, nmap, p->rb.epoch, mach64_batch_gen, (unsigned)p->batch.n); mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); break; }   /* six refusals in a row (other contexts reclaim continuously): give the batch up, counted */
             mach64_tex_note_batch_refs(&p->rb);                 /* refresh residency + epoch; records the batch textures that were lost */
         }
@@ -540,7 +543,7 @@ static int present_rects(mach64_priv *p)
 }
 
 static void present_impl(gld_context *ctx);
-void mach64_present(gld_context *ctx) { sm_lock(); present_impl(ctx); sm_unlock(); }
+void mach64_present(gld_context *ctx) { GD_WHERE("present"); GD_INC(GD_PRESENT); sm_lock(); present_impl(ctx); sm_unlock(); GD_WHERE("app"); }
 static void present_impl(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
@@ -666,8 +669,11 @@ void mach64_dispatch_render_ctl(gld_context *ctx, uint32_t a4, uint32_t a5, uint
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     (void)a4; (void)a5; (void)a6; (void)a7; (void)a8;
+    GD_START(); GD_WHERE("render_ctl");
     if (!p || !p->attached) return;
+    GD_INC(GD_FRAME);
     mach64_frame_start(ctx);                    /* a clear-only frame still presents its clear colour */
     mach64_present(ctx);
     p->frame_new = 1;
+    GD_WHERE("app");
 }

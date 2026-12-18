@@ -76,6 +76,9 @@ bool RageLTDevice::start(IOService *provider)
     fWdDone = true;                                                  /* no watchdog thread in a release build */
 #endif
     setProperty("RageLTFeatures", (unsigned long long)RAGE_FEATURE_BITS, 32);
+#if RAGE_WD_NOPANIC
+    LOG("DIAGNOSTIC build: hang watchdog on (logs, no panic)\n");
+#endif
     LOG("attached (skeleton, dormant): BAR0 %lu MB, engine off, no register access\n", (unsigned long)(fMap->getLength() >> 20));
     setProperty("IOAccelRevision", (unsigned long long)2, 32);
     registerService();
@@ -97,8 +100,15 @@ void RageLTDevice::wdRun(void)
             uint32_t fl = (fEngineLive ? 1u : 0u) | (fDmaPending ? 2u : 0u) | (fGuiPending ? 4u : 0u) | (fXferPending ? 8u : 0u) | (fPendN ? 16u : 0u) | ((fModeGen & 1u) ? 32u : 0u);
             logEvent(RAGE_EV_ERROR, 0, 0xdd010000u | (fPhase & 0xffffu), fFenceSubmitted, fFenceCompleted, fl, busy);
             logEvent(RAGE_EV_ERROR, 0, 0xdd020000u, fPhaseSeq, (uint32_t)(uintptr_t)fLock, tick, 0);
+#if RAGE_WD_NOPANIC
+            IOLog("RageLT: WATCHDOG fLock held %u s with no progress: phase %u fence %u/%u flags 0x%x\n", (unsigned)(busy / 2u), (unsigned)fPhase, (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted, (unsigned)fl);
+#endif
         }
+#if RAGE_WD_NOPANIC
+        if (busy == 24) IOLog("RageLT: WATCHDOG 12 s limit reached; diagnostic build: not panicking\n");
+#else
         if (busy == 24) panic("RageLT watchdog: fLock held 12 s with no progress, phase %u fence %u/%u", (unsigned)fPhase, (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted);
+#endif
     }
     fWdDone = true;
 }

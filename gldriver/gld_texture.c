@@ -13,6 +13,7 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include "gld.h"
+#include "gld_diag.h"
 #include "rage_abi.h"
 
 #define TEX_LOCK()
@@ -214,10 +215,10 @@ static mach64_tex_slot *slot_alloc_locked(uint32_t key, uint32_t w, uint32_t h, 
         }
         if (!v) break;
         if (v->gen == mach64_batch_gen) g_evict_used = 1;
-        heap_free(v->owner, v->off); v->off = 0; v->rsize = 0; v->owner = 0; g_nevict++;
+        heap_free(v->owner, v->off); v->off = 0; v->rsize = 0; v->owner = 0; g_nevict++; GD_INC(GD_EVICT);
         off = heap_alloc(sz);
     }
-    if (!off) { g_nallocfail++; GLD_TRACE("tex: heap alloc FAILED %u bytes (heap 0x%x-0x%x next 0x%x)\n", sz, g_heap_base, g_heap_end, g_heap_next); if (s->key != key) s->key = 0; return 0; }
+    if (!off) { g_nallocfail++; GD_INC(GD_ALLOCFAIL); GLD_TRACE("tex: heap alloc FAILED %u bytes (heap 0x%x-0x%x next 0x%x)\n", sz, g_heap_base, g_heap_end, g_heap_next); if (s->key != key) s->key = 0; return 0; }
     s->key = key; s->off = off; s->w = w; s->h = h; s->rsize = sz; s->owner = g_cur;
     return s;
 }
@@ -534,7 +535,9 @@ static int g_in_settle;
  * anything: the flush re-uploads the lost texture and remaps its old offset.  Settling later would mix old draws (stale offset X) with new draws that legitimately use X. */
 static int mach64_upload(gld_context *ctx, void *texobj)
 {
-    int rc = mach64_upload_core(ctx, texobj);
+    int rc; GD_WHERE("tex_upload"); GD_INC(GD_UPLOAD);
+    rc = mach64_upload_core(ctx, texobj);
+    GD_WHERE("app");
     if (g_replay_n && !g_in_settle) { g_in_settle = 1; mach64_flush_batch(ctx); g_in_settle = 0; }
     return rc;
 }
@@ -1347,7 +1350,7 @@ static int bind_texture_full(gld_context *ctx)
     g_cpu_slot = bound; g_cpu_slot2 = bound2; g_cpu_unit = (uint32_t)punit; g_cpu_multi = bound2 != 0;
     if (bound && (bound->cpu_only || (bound2 && bound2->cpu_only))) {       /* a texture with no VRAM: shade this draw on the CPU (design 3.4); a counted, traced event, never a silent untextured draw */
         if (bound2) { g_ncpu_multi_skip++; GLD_TRACE("tex: cpu-only texture in a two-unit draw: drawn untextured\n"); bound = bound2 = 0; tex_on = 0; g_cpu_slot = g_cpu_slot2 = 0; g_cpu_multi = 0; }
-        else { mach64_tex_cpu2d = 1; g_ncpu_draws++; if (st->textured) { st->textured = 0; p->dirty |= MACH64_DIRTY_STATE; }      /* the chip state no longer describes this draw: no hardware inset, and the next hardware draw re-emits */
+        else { mach64_tex_cpu2d = 1; g_ncpu_draws++; GD_INC(GD_CPUDRAW); if (st->textured) { st->textured = 0; p->dirty |= MACH64_DIRTY_STATE; }      /* the chip state no longer describes this draw: no hardware inset, and the next hardware draw re-emits */
              GLD_TRACE("tex: key 0x%x sampled on the CPU (no VRAM)\n", bound->key); return 0; }
     }
 

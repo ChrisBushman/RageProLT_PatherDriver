@@ -19,7 +19,12 @@ static void st_report(uint64_t now)
     g_st_t0 = now; g_st_flush_ns = g_st_other_ns = g_st_fence_ns = g_st_nfl = g_st_pairs = g_st_nother = g_st_frames = 0; g_st_kn[0] = g_st_kn[1] = g_st_kn[2] = g_st_kc[0] = g_st_kc[1] = g_st_kc[2] = 0;
 }
 #define STAT_ON() (g_stats < 0 ? (g_stats = getenv("RAGE_STATS") ? (getenv("RAGE_STATS")[0] == '2' ? 2 : 1) : 0) : g_stats)
+#ifdef GLD_DIAG
+#include "gld_diag.h"
+#define CALL(sel, nin, nout, ...) (gd_kenter(sel), gd_kr_ = (int)IOConnectMethodScalarIScalarO(b->conn, sel, nin, nout, __VA_ARGS__), gd_kleave(), (IOReturn)gd_kr_)
+#else
 #define CALL(sel, nin, nout, ...) IOConnectMethodScalarIScalarO(b->conn, sel, nin, nout, __VA_ARGS__)
+#endif
 
 /* Plain (non-texture) block free: the epoch check is for texture blocks, which other contexts may reclaim; a colour/Z block is never reclaimable. */
 static int rgb_free_raw(rgb_t *b, uint32_t off)
@@ -207,6 +212,9 @@ static uint32_t remap_off(const rgb_t *b, uint32_t v)
 static int submit_ex(rgb_t *b, uint32_t addr, uint32_t n, uint32_t *tex, uint32_t ntex, uint32_t fm, uint32_t *st)
 {
     (void)ntex; *st = 0;
+#ifdef GLD_DIAG
+    gd_cnt[GD_SUBMIT]++;
+#endif
     return (int)CALL(RAGE_GL_SUBMIT_EX, 5, 1, addr, n, (uint32_t)(uintptr_t)tex, fm, b->epoch, st);
 }
 int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
