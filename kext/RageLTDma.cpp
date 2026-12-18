@@ -11,6 +11,7 @@
 #if RAGE_DIAG
 #include <IOKit/pci/IOPCIBridge.h>
 #include <stdarg.h>
+#include <sys/systm.h>
 #endif
 #include <ppc/proc_reg.h>
 #include "rage_guard.h"
