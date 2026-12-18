@@ -121,7 +121,7 @@ typedef struct { uint32_t off, step; int16_t ex[64]; } RageMcFix;     /* 136 byt
 #define RAGE_INFO_DMA     2u     /* DMA submission active */
 #define RAGE_INFO_OVL     8u     /* the hardware overlay scaler is currently enabled for some client (read-only status, e.g. for tests) */
 #define RAGE_INFO_TGT555  4u     /* the scanout is ARGB1555 (Thousands of colours): colour targets are created as 1555, not 565 (read at SET_TARGET time; re-read after a mode change) */
-enum { RAGE_LOG_SEL_INFO = 0, RAGE_LOG_SEL_READ = 1, RAGE_LOG_SEL_MARK = 2, RAGE_LOG_SEL_COUNT = 3, RAGE_LOG_SEL_PANIC = 3 /* only with RAGE_DEBUG_PANIC */, RAGE_LOG_SEL_ENGTEST = 4 /* only with RAGE_DEBUG_ENGTEST */ };
+enum { RAGE_LOG_SEL_INFO = 0, RAGE_LOG_SEL_READ = 1, RAGE_LOG_SEL_MARK = 2, RAGE_LOG_SEL_COUNT = 3, RAGE_LOG_SEL_PANIC = 3 /* only with RAGE_DEBUG_PANIC */, RAGE_LOG_SEL_ENGTEST = 4 /* only with RAGE_DEBUG_ENGTEST */, RAGE_LOG_SEL_DMACFG = 5 /* only with RAGE_DIAG: in 2 {key, value} = RAGE_GL_CONFIG keys (1 = DMA command path on/off) */ };
 
 /* SEL_INFO: scalarI 0, scalarO 4 = { head, capacity, refused batches, feature bits } */
 /* SEL_READ: scalarI 1 = from_seq, structO RAGE_LOG_READ_BYTES = struct rage_log_read_out */

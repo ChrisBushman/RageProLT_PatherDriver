@@ -76,6 +76,15 @@ class RageLTDevice : public ATIRagePro
     uint32_t               fRefused;     /* batches refused by the guard (diagnostic) */
     uint32_t               fDiagSurfFail, fDiagAllocFail, fDiagStale, fDiagNotReady, fDiagRevoked;   /* failure counters published as RQ* ioreg properties (diagnostics for intermittent QE glitches) */
     void                   publishDiag(uint32_t allocLen, uint32_t freeBytes, uint32_t bigGap);
+#if RAGE_DIAG
+    /* DIAGNOSTIC build only (RAGE_DIAG): DMA timeout reporting, register-read timing, allocator snapshot */
+    uint32_t               fDgDmaTimeouts, fDgDmaBusy, fDgDmaAborts, fDgNsPerRead, fDgCalDone, fDgVramTick;
+    uint64_t               fDgLastWaitNs;
+    uint64_t               dgNow(void);
+    void                   dgCalibrate(void);
+    void                   dgDmaTimeout(const char *where, uint64_t t0ns);
+    void                   dgPublishVram(void);
+#endif
     bool                 fDispReserved; /* scanout + cursor block reserved in the allocator (done once, permanent) */
     struct rage_ctx      fCtx[RAGE_MAX_CTX];
     struct rage_display  fDisp;

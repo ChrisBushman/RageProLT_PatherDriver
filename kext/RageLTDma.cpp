@@ -291,6 +291,9 @@ IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
 IOReturn RageLTDevice::guiWait(bool restore)
 {
     RAGE_PHASE(3); uint32_t spins, idle = 0, end = fDmaEnd;                           /* table end of the stream in flight (set at its kick) */
+#if RAGE_DIAG
+    uint64_t dgT0 = dgNow();
+#endif
     for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
         uint32_t tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;
         if (tbl == end && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) { if (++idle >= 8) break; } else idle = 0;
@@ -298,6 +301,9 @@ IOReturn RageLTDevice::guiWait(bool restore)
     fGuiPending = false; fDmaPending = fXferPending;
     if (idle < 8) {
         pf_err++;
+#if RAGE_DIAG
+        dgDmaTimeout("guiWait", dgT0);
+#endif
         logEvent(RAGE_EV_ERROR, 0, 0xd0020000u, eng_rd(fRegs, MACH64_BM_GUI_TABLE), eng_rd(fRegs, MACH64_GUI_STAT), eng_rd(fRegs, MACH64_FIFO_STAT), fDmaNDesc);
         logEvent(RAGE_EV_ERROR, 0, 0xd0021000u, eng_rd(fRegs, MACH64_BUS_CNTL), eng_rd(fRegs, MACH64_SRC_CNTL), eng_rd(fRegs, MACH64_BM_GUI_TABLE_CMD), fPCI->configRead32(kIOPCIConfigCommand));
         logEvent(RAGE_EV_ERROR, 0, 0xd0022000u, OSReadLittleInt32((void *)fDmaRingKva, 0), OSReadLittleInt32((void *)fDmaRingKva, 4), OSReadLittleInt32((void *)fDmaRingKva, 8), OSReadLittleInt32((void *)fDmaCmdKva, 0));
@@ -329,6 +335,9 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
 {
     RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
     volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
+#if RAGE_DIAG
+    if (!fDgCalDone) dgCalibrate();
+#endif
     if (!chipOK()) return kIOReturnNotReady;
     cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
     if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
@@ -458,3 +467,50 @@ void RageLTDevice::dmaConfig(uint32_t key, uint32_t value)
     if (key == 2) { (void)dmaWait(); fXferUse = fXferOk && value; }       /* texture/pixel upload by system transfer on/off */
     IOLockUnlock(fLock);
 }
+
+#if RAGE_DIAG
+/* ---- DIAGNOSTIC build: what the DMA wait really costs, and why it timed out -------------------------------------------------------------------------------------------- */
+uint64_t RageLTDevice::dgNow(void) { AbsoluteTime t; uint64_t ns; clock_get_uptime(&t); absolutetime_to_nanoseconds(t, &ns); return ns; }
+
+/* RAGE_WAIT_SPINS is a count of register reads, so the wall time of every bounded wait is spins x (cost of one PCI register read) and differs per machine.  Time 2000 reads of a status register once. */
+void RageLTDevice::dgCalibrate(void)
+{
+    uint32_t i, sink = 0; uint64_t t0, t1;
+    if (fDgCalDone || !fRegs || !chipOK()) return;
+    fDgCalDone = 1;
+    t0 = dgNow(); for (i = 0; i < 2000; i++) sink += eng_rd(fRegs, MACH64_GUI_STAT); t1 = dgNow();
+    fDgNsPerRead = (uint32_t)((t1 - t0) / 2000u); (void)sink;
+    setProperty("RQdgNsPerRead", (unsigned long long)fDgNsPerRead, 32);
+    setProperty("RQdgWaitSpinsMs", (unsigned long long)(((uint64_t)RAGE_WAIT_SPINS * fDgNsPerRead) / 1000000ull), 32);
+    IOLog("RageLT: DIAG: one register read = %u ns, so RAGE_WAIT_SPINS (%u) = %u ms per bounded wait\n", (unsigned)fDgNsPerRead, (unsigned)RAGE_WAIT_SPINS, (unsigned)(((uint64_t)RAGE_WAIT_SPINS * fDgNsPerRead) / 1000000ull));
+}
+
+/* Called from guiWait on a timeout, before the engine reset.  Reports to system.log (first 20, then every 100th), counts whether the engine was still drawing or idle, and clears the PCI status abort bits
+ * (write-1-to-clear) after reading them so a later abort can be tied to the batch that caused it. */
+void RageLTDevice::dgDmaTimeout(const char *where, uint64_t t0ns)
+{
+    uint32_t cmd32 = fPCI->configRead32(kIOPCIConfigCommand), st = cmd32 >> 16, ab = st & 0xf900u;     /* 15 parity, 14 SERR, 13 master abort, 12 target abort rcvd, 11 target abort sig, 8 data parity */
+    uint32_t gui = eng_rd(fRegs, MACH64_GUI_STAT), tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE), tcmd = eng_rd(fRegs, MACH64_BM_GUI_TABLE_CMD), bus = eng_rd(fRegs, MACH64_BUS_CNTL);
+    uint32_t ms = (uint32_t)((dgNow() - t0ns) / 1000000ull), busy = (gui & MACH64_GUI_ACTIVE) ? 1u : 0u, n = ++fDgDmaTimeouts;
+    uint32_t tA = tbl & ~0xfu, tB, bf = fDmaCmd2 ? (fDmaCur ^ 1u) : 0u, d, nd = fDmaNDesc;
+    if (busy) fDgDmaBusy++;
+    IODelay(2000); tB = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;           /* 2 ms later: did the chip's table pointer move?  moving = slow, frozen = wedged */
+    if (n <= 8u) {
+        volatile uint8_t *tab = fDmaRingKva + bf * DMA_TABLE_STRIDE;
+        IOLog("RageLT: DIAG   table pointer 0x%x -> 0x%x after 2 ms (%s); stream was buffer %u, ring bus 0x%x, %u descriptors; BM_ADDR-side regs: BM_GUI_TABLE_CMD 0x%x\n", (unsigned)tA, (unsigned)tB,
+              tA == tB ? "FROZEN" : "still moving", (unsigned)bf, (unsigned)(fDmaRingBus + bf * DMA_TABLE_STRIDE), (unsigned)nd, (unsigned)tcmd);
+        for (d = 0; d < nd && d < 12u; d++) {
+            volatile uint8_t *e = tab + 16u * d;
+            IOLog("RageLT: DIAG   desc %u: reg 0x%x  bus 0x%x  count|flags 0x%x  pad 0x%x\n", (unsigned)d, (unsigned)OSReadLittleInt32((void *)e, 0), (unsigned)OSReadLittleInt32((void *)e, 4),
+                  (unsigned)OSReadLittleInt32((void *)e, 8), (unsigned)OSReadLittleInt32((void *)e, 12));
+        }
+    }
+    if (ab) { fDgDmaAborts++; fPCI->configWrite32(kIOPCIConfigCommand, (cmd32 & 0xffffu) | (ab << 16)); }
+    if (n <= 20u || (n % 100u) == 0u)
+        IOLog("RageLT: DIAG DMA timeout #%u in %s after %u ms: engine %s, GUI_STAT 0x%x, table 0x%x (expected end 0x%x), TABLE_CMD 0x%x, BUS_CNTL 0x%x, PCI status 0x%x%s, submitted/completed fence %u/%u, %u descriptors\n",
+              (unsigned)n, where, (unsigned)ms, busy ? "STILL BUSY" : "idle", (unsigned)gui, (unsigned)tbl, (unsigned)fDmaEnd, (unsigned)tcmd, (unsigned)bus, (unsigned)st, ab ? " (abort bits cleared)" : "",
+              (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted, (unsigned)fDmaNDesc);
+    setProperty("RQdgDmaTimeouts", (unsigned long long)n, 32); setProperty("RQdgDmaBusyAtTimeout", (unsigned long long)fDgDmaBusy, 32);
+    setProperty("RQdgPciAborts", (unsigned long long)fDgDmaAborts, 32); setProperty("RQdgLastTimeoutMs", (unsigned long long)ms, 32);
+}
+#endif

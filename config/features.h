@@ -38,6 +38,12 @@
 #ifndef RAGE_HANG_WATCHDOG
 #define RAGE_HANG_WATCHDOG    0   /* DEBUG ONLY: kernel thread that logs (and after 12 s panics) when fLock stays held; the G4 no-panic hang it was written for turned out to be a platform issue.  Never in release. */
 #endif
+#ifndef RAGE_WD_NOPANIC
+#define RAGE_WD_NOPANIC       0   /* DIAGNOSTIC builds: the watchdog logs to system.log and never panics.  Never in release. */
+#endif
+#ifndef RAGE_DIAG
+#define RAGE_DIAG             0   /* DIAGNOSTIC builds: DMA timeout reports (system.log), register-read timing, VRAM allocator snapshot, `ragelt dma on|off`.  Never in release. */
+#endif
 #ifndef RAGE_DEBUG_PANIC
 #define RAGE_DEBUG_PANIC      0   /* DEBUG ONLY: a selector that panics on purpose, to test what the capture paths preserve. Never in release. */
 #endif

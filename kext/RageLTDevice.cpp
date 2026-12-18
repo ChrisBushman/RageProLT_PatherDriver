@@ -159,6 +159,10 @@ void RageLTDevice::releaseOwner(uint32_t owner)
     n = rage_vram_free_owner(&fVram, owner);
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_OWNER_FREE, owner, n, 0, 0, 0, 0);
+#if RAGE_DIAG
+    IOLog("RageLT: DIAG owner %u released %u extents\n", (unsigned)owner, (unsigned)n);
+    dgPublishVram();                                                           /* after a client goes away: anything still held now is a leak */
+#endif
 }
 
 uint32_t RageLTDevice::reclaimClock(void)
@@ -200,6 +204,9 @@ IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align
         fDiagAllocFail++; if (length >= 0x100000u) fDiagSurfFail++;     /* display-sized: a Quartz Extreme compose target or Z buffer that did not fit */
         IOLockUnlock(fLock);
         publishDiag(length, fr, big);
+#if RAGE_DIAG
+        if ((fDiagAllocFail & 0x3ffu) == 1u) dgPublishVram();                  /* the first failure, then every 1024th: a snapshot of what is holding VRAM */
+#endif
         logEvent(RAGE_EV_VRAM_ALLOC, owner, length, align, 0xffffffffu, 1u, nv);
         return kIOReturnNoSpace;
     }
@@ -299,6 +306,39 @@ IOReturn RageLTDevice::newUserClient(task_t owningTask, void *securityID, UInt32
 
 /* Failure counters for intermittent Quartz Extreme glitches (a window drawn white after a mode change): readable from ioreg without a debugger.  RQfail = the last failed VRAM allocation
  * {request length, free bytes, biggest gap}; the counters are allocation failures, refused-stale submits, submits refused because the context had no target, and blocks revoked by a mode change. */
+#if RAGE_DIAG
+/* DIAGNOSTIC build: a snapshot of the VRAM allocator for leak and fragmentation checks.  Free bytes, the number of free spans, the largest span, the extent count, and bytes / extents held by texture
+ * blocks, by other client blocks and by permanent reservations; per-owner totals are logged.  Takes fLock itself: call without it. */
+void RageLTDevice::dgPublishVram(void)
+{
+    uint32_t i, prev = 0, fr = 0, big = 0, spans = 0, small = 0, ne, texB = 0, texN = 0, cliB = 0, cliN = 0, resB = 0, resN = 0, nown = 0, owners[24], ownB[24], k;
+    IOLockLock(fLock);
+    ne = fVram.n;
+    for (i = 0; i <= fVram.n; i++) {
+        uint32_t e = i < fVram.n ? fVram.e[i].off : RAGE_VRAM_USABLE_END;
+        if (e > prev) { uint32_t g = e - prev; fr += g; spans++; if (g > big) big = g; if (g < 16384u) small++; }
+        if (i < fVram.n) {
+            const struct rage_vram_extent *x = &fVram.e[i]; prev = x->off + x->len;
+            if (x->owner == RAGE_OWNER_RESERVED) { resB += x->len; resN++; }
+            else {
+                if (x->flags & RAGE_VX_TEXTURE) { texB += x->len; texN++; } else { cliB += x->len; cliN++; }
+                for (k = 0; k < nown && owners[k] != x->owner; k++) {}
+                if (k == nown && nown < 24u) { owners[nown] = x->owner; ownB[nown] = 0; nown++; }
+                if (k < nown) ownB[k] += x->len;
+            }
+        }
+    }
+    IOLockUnlock(fLock);
+    setProperty("RQdgFreeBytes", (unsigned long long)fr, 32); setProperty("RQdgFreeSpans", (unsigned long long)spans, 32); setProperty("RQdgLargestSpan", (unsigned long long)big, 32);
+    setProperty("RQdgSpansUnder16K", (unsigned long long)small, 32); setProperty("RQdgExtents", (unsigned long long)ne, 32);
+    setProperty("RQdgTexBytes", (unsigned long long)texB, 32); setProperty("RQdgTexExtents", (unsigned long long)texN, 32);
+    setProperty("RQdgClientBytes", (unsigned long long)cliB, 32); setProperty("RQdgClientExtents", (unsigned long long)cliN, 32);
+    setProperty("RQdgReservedBytes", (unsigned long long)resB, 32); setProperty("RQdgOwnersHolding", (unsigned long long)nown, 32);
+    { static uint32_t nlog; if (nlog++ < 400u) IOLog("RageLT: DIAG VRAM: free %u B in %u spans (largest %u, %u spans < 16 KB), %u extents: textures %u B/%u, client blocks %u B/%u, reserved %u B/%u, %u owner(s) hold memory\n",
+        (unsigned)fr, (unsigned)spans, (unsigned)big, (unsigned)small, (unsigned)ne, (unsigned)texB, (unsigned)texN, (unsigned)cliB, (unsigned)cliN, (unsigned)resB, (unsigned)resN, (unsigned)nown); }
+}
+#endif
+
 void RageLTDevice::publishDiag(uint32_t allocLen, uint32_t freeBytes, uint32_t bigGap)
 {
     if (allocLen) {

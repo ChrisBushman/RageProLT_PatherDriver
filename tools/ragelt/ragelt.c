@@ -54,6 +54,13 @@ int main(int argc, char **argv)
         printf("head=%llu capacity=%llu refused_batches=%llu features=0x%02llx\n", v[0], v[1], v[2], v[3]);
         return 0;
     }
+    if (!strcmp(cmd, "dma")) {          /* diagnostic kext builds only: ragelt dma on|off  -- switch the DMA command path (off = PIO) without a reboot */
+        int on; if (argc < 3 || (strcmp(argv[2], "on") && strcmp(argv[2], "off"))) { fprintf(stderr, "usage: ragelt dma on|off\n"); return 2; }
+        on = !strcmp(argv[2], "on");
+        if (!(c = open_log())) return 1;
+        if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, 1, on)) { fprintf(stderr, "ragelt: dma switch refused (not a diagnostic kext?)\n"); return 1; }
+        printf("DMA command path %s\n", on ? "ON" : "OFF (PIO)"); return 0;
+    }
     if (!strcmp(cmd, "mark")) {
         if (argc < 3 || !(c = open_log())) return argc < 3 ? 2 : 1;
         return IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_MARK, 2, 0, (int)strtoul(argv[2], 0, 0), argc > 3 ? (int)strtoul(argv[3], 0, 0) : 0) ? 1 : 0;
@@ -107,6 +114,6 @@ int main(int argc, char **argv)
         (void)total_lost;
         return 0;
     }
-    fprintf(stderr, "usage: ragelt info | dump | mark N [M] | panic TOKEN [DELAY_MS] | engtest [MASK] | daemon FILE [HOST:PORT]\n");
+    fprintf(stderr, "usage: ragelt info | dump | dma on|off | mark N [M] | panic TOKEN [DELAY_MS] | engtest [MASK] | daemon FILE [HOST:PORT]\n");
     return 2;
 }

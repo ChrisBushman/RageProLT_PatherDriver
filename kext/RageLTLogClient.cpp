@@ -30,6 +30,9 @@ bool RageLTLogClient::start(IOService *provider)
 #if RAGE_DEBUG_ENGTEST
         { IOExternalMethod e = { (IOService *)0, (IOMethod)&RageLTLogClient::selEngTest, kIOUCScalarIScalarO, 1, 4 }; fMethods[RAGE_LOG_SEL_ENGTEST] = e; }
 #endif
+#if RAGE_DIAG
+        { IOExternalMethod d = { (IOService *)0, (IOMethod)&RageLTLogClient::selDmaCfg, kIOUCScalarIScalarO, 2, 0 }; fMethods[RAGE_LOG_SEL_DMACFG] = d; }
+#endif
 #if RAGE_DEBUG_PANIC
         { IOExternalMethod p = { (IOService *)0, (IOMethod)&RageLTLogClient::selPanic, kIOUCScalarIScalarO, 1, 0 }; fMethods[RAGE_LOG_SEL_PANIC] = p; }
 #endif
@@ -41,7 +44,7 @@ bool RageLTLogClient::start(IOService *provider)
 IOExternalMethod *RageLTLogClient::getTargetAndMethodForIndex(IOService **target, UInt32 index)
 {
     if (!fDev) return 0;
-    if (index >= RAGE_LOG_SEL_COUNT && !(RAGE_DEBUG_PANIC && index == RAGE_LOG_SEL_PANIC) && !(RAGE_DEBUG_ENGTEST && index == RAGE_LOG_SEL_ENGTEST)) return 0;
+    if (index >= RAGE_LOG_SEL_COUNT && !(RAGE_DEBUG_PANIC && index == RAGE_LOG_SEL_PANIC) && !(RAGE_DEBUG_ENGTEST && index == RAGE_LOG_SEL_ENGTEST) && !(RAGE_DIAG && index == RAGE_LOG_SEL_DMACFG)) return 0;
     *target = this;
     return &fMethods[index];
 }
@@ -68,6 +71,17 @@ IOReturn RageLTLogClient::selRead(uint32_t fromSeq, void *out, IOByteCount *outS
     *outSize = RAGE_LOG_READ_BYTES;
     return fDev->logRead(fromSeq, (struct rage_log_read_out *)out);
 }
+
+#if RAGE_DIAG
+IOReturn RageLTLogClient::selDmaCfg(uint32_t key, uint32_t value)
+{
+    if (!fDev) return kIOReturnNotAttached;
+    if (key != 1u && key != 13u) return kIOReturnBadArgument;                  /* DMA command path, DMA scatter upload: nothing else is switchable from here */
+    IOLog("RageLT: DIAG: DMA config key %u := %u (from ragelt)\n", (unsigned)key, (unsigned)value);
+    fDev->dmaConfig(key, value);
+    return kIOReturnSuccess;
+}
+#endif
 
 IOReturn RageLTLogClient::selMark(uint32_t a0, uint32_t a1)
 {
