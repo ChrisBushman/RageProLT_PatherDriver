@@ -100,7 +100,10 @@ void m64_emit_state(m64_cmdbuf *cb, const m64_state *st)
     m64_reg(cb, MACH64_SC_LEFT_RIGHT,  st->sc_left_right);
     m64_reg(cb, MACH64_SC_TOP_BOTTOM,  st->sc_top_bottom);
     m64_reg(cb, MACH64_DP_WRITE_MASK,  st->dp_write_mask);
-    m64_reg(cb, MACH64_CLR_CMP_CNTL,   st->clr_cmp_cntl);
+    if (st->textured && st->tex_fmt == 2u && st->ci_key >= 0) {
+        m64_reg(cb, 0x0700, (uint32_t)st->ci_key); m64_reg(cb, 0x0704, 0xffu);                  /* CLR_CMP_CLR / CLR_CMP_MASK: compare the 8-bit index */
+        m64_reg(cb, MACH64_CLR_CMP_CNTL, 0x02000005u);                                          /* CLR_CMP_SRC 2 = texel source, FN 5 = equal: keep the destination (texel discarded) */
+    } else m64_reg(cb, MACH64_CLR_CMP_CNTL, st->clr_cmp_cntl);
     m64_reg(cb, MACH64_DP_MIX,         st->dp_mix);
     m64_reg(cb, MACH64_DP_SRC,         st->dp_src);
     /* GL_POLYGON_STIPPLE: the 8x8 pattern that DP_SRC's MONO_SRC_PATTERN samples.  Only

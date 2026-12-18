@@ -155,6 +155,7 @@ struct rage_log_read_out {                       /* exactly 1024 bytes */
 #define RAGE_FBIT_DVD       0x40u
 #define RAGE_FBIT_FS_SCALE  0x80u
 #define RAGE_FBIT_CI8       0x100u   /* texture record 12 (palette seed) is understood: native colour-index textures work (not while an overlay is on) */
+#define RAGE_FBIT_CIKEY     0x200u   /* the batch guard accepts CLR_CMP_CLR/MASK/CNTL: a colour-index texture's one transparent palette entry is removed by the chip's texel-source compare */
 
 /* RAGE_GL_OVL_ON_YUV argument (48 bytes).  Chroma planes are half the width and height of luma with a chroma pitch of exactly pitchY / 2 (what the scaler assumes: Win98 layout). */
 typedef struct {

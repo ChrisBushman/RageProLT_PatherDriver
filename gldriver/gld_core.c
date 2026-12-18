@@ -147,6 +147,7 @@ void mach64_init_state(mach64_priv *p)
     s->sc_top_bottom = 0x3fff0000;
     s->dp_write_mask = 0xffffffffu;
     s->clr_cmp_cntl  = 0;
+    s->ci_key        = -1;
     s->dp_mix        = MACH64_DP_MIX_SS;
     s->dp_src        = MACH64_DP_SRC_3D;
     s->alpha_tst_cntl = (7u << 4) | (4u << 8);

@@ -47,7 +47,7 @@ static const struct rage_reg_rule rage_reg_rules[] = {
     { 0x0680, 0x0684, RAGE_ADDR_NONE,      0 },            /* PAT_REG0/1 */
     { 0x06c4, 0x06cc, RAGE_ADDR_NONE,      0 },            /* DP_FRGD_CLR, DP_BKGD_CLR, DP_WRITE_MASK (0x6d0 DP_PIX_WIDTH is the kernel's) */
     { 0x06d4, 0x06d8, RAGE_ADDR_NONE,      0 },            /* DP_MIX, DP_SRC */
-    { 0x0708, 0x0708, RAGE_ADDR_NONE,      0 },            /* CLR_CMP_CNTL */
+    { 0x0700, 0x0708, RAGE_ADDR_NONE,      0 },            /* CLR_CMP_CLR, CLR_CMP_MASK, CLR_CMP_CNTL (colour compare; the key of a colour-index texture's transparent entry) */
     { 0x0770, 0x0774, RAGE_ADDR_NONE,      0 },            /* TEX_SIZE_PITCH, TEX_CNTL */
 };
 #define RAGE_NREG_RULES ((uint32_t)(sizeof rage_reg_rules / sizeof rage_reg_rules[0]))

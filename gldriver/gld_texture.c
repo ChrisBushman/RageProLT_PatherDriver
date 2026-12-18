@@ -50,6 +50,7 @@ typedef struct {
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
     uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
     uint32_t cpu_retry;                    /* binds left before the next attempt to get VRAM for a cpu_only slot */
+    int32_t  ckey;                         /* colour-index texture: the index of its one transparent palette entry (-1 none) */
     uint32_t seed_off, ph1, ph2;           /* colour-index (hwfmt 2) texture: VRAM offset of its 32x32 ARGB8888 palette seed texture (inside the same block, after the levels), and the hash of the palette it was built from */
     uint16_t pal[256];                     /* colour-index texture: the palette as RGB565 (what the chip's texel cache holds after the seed draw) */
     uint32_t pinned;                       /* a reclaim replay is running and the batch being replayed refers to this slot's block: never an eviction victim */
@@ -557,7 +558,14 @@ typedef struct { uint32_t w, h, src, fmt, type, bytes; } ci_lvl;
 static uint32_t g_noci[32]; static uint32_t g_nnoci;      /* textures that were once bound together with a second unit: the chip has one cache, so they are stored expanded from then on */
 static int noci_has(uint32_t key) { uint32_t i; for (i = 0; i < g_nnoci && i < 32u; i++) if (g_noci[i] == key) return 1; return 0; }
 static void noci_add(uint32_t key) { if (!noci_has(key)) g_noci[g_nnoci++ & 31u] = key; }
-static int ci_opaque(const unsigned char *pl) { uint32_t i; for (i = 0; i < 256u; i++) if (pl[i * 4u + 3u] != 0xffu) return 0; return 1; }   /* RGBA8 palette: no entry with alpha */
+/* RGBA8 palette usable by a native colour-index texture: every entry opaque, or exactly one fully transparent entry (alpha 0, the rest 255) which the chip's colour compare removes by index.
+ * Returns 1 and the transparent index (-1 if none), else 0 (partial alphas, several transparent entries: stored expanded). */
+static int ci_keyinfo(const unsigned char *pl, int32_t *key)
+{
+    uint32_t i; int32_t k = -1;
+    for (i = 0; i < 256u; i++) { unsigned a = pl[i * 4u + 3u]; if (a == 0xffu) continue; if (a == 0u && k < 0) { k = (int32_t)i; continue; } return 0; }
+    *key = k; return 1;
+}
 static void ci_build_pal(const unsigned char *pl, uint32_t be, uint16_t *pal)
 {
     uint32_t i;
@@ -604,7 +612,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     mach64_tex_slot *slot;
     int nlevels = 0, L, pre_used = 0, cpu_only = 0, maxlim = 12, bclamp_s = 0, bclamp_t = 0; uint32_t bord = 0, bw0 = 0, bh0 = 0;
     uint32_t tex_new_h1 = 0, tex_new_h2 = 0, tex_new_hl = 0;
-    int ci_try = 0, ci_native = 0; const unsigned char *ci_pl = 0; uint32_t ci_be = 0, ci_ph1 = 0, ci_ph2 = 0;   /* colour-index texture stored natively (hardware datatype 2) */   /* hash of the image being uploaded (stored in the slot on success) */
+    int ci_try = 0, ci_native = 0; int32_t ci_ck = -1; const unsigned char *ci_pl = 0; uint32_t ci_be = 0, ci_ph1 = 0, ci_ph2 = 0;   /* colour-index texture stored natively (hardware datatype 2) */   /* hash of the image being uploaded (stored in the slot on success) */
     int rect = 0, wmode_s = 0, wmode_t = 0; float wscale_s = 1.0f, wscale_t = 1.0f, wbias_s = 0.0f, wbias_t = 0.0f; unsigned char *mir_bufs[12] = { 0 }, *dec_bufs[12] = { 0 };
 
     if (!t) return 0;
@@ -661,7 +669,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && lvl[0].w >= 4u) {      /* colour index: stored as indices if the palette has no alpha, the wrap is not CLAMP_TO_BORDER (needs a colour) and the texture never shared the chip with a second unit */
         uint32_t be = pal_info(ctx, s, &ci_pl), wp = *(const uint32_t *)(s + 0x10);
         static int native_ok = -1; if (native_ok < 0) native_ok = !(getenv("RAGE_NATIVE_CI8") && getenv("RAGE_NATIVE_CI8")[0] == '0');       /* native colour index is on unless RAGE_NATIVE_CI8=0; needs a kext that reports RAGE_FBIT_CI8 and no overlay (docs/re-notes/texture-formats.md, "CI8 in the driver") */
-        if (native_ok && (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CI8) && !MACH64_PRIV(ctx)->rb.ovl_on && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || ci_opaque(ci_pl))) {
+        if (native_ok && (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CI8) && !MACH64_PRIV(ctx)->rb.ovl_on && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || (ci_keyinfo(ci_pl, &ci_ck) && (ci_ck < 0 || (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CIKEY))))) {
             ci_try = ci_native = 1; ci_be = be; tex_hash(ci_pl, 256u * be, &ci_ph1, &ci_ph2);
         }
     }
@@ -687,7 +695,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                     TEX_UNLOCK();
                     if (ex->gen == mach64_batch_gen) mach64_flush_batch(ctx);                  /* the pending batch samples the old palette */
                     ci_build_pal(ci_pl, ci_be, ex->pal);
-                    if (ci_seed_write(ex)) { ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; p->dirty |= MACH64_DIRTY_STATE; return 1; }
+                    if (ci_seed_write(ex)) { ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; ex->ckey = ci_ck; p->dirty |= MACH64_DIRTY_STATE; return 1; }
                     TEX_LOCK();                                                               /* the write failed: fall through to a full re-upload */
                 }
                 TEX_UNLOCK();
@@ -885,7 +893,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     slot->cpu_only = (uint32_t)cpu_only; slot->cpu_retry = CPU_RETRY_BINDS;
     if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
-    slot->seed_off = 0; slot->ph1 = ci_try ? ci_ph1 : 0u; slot->ph2 = ci_try ? ci_ph2 : 0u;
+    slot->seed_off = 0; slot->ph1 = ci_try ? ci_ph1 : 0u; slot->ph2 = ci_try ? ci_ph2 : 0u; slot->ckey = ci_try ? ci_ck : -1;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
         slot->alpha_only = (f0 == 0x1906u);        /* GL_ALPHA: no colour of its own (see the two-unit swap in bind_texture_full) */
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
@@ -1213,6 +1221,24 @@ static uint32_t mach64_alpha_tst(gld_context *ctx, int use_texel_alpha)
     return (7u << 4) | (4u << 8);   /* ALPHA_TEST_ALWAYS, disabled */
 }
 
+/* A colour-index texture with one transparent palette entry: the chip's compare removes that entry's texels, which is what GL does when alpha 0 is invisible -- blending with SRC_ALPHA as the source
+ * factor (destination ONE_MINUS_SRC_ALPHA or ONE), or an alpha test that rejects 0.  With no blend and no alpha test GL draws the entry's colour, so the key stays off. */
+static int ci_alpha_hides_zero(gld_context *ctx)
+{
+    uint32_t af = mach64_gli_u32(ctx, GLI_ALPHA_FUNC), bl = mach64_gli_u32(ctx, GLI_BLEND_ENABLE);
+    if (bl & GLI_BLEND_EN_BIT) {
+        uint32_t bf = mach64_gli_u32(ctx, GLI_BLEND_FUNC), src = bf >> 16, dst = bf & 0xffffu;
+        if (src == 0x0302u && (dst == 0x0303u || dst == 0x0001u)) return 1;
+    }
+    if (af & GLI_ALPHA_EN_BIT) {
+        uint32_t fn = (af >> 16) & 7u, rb = mach64_gli_u32(ctx, GLI_ALPHA_REF); float rf; __builtin_memcpy(&rf, &rb, 4);
+        if (fn == 4u) return 1;                         /* GL_GREATER: 0 > ref is false for every ref >= 0 */
+        if (fn == 5u && rf <= 0.0f) return 1;           /* GL_NOTEQUAL 0 */
+        if (fn == 6u && rf > 0.0f) return 1;            /* GL_GEQUAL ref > 0 */
+    }
+    return 0;
+}
+
 /* TEX_CNTL composite bits for the secondary map (DRI reference mach64UpdateTextureUnit, unit 1): COMPOSITE (8), SECONDARY_STW (31), COMP_ALPHA (13) when the map has alpha,
  * filter bits 11 (min) / 12 (mag), per-map clamp 24 (S) / 25 (T); bit 9 (combine = modulate) is already part of the base value. */
 static uint32_t mt_cntl(const mach64_tex_slot *b2)
@@ -1411,7 +1437,8 @@ static int bind_texture_full(gld_context *ctx)
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; }
                 if (ub[u] && ub[u]->hwfmt == 2u && ub[u]->seed_off && ub[u]->rsize && ub[u]->owner == g_cur && UPTR_OK(key)) {          /* native colour index: a palette changed after the upload (glColorTableEXT, shared or own) only rewrites the 4 KB seed */
                     const unsigned char *pl; uint32_t be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, &pl), a1, a2;
-                    if (be && (be == 3u || ci_opaque(pl))) {
+                    int32_t nk = -1;
+                    if (be && (be == 3u || (ci_keyinfo(pl, &nk) && nk == ub[u]->ckey))) {          /* a palette that changes which entry is transparent cannot be applied to the stored indices */
                         tex_hash(pl, 256u * be, &a1, &a2);
                         if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2) {
                             mach64_flush_batch(ctx);                          /* the pending batch samples the old palette */
@@ -1622,6 +1649,7 @@ static int bind_texture_full(gld_context *ctx)
                                   || st->tex_fmt != bound->hwfmt || (mt && st->tex2_fmt != bound2->hwfmt)
                                   || st->multitex != mt || (mt && (st->tex2_off != bound2->off || bound2->w != p->tex2_w || bound2->h != p->tex2_h || st->tex2_cntl_bits != mt_cntl(bound2)))
                                   || st->tex_scale_3d != new_scale_3d
+                                  || st->ci_key != ((bound->hwfmt == 2u && bound->ckey >= 0 && ci_alpha_hides_zero(ctx)) ? bound->ckey : -1)
                                   || st->alpha_tst_cntl != atc);
         st->alpha_tst_cntl = atc;
     }
@@ -1631,6 +1659,7 @@ static int bind_texture_full(gld_context *ctx)
     st->multitex = mt; p->tex2_w = mt ? bound2->w : 0; p->tex2_h = mt ? bound2->h : 0;
     st->tex_fmt = bound->hwfmt; st->tex2_fmt = mt ? bound2->hwfmt : 0u;
     st->ci_seed = (bound->hwfmt == 2u) ? bound->seed_off : 0u;
+    st->ci_key = (bound->hwfmt == 2u && bound->ckey >= 0 && ci_alpha_hides_zero(ctx)) ? bound->ckey : -1;
     p->tex_w   = bound->w;
     p->tex_h   = bound->h;
     p->tex_slot = bound;                 /* mach64_tex_select_lod may rebind a smaller level per triangle */

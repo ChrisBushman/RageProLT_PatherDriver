@@ -59,6 +59,7 @@ typedef struct {
     uint32_t sc_top_bottom;   /* scissor                                    */
     uint32_t dp_write_mask;   /* 0xffffffff                                 */
     uint32_t clr_cmp_cntl;    /* colour-compare (0 = off)                  */
+    int32_t  ci_key;          /* colour-index texture (tex_fmt 2) whose palette has exactly one fully transparent entry: that index (-1 = none).  The chip's texel-source compare (CLR_CMP_SRC 2, FN 5) on the raw index drops those texels. */
     uint32_t dp_mix;          /* 0x00070007 = BKGD/FRGD_MIX_S              */
     uint32_t dp_src;          /* 0x0505 gouraud (3D scaler) / 0x0101 flat  */
     uint32_t alpha_tst_cntl;  /* ALPHA_TST_CNTL (0x550): GL_ALPHA_TEST      */
