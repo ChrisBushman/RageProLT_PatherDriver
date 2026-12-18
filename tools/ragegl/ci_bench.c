@@ -38,8 +38,9 @@ static void mk_textures(const char *fmt, int K)
 }
 static double run(int N, int K, int frames)
 {
+    const float SZ = getenv("CIB_SZ") ? (float)atoi(getenv("CIB_SZ")) : 16.0f, TC = SZ / 64.0f;
     int f, k, q, per = N / K; double t0;
-    glEnable(GL_TEXTURE_2D); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    if (getenv("CIB_FLAT")) glDisable(GL_TEXTURE_2D); else glEnable(GL_TEXTURE_2D); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, 640, 480, 0, -1, 1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     for (f = -2; f < frames; f++) {                       /* two warm-up frames: uploads, seeds */
         if (f == 0) { glFinish(); t0 = now_ms(); }
@@ -48,7 +49,7 @@ static double run(int N, int K, int frames)
             glBindTexture(GL_TEXTURE_2D, texs[k]);
             glBegin(GL_QUADS);
             for (q = 0; q < per; q++) { float x = (float)((q * 19 + k * 7) % 620), y = (float)((q * 13 + k * 5) % 460);
-                glTexCoord2f(0, 0); glVertex2f(x, y); glTexCoord2f(0.25f, 0); glVertex2f(x + 16, y); glTexCoord2f(0.25f, 0.25f); glVertex2f(x + 16, y + 16); glTexCoord2f(0, 0.25f); glVertex2f(x, y + 16); }
+                glTexCoord2f(0, 0); glVertex2f(x, y); glTexCoord2f(TC, 0); glVertex2f(x + SZ, y); glTexCoord2f(TC, TC); glVertex2f(x + SZ, y + SZ); glTexCoord2f(0, TC); glVertex2f(x, y + SZ); }
             glEnd();
         }
         glFlush();

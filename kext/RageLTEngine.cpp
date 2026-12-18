@@ -354,6 +354,25 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
     }
     logEvent(RAGE_EV_BATCH, owner, npairs, pairs[0], pairs[1], 0, 0);
     const bool ci = (tfmt ? tfmt : c.tex_fmt) == 2u && c.ci_seed;      /* a batch without a state block draws with the format the context already holds */
+    if (ci && dmaActive() && npairs + 8u <= 8192u + 8u
+#if RAGE_DEBUG_ENGTEST
+        && !(g_rage_ci_dbg & 0x20000u)                   /* debug knob (key 30): bit 17 forces the programmed-I/O path (A/B) */
+#endif
+        ) {                                              /* colour index by bus master: the palette seed draw and the batch that samples it are ONE stream (the seed draw's register writes first, then the kernel's state, then the batch) */
+        static uint32_t *seedbuf; uint32_t *sb, ns, np2, k, dpw = c.tgt_bpp == 2 ? (c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565) : RAGE_PIXW_8888;
+        if (!seedbuf) seedbuf = (uint32_t *)IOMalloc((8192u + 160u) * 8u);
+        if (seedbuf) {
+            sb = seedbuf; g_eng_sink = sb; g_eng_sink_n = 0; g_eng_texquad_wmask = 0u;
+            (void)eng_texquad(fRegs, dpw, c.tgt_off, c.tgt_pitch, 6u, c.ci_seed, 5u, 0, 0, 128, 128, 0, 0, 32 * 256, 32 * 256, (127u << 16), (127u << 16), RAGE_SCALE3D_TEX_NEAREST, 0u);
+            g_eng_texquad_wmask = 0xffffffffu; g_eng_sink = 0; ns = g_eng_sink_n;
+            np2 = prologuePairs(&c, sb + 2u * ns);
+            ns += np2;
+            for (k = 0; k < npairs; k++) { sb[2u * (ns + k)] = pairs[2u * k]; sb[2u * (ns + k) + 1u] = (pairs[2u * k] == MACH64_Z_CNTL && !c.z_set) ? 0u : pairs[2u * k + 1u]; }
+            rc = dmaSubmit(0, sb, ns + npairs);
+            if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }
+            IOLockUnlock(fLock); return rc;
+        }
+    }
     if (!ci && dmaActive() && npairs + 8u <= 8192u + 8u) {         /* colour-index batches (datatype 2) go out by programmed I/O: any bus-master stream, or a draw in between, loses the palette in the texture cache */
         rc = dmaSubmit(&c, pairs, npairs);
         if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }   /* returns without waiting: the next engine operation drains */

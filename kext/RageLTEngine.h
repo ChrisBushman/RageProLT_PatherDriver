@@ -187,12 +187,16 @@ static inline int eng_tri16(volatile uint8_t *regs, uint32_t off, uint32_t pitch
 #define RAGE_SCALE3D_TEX_BILINEAR (0x0141009bu | 0x02000000u)            /* BILINEAR_TEX_EN (the magnification filter) */
 #define RAGE_SCALE3D_TEX_BLEND2   0x08000000u                              /* TEX_BLEND_FCN = 2 (2x2 within the map, the minification filter): far slower, see re-notes */
 static inline uint32_t eng_f32_signed(int32_t num, int shift) { return num < 0 ? (0x80000000u | rage_f32_pow2((uint32_t)-num, shift)) : rage_f32_pow2((uint32_t)num, shift); }
+/* Register-write sink: while g_eng_sink is set, eng_texquad / eng_vertex record {reg, value} pairs there (g_eng_sink_n pairs so far) instead of writing the engine, so the palette seed draw can ride in the
+ * same bus-master stream as the batch that samples it. */
+static uint32_t *g_eng_sink; static uint32_t g_eng_sink_n;
+#define ENG_W(regs, r, v) do { if (g_eng_sink) { g_eng_sink[2u * g_eng_sink_n] = (r); g_eng_sink[2u * g_eng_sink_n + 1u] = (v); g_eng_sink_n++; } else eng_wq((regs), (r), (v)); } while (0)
 static inline void eng_vertex(volatile uint8_t *regs, int slot, int32_t x, int32_t y, uint32_t s, uint32_t t)
 {
     uint32_t b = 0x0240u + (uint32_t)slot * 0x20u;
-    eng_wq(regs, b + 0x00, s); eng_wq(regs, b + 0x04, t); eng_wq(regs, b + 0x08, 0x3f800000u);   /* W = 1.0 */
-    eng_wq(regs, b + 0x0c, 0); eng_wq(regs, b + 0x10, 0); eng_wq(regs, b + 0x14, 0xffffffffu);   /* SPEC, Z, ARGB white (modulate = identity) */
-    eng_wq(regs, b + 0x18, (((uint32_t)x & 0xffffu) << 16) | ((uint32_t)y & 0xffffu));          /* X_Y last: latches the slot */
+    ENG_W(regs, b + 0x00, s); ENG_W(regs, b + 0x04, t); ENG_W(regs, b + 0x08, 0x3f800000u);   /* W = 1.0 */
+    ENG_W(regs, b + 0x0c, 0); ENG_W(regs, b + 0x10, 0); ENG_W(regs, b + 0x14, 0xffffffffu);   /* SPEC, Z, ARGB white (modulate = identity) */
+    ENG_W(regs, b + 0x18, (((uint32_t)x & 0xffffu) << 16) | ((uint32_t)y & 0xffffu));          /* X_Y last: latches the slot */
 }
 #if RAGE_DEBUG_ENGTEST
 extern uint32_t g_rage_cmp_dbg[3];         /* CLR_CMP_CNTL, CLR_CMP_CLR, CLR_CMP_MASK used by eng_texquad (0 = off) */
@@ -205,33 +209,33 @@ static inline int eng_texquad(volatile uint8_t *regs, uint32_t dst_pixw, uint32_
     uint32_t sh = wl + 8u, s0 = eng_f32_signed(u0, (int)sh), s1 = eng_f32_signed(u1, (int)sh), t0 = eng_f32_signed(v0, (int)sh), t1 = eng_f32_signed(v1, (int)sh);
     uint32_t n = (uint32_t)((x1 - x0) / 4) * (uint32_t)((y1 - y0) / 4), oob = rage_f32_recip(n);       /* 16 / cross = 1 / (w * h) */
     uint32_t tc = ((1u << 9) | (1u << 23) | (1u << 17) | (1u << 18)) ^ tex_cntl_xor;                       /* cache flush, clamp S and T.  Bit 30 (the bundle sets it) is CLEARED: with it set a bilinear read from a pitch-1024 texture runs ~40x slower (47 ms vs 1.1 ms for 256x192, measured) */
-    if (eng_wait_idle(regs)) return -1;
-    eng_wq(regs, RAGE_R_DST_CNTL, 3u);
-    eng_wq(regs, 0x0304, 0);                                                                           /* SETUP_CNTL */
-    eng_wq(regs, MACH64_Z_CNTL, 0);
-    eng_wq(regs, MACH64_TEX_0_OFF + (wl << 2), tex_off);                                               /* the offset register of the largest level (= wl: square) */
-    eng_wq(regs, MACH64_TEX_SIZE_PITCH, wl | (wl << 4) | (wl << 8));
-    eng_wq(regs, MACH64_TEX_CNTL, tc & ~(1u << 23));
-    eng_wq(regs, MACH64_TEX_CNTL, tc);                                                                 /* 0 -> 1 edge flushes the texture cache */
-    eng_wq(regs, MACH64_SCALE_3D_CNTL, scale3d);
-    eng_wq(regs, MACH64_ALPHA_TST_CNTL, (7u << 4) | (4u << 8));
-    eng_wq(regs, MACH64_DP_PIX_WIDTH, (dst_pixw & ~0xf0000000u) | (tex_fmt << 28));
-    eng_wq(regs, MACH64_DST_OFF_PITCH, ((dst_pitch / 8u) << 22) | (dst_off >> 3));
-    eng_wq(regs, MACH64_SC_LEFT_RIGHT, sc_lr);
-    eng_wq(regs, MACH64_SC_TOP_BOTTOM, sc_tb);
-    eng_wq(regs, MACH64_DP_WRITE_MASK, g_eng_texquad_wmask);
+    if (!g_eng_sink && eng_wait_idle(regs)) return -1;
+    ENG_W(regs, RAGE_R_DST_CNTL, 3u);
+    ENG_W(regs, 0x0304, 0);                                                                           /* SETUP_CNTL */
+    ENG_W(regs, MACH64_Z_CNTL, 0);
+    ENG_W(regs, MACH64_TEX_0_OFF + (wl << 2), tex_off);                                               /* the offset register of the largest level (= wl: square) */
+    ENG_W(regs, MACH64_TEX_SIZE_PITCH, wl | (wl << 4) | (wl << 8));
+    ENG_W(regs, MACH64_TEX_CNTL, tc & ~(1u << 23));
+    ENG_W(regs, MACH64_TEX_CNTL, tc);                                                                 /* 0 -> 1 edge flushes the texture cache */
+    ENG_W(regs, MACH64_SCALE_3D_CNTL, scale3d);
+    ENG_W(regs, MACH64_ALPHA_TST_CNTL, (7u << 4) | (4u << 8));
+    ENG_W(regs, MACH64_DP_PIX_WIDTH, (dst_pixw & ~0xf0000000u) | (tex_fmt << 28));
+    ENG_W(regs, MACH64_DST_OFF_PITCH, ((dst_pitch / 8u) << 22) | (dst_off >> 3));
+    ENG_W(regs, MACH64_SC_LEFT_RIGHT, sc_lr);
+    ENG_W(regs, MACH64_SC_TOP_BOTTOM, sc_tb);
+    ENG_W(regs, MACH64_DP_WRITE_MASK, g_eng_texquad_wmask);
 #if RAGE_DEBUG_ENGTEST
-    if (g_rage_cmp_dbg[0]) { eng_wq(regs, 0x0700, g_rage_cmp_dbg[1]); eng_wq(regs, 0x0704, g_rage_cmp_dbg[2]); }      /* debug knob (RAGE_GL_CONFIG keys 31..33): colour compare on the texel source, experiment E1 */
-    eng_wq(regs, MACH64_CLR_CMP_CNTL, g_rage_cmp_dbg[0]);
+    if (g_rage_cmp_dbg[0]) { ENG_W(regs, 0x0700, g_rage_cmp_dbg[1]); ENG_W(regs, 0x0704, g_rage_cmp_dbg[2]); }      /* debug knob (RAGE_GL_CONFIG keys 31..33): colour compare on the texel source, experiment E1 */
+    ENG_W(regs, MACH64_CLR_CMP_CNTL, g_rage_cmp_dbg[0]);
 #else
-    eng_wq(regs, MACH64_CLR_CMP_CNTL, 0);
+    ENG_W(regs, MACH64_CLR_CMP_CNTL, 0);
 #endif
-    eng_wq(regs, MACH64_DP_MIX, MACH64_DP_MIX_SS);
-    eng_wq(regs, MACH64_DP_SRC, MACH64_DP_SRC_3D);
+    ENG_W(regs, MACH64_DP_MIX, MACH64_DP_MIX_SS);
+    ENG_W(regs, MACH64_DP_SRC, MACH64_DP_SRC_3D);
     eng_vertex(regs, 0, x0, y0, s0, t0); eng_vertex(regs, 1, x1, y0, s1, t0); eng_vertex(regs, 2, x0, y1, s0, t1);
-    eng_wq(regs, MACH64_ONE_OVER_AREA_UC, oob);
+    ENG_W(regs, MACH64_ONE_OVER_AREA_UC, oob);
     eng_vertex(regs, 0, x1, y0, s1, t0); eng_vertex(regs, 1, x1, y1, s1, t1); eng_vertex(regs, 2, x0, y1, s0, t1);
-    eng_wq(regs, MACH64_ONE_OVER_AREA_UC, oob);
+    ENG_W(regs, MACH64_ONE_OVER_AREA_UC, oob);
     return 0;
 }
 /* ---- B1b: primitives for the 2D client (docs/re-notes/ga-2d-stream-spec.md section 8).  Same register recipes as eng_fill / eng_blit (which are hardware-proven); the additions
