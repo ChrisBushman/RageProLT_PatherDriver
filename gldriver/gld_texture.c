@@ -51,6 +51,8 @@ typedef struct {
     uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
     uint32_t cpu_retry;                    /* binds left before the next attempt to get VRAM for a cpu_only slot */
     int32_t  ckey;                         /* colour-index texture: the index of its one transparent palette entry (-1 none) */
+    uint32_t seed_pgen;                    /* pool generation seed_cur belongs to (0 = the texture's own seed) */
+    uint32_t seed_cur;                     /* the seed the batches name: seed_off, or a block of the shared seed pool (palette changed after the upload) */
     uint32_t seed_off, ph1, ph2;           /* colour-index (hwfmt 2) texture: VRAM offset of its 32x32 ARGB8888 palette seed texture (inside the same block, after the levels), and the hash of the palette it was built from */
     uint16_t pal[256];                     /* colour-index texture: the palette as RGB565 (what the chip's texel cache holds after the seed draw) */
     uint32_t pinned;                       /* a reclaim replay is running and the batch being replayed refers to this slot's block: never an eviction victim */
@@ -423,8 +425,9 @@ static int tex_upload_image(uint32_t dst_off, uint32_t w, uint32_t h, const unsi
 
 /* Cheap 64-bit content hash of a source image (two independent 32-bit lanes): the game re-uploads ~10 unchanged 256x256 texture pages per frame, each ~10 ms
  * through the kext; hashing the source costs under a millisecond. */
+unsigned long g_dbg_hash, g_dbg_hashbytes, g_dbg_upload, g_dbg_palchg, g_dbg_bind;
 static void tex_hash(const unsigned char *p, uint32_t n, uint32_t *h1, uint32_t *h2)
-{
+{ g_dbg_hash++; g_dbg_hashbytes += n;
     uint32_t a = 0x811c9dc5u, b = 0x9e3779b9u, i = 0, nw = n / 4u;
     if (((uintptr_t)p & 3u) == 0) {
         const uint32_t *w = (const uint32_t *)p;
@@ -571,12 +574,42 @@ static void ci_build_pal(const unsigned char *pl, uint32_t be, uint16_t *pal)
     uint32_t i;
     for (i = 0; i < 256u; i++) { const unsigned char *e = pl + i * be; pal[i] = (uint16_t)(((e[0] >> 3) << 11) | ((e[1] >> 2) << 5) | (e[2] >> 3)); }
 }
-static int ci_seed_write(const mach64_tex_slot *sl)
+static int ci_seed_put(uint32_t off, const uint16_t *pal)
 {
     uint32_t seed[CI_SEED_BYTES / 4u], c;
     memset(seed, 0, sizeof seed);
-    for (c = 0; c < 256u; c++) seed[4u * c + 2u * ((c >> 3) & 1u)] = sl->pal[c];
-    { int rc = rgb_upload2(g_cur, sl->seed_off, seed, CI_SEED_BYTES, 2); uint32_t fence = 0; if (!rc) (void)rgb_readback2(g_cur, sl->seed_off, &fence, 4, 2u); return !rc; }   /* the readback waits for the upload: the kext's seed draw must find the texels in VRAM */
+    for (c = 0; c < 256u; c++) seed[4u * c + 2u * ((c >> 3) & 1u)] = pal[c];
+    { int rc = rgb_upload2(g_cur, off, seed, CI_SEED_BYTES, 2); uint32_t fence = 0; if (!rc) (void)rgb_readback2(g_cur, off, &fence, 4, 2u); return !rc; }   /* the readback waits for the upload: the kext's seed draw must find the texels in VRAM */
+}
+static int ci_seed_write(const mach64_tex_slot *sl) { return ci_seed_put(sl->seed_off, sl->pal); }
+
+/* ---- Shared seed pool: a palette changed after the upload (glColorTableEXT on the shared palette, or a texture's own) selects a 4 KB seed by the palette's content hash instead of
+ * rewriting the texture's own seed (an upload and a read-back fence per change: ~270 us).  One pinned slot holds CI_POOL_N seeds (LRU); every entry is written once per distinct palette.
+ * The batch is flushed before the switch, so no pending batch names an entry that is overwritten. ---- */
+#define CI_POOL_N   32u
+#define CI_POOL_KEY 0x100u                       /* below any user pointer: cannot collide with a texture key */
+static struct { uint32_t h1, h2, tick; } g_cip[CI_POOL_N];
+static uint32_t g_pool_gen = 1; static mach64_tex_slot *g_pool_slot;
+static int ci_pool_live(uint32_t gen) { return g_pool_slot && g_pool_slot->key == CI_POOL_KEY && g_pool_slot->rsize && g_pool_slot->owner == g_cur && gen == g_pool_gen; }
+static uint32_t ci_pool_seed(const unsigned char *pl, uint32_t be, uint32_t a1, uint32_t a2)
+{
+    mach64_tex_slot *pool; uint32_t base, i, v = 0; uint16_t pal[256];
+    TEX_LOCK();
+    pool = slot_find(CI_POOL_KEY);
+    if (!pool || !pool->rsize || pool->owner != g_cur) {
+        pool = slot_alloc_locked(CI_POOL_KEY, 32, 32, (CI_POOL_N + 1u) * CI_SEED_BYTES);
+        if (pool) { pool->pinned = 1; pool->hwfmt = 0; pool->texobj = 0; memset(g_cip, 0, sizeof g_cip); g_pool_gen++; g_pool_slot = pool; }
+    }
+    TEX_UNLOCK();
+    if (!pool) return 0;
+    pool->tick = ++g_tick; pool->gen = mach64_batch_gen;
+    base = (pool->off + CI_SEED_BYTES - 1u) & ~(CI_SEED_BYTES - 1u);
+    for (i = 0; i < CI_POOL_N; i++) if (g_cip[i].tick && g_cip[i].h1 == a1 && g_cip[i].h2 == a2) { g_cip[i].tick = ++g_tick; return base + i * CI_SEED_BYTES; }
+    for (i = 1; i < CI_POOL_N; i++) if (g_cip[i].tick < g_cip[v].tick) v = i;
+    ci_build_pal(pl, be, pal);
+    if (!ci_seed_put(base + v * CI_SEED_BYTES, pal)) { g_cip[v].tick = 0; return 0; }
+    g_cip[v].h1 = a1; g_cip[v].h2 = a2; g_cip[v].tick = ++g_tick;
+    return base + v * CI_SEED_BYTES;
 }
 /* Expand colour-index levels through the palette to RGB (be 3) / RGBA (be 4) bytes. */
 static int ci_expand_levels(ci_lvl *lvl, int nlevels, unsigned char **dec_bufs, const unsigned char *pl, uint32_t be)
@@ -602,7 +635,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
 }
 static int mach64_upload_core(gld_context *ctx, void *texobj)
 {
-    g_tex_epoch++;
+    g_tex_epoch++; g_dbg_upload++;
     mach64_priv *p = MACH64_PRIV(ctx);
     g_cur = &p->rb;
     const unsigned char *t = (const unsigned char *)texobj;
@@ -695,7 +728,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                     TEX_UNLOCK();
                     if (ex->gen == mach64_batch_gen) mach64_flush_batch(ctx);                  /* the pending batch samples the old palette */
                     ci_build_pal(ci_pl, ci_be, ex->pal);
-                    if (ci_seed_write(ex)) { ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; ex->ckey = ci_ck; p->dirty |= MACH64_DIRTY_STATE; return 1; }
+                    if (ci_seed_write(ex)) { ex->seed_cur = ex->seed_off; ex->seed_pgen = 0; ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; ex->ckey = ci_ck; p->dirty |= MACH64_DIRTY_STATE; return 1; }
                     TEX_LOCK();                                                               /* the write failed: fall through to a full re-upload */
                 }
                 TEX_UNLOCK();
@@ -893,7 +926,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     slot->cpu_only = (uint32_t)cpu_only; slot->cpu_retry = CPU_RETRY_BINDS;
     if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
-    slot->seed_off = 0; slot->ph1 = ci_try ? ci_ph1 : 0u; slot->ph2 = ci_try ? ci_ph2 : 0u; slot->ckey = ci_try ? ci_ck : -1;
+    slot->seed_off = 0; slot->seed_cur = 0; slot->seed_pgen = 0; slot->ph1 = ci_try ? ci_ph1 : 0u; slot->ph2 = ci_try ? ci_ph2 : 0u; slot->ckey = ci_try ? ci_ck : -1;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
         slot->alpha_only = (f0 == 0x1906u);        /* GL_ALPHA: no colour of its own (see the two-unit swap in bind_texture_full) */
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
@@ -964,6 +997,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     if (ci_native && !cpu_only) {                    /* the palette seed texture follows the last level in the same block */
         slot->seed_off = (cur + CI_SEED_BYTES - 1u) & ~(CI_SEED_BYTES - 1u); ci_build_pal(ci_pl, ci_be, slot->pal);
         if (!ci_seed_write(slot)) slot->seed_off = 0;
+        slot->seed_cur = slot->seed_off; slot->seed_pgen = 0;
     }
     p->dirty |= MACH64_DIRTY_STATE;      /* new texels -> re-emit tex state       */
     slot->h1 = tex_new_h1; slot->h2 = tex_new_h2; slot->hlen = tex_new_hl;
@@ -1255,9 +1289,13 @@ static uint32_t mt_cntl(const mach64_tex_slot *b2)
 #ifdef RAGE_DEBUG_SCAN
 void mach64_dbg_scan_pal(gld_context *ctx, const char *tag);
 #endif
+/* The palette of the native colour-index texture the last full bind used (its address, size and a copy): the bind memo must not skip a bind whose palette changed (glColorTableEXT
+ * rewrites the palette in place and is invisible to the gli words the memo compares). */
+static const unsigned char *g_ciw_ptr; static uint32_t g_ciw_n; static unsigned char g_ciw_copy[1024];
 static int bind_texture_full(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
+    g_ciw_ptr = 0;
 #ifdef RAGE_DEBUG_SCAN
     { static int sc = -1; if (sc < 0) sc = getenv("RAGE_SCANPAL") != 0; if (sc) mach64_dbg_scan_pal(ctx, "bind"); }
 #endif
@@ -1438,12 +1476,16 @@ static int bind_texture_full(gld_context *ctx)
                 if (ub[u] && ub[u]->hwfmt == 2u && ub[u]->seed_off && ub[u]->rsize && ub[u]->owner == g_cur && UPTR_OK(key)) {          /* native colour index: a palette changed after the upload (glColorTableEXT, shared or own) only rewrites the 4 KB seed */
                     const unsigned char *pl; uint32_t be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, &pl), a1, a2;
                     int32_t nk = -1;
+                    if (be) { g_ciw_ptr = pl; g_ciw_n = 256u * be; memcpy(g_ciw_copy, pl, g_ciw_n); }
                     if (be && (be == 3u || (ci_keyinfo(pl, &nk) && nk == ub[u]->ckey))) {          /* a palette that changes which entry is transparent cannot be applied to the stored indices */
                         tex_hash(pl, 256u * be, &a1, &a2);
-                        if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2) {
+                        g_dbg_bind++;
+                        if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2 || (ub[u]->seed_pgen && !ci_pool_live(ub[u]->seed_pgen))) { g_dbg_palchg++;
+                            uint32_t so;
                             mach64_flush_batch(ctx);                          /* the pending batch samples the old palette */
-                            ci_build_pal(pl, be, ub[u]->pal);
-                            if (ci_seed_write(ub[u])) { ub[u]->ph1 = a1; ub[u]->ph2 = a2; }
+                            so = ci_pool_seed(pl, be, a1, a2);
+                            if (so) { ub[u]->seed_cur = so; ub[u]->seed_pgen = g_pool_gen; ub[u]->ph1 = a1; ub[u]->ph2 = a2; }
+                            else { ci_build_pal(pl, be, ub[u]->pal); if (ci_seed_write(ub[u])) { ub[u]->seed_cur = ub[u]->seed_off; ub[u]->seed_pgen = 0; ub[u]->ph1 = a1; ub[u]->ph2 = a2; } }
                         }
                     }
                 }
@@ -1658,7 +1700,7 @@ static int bind_texture_full(gld_context *ctx)
     p->tex_off = bound->off;
     st->multitex = mt; p->tex2_w = mt ? bound2->w : 0; p->tex2_h = mt ? bound2->h : 0;
     st->tex_fmt = bound->hwfmt; st->tex2_fmt = mt ? bound2->hwfmt : 0u;
-    st->ci_seed = (bound->hwfmt == 2u) ? bound->seed_off : 0u;
+    st->ci_seed = (bound->hwfmt == 2u) ? (bound->seed_cur ? bound->seed_cur : bound->seed_off) : 0u;
     st->ci_key = (bound->hwfmt == 2u && bound->ckey >= 0 && ci_alpha_hides_zero(ctx)) ? bound->ckey : -1;
     p->tex_w   = bound->w;
     p->tex_h   = bound->h;
@@ -1772,7 +1814,8 @@ int mach64_bind_texture(gld_context *ctx)
     (void)mach64_gli_u32(ctx, 0);
     g = g_gli_g;
     if (g && g_gli_ctx == ctx && g_memo.valid && g_memo.ctx == ctx && g_memo.rb == (void *)&p->rb && g_memo.epoch == g_tex_epoch && g_memo.bgen == mach64_batch_gen && !*(volatile int *)&g_npending
-        && memo_a_same(g) && !__builtin_memcmp(g_memo.b, (const void *)(uintptr_t)(g + MEMO_B_LO), sizeof g_memo.b)) {
+        && memo_a_same(g) && !__builtin_memcmp(g_memo.b, (const void *)(uintptr_t)(g + MEMO_B_LO), sizeof g_memo.b)
+        && (!g_ciw_ptr || !__builtin_memcmp(g_ciw_ptr, g_ciw_copy, g_ciw_n))) {
         g_memo_hits++;
         if (memo_mode == 2) {
             m64_state before = p->hw, after; int gl[8], bad = 0; uint32_t d0 = p->dirty;

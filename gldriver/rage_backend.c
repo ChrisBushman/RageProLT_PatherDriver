@@ -14,6 +14,7 @@ static void st_report(uint64_t now)
 {
     if (!g_st_t0) { g_st_t0 = now; return; }
     if (now - g_st_t0 < 1000000000ull) return;
+    { extern unsigned long g_dbg_hash, g_dbg_hashbytes, g_dbg_upload, g_dbg_palchg, g_dbg_bind; fprintf(stderr, "DBG hash calls %lu bytes %lu uploads %lu palette-bind-checks %lu palette-changes %lu\n", g_dbg_hash, g_dbg_hashbytes, g_dbg_upload, g_dbg_bind, g_dbg_palchg); }
     fprintf(stderr, "RAGE_STATS: %llu frames, %llu flushes (%llu pairs, avg %llu), %llu ms in submit; %llu other calls, %llu ms, %llu ms waiting for the chip after submit (RAGE_STATS=2); fill %llu/%llu ms, clearZ %llu/%llu ms, present %llu/%llu ms\n", (unsigned long long)g_st_frames, (unsigned long long)g_st_nfl, (unsigned long long)g_st_pairs,
             (unsigned long long)(g_st_nfl ? g_st_pairs / g_st_nfl : 0), (unsigned long long)(g_st_flush_ns / 1000000ull), (unsigned long long)g_st_nother, (unsigned long long)(g_st_other_ns / 1000000ull), (unsigned long long)(g_st_fence_ns / 1000000ull), (unsigned long long)g_st_kc[0], (unsigned long long)(g_st_kn[0]/1000000ull), (unsigned long long)g_st_kc[1], (unsigned long long)(g_st_kn[1]/1000000ull), (unsigned long long)g_st_kc[2], (unsigned long long)(g_st_kn[2]/1000000ull));
     g_st_t0 = now; g_st_flush_ns = g_st_other_ns = g_st_fence_ns = g_st_nfl = g_st_pairs = g_st_nother = g_st_frames = 0; g_st_kn[0] = g_st_kn[1] = g_st_kn[2] = g_st_kc[0] = g_st_kc[1] = g_st_kc[2] = 0;
