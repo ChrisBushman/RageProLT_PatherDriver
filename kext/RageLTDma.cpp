@@ -10,6 +10,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #if RAGE_DIAG
 #include <IOKit/pci/IOPCIBridge.h>
+#include <stdarg.h>
 #endif
 #include <ppc/proc_reg.h>
 #include "rage_guard.h"
@@ -28,7 +29,7 @@ static uint32_t dmaCmdBytes = DMA_CMD_BYTES_SMALL, pendCap = PEND_PAIRS_SMALL, p
 #define DMA_CHUNK       4092u
 #if RAGE_DIAG
 /* The kernel message buffer is only a few KB and syslogd needs a moment to drain it: a burst of diagnostic lines (the first-timeout report is ~70) loses its beginning.  Pace every line. */
-#define DGLOG(...) do { IOLog(__VA_ARGS__); IOSleep(15); } while (0)
+#define DGLOG(...) dgLog(__VA_ARGS__)
 #ifndef RAGE_DG_FORCE_LADDER
 #define RAGE_DG_FORCE_LADDER 0           /* test builds only: pretend steps 0-4 failed so the whole recovery ladder runs on a machine that recovers by itself */
 #endif
@@ -103,6 +104,7 @@ bool RageLTDevice::dmaInit(void)
     fDmaUse = true;                                                     /* default on; RAGE_GL_CONFIG key 1 selects PIO */
 #if RAGE_DIAG
     fDgChunk = DMA_CHUNK; fDgSingle = 0; fDgSettleUs = 0; fDgBusClr = 0; fDgBusSet = 0; fDgSubmits = 0; fDgOpN = 0; fDgT0Ns = 0; fDgLastB = 0;
+    fDgRepLen = 0; if (!fDgRep) fDgRep = (char *)IOMalloc(8192); if (fDgRep) fDgRep[0] = 0;
     fDgParse[0] = fDgParse[1] = 1; fDgSum[0] = fDgSum[1] = fDgBytes[0] = fDgBytes[1] = 0; dgPublishKnobs();
 #endif
     fPCI->setBusMasterEnable(true);                                    /* PCI command bit 2: without it the engine never fetches the ring (measured) */
@@ -115,6 +117,9 @@ bool RageLTDevice::dmaInit(void)
 void RageLTDevice::dmaFree(void)
 {
     fPendN = 0; if (fPend) { IOFree(fPend, pendAlloc); fPend = 0; pendAlloc = 0; }
+#if RAGE_DIAG
+    if (fDgRep) { IOFree(fDgRep, 8192); fDgRep = 0; }
+#endif
     fDmaOk = false; fXferOk = false;
     if (fXferStage) { fXferStage->complete(kIODirectionOutIn); fXferStage->release(); fXferStage = 0; }
     if (fXferTab) { fXferTab->complete(kIODirectionOutIn); fXferTab->release(); fXferTab = 0; }
@@ -558,11 +563,23 @@ void RageLTDevice::dgDmaTimeout(const char *where, uint64_t t0ns)
               (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted, (unsigned)fDmaNDesc);
     setProperty("RQdgDmaTimeouts", (unsigned long long)n, 32); setProperty("RQdgDmaBusyAtTimeout", (unsigned long long)fDgDmaBusy, 32);
     setProperty("RQdgPciAborts", (unsigned long long)fDgDmaAborts, 32); setProperty("RQdgLastTimeoutMs", (unsigned long long)ms, 32);
+    if (n <= 3u) dgPublishReport();
 }
 #endif
 
 #if RAGE_DIAG
 /* ---- DIAGNOSTIC build 3: operation ring, stream integrity check, register/PCI/host-bridge snapshots, recovery ladder, PIO probe, tuning knobs ----------------------------------- */
+
+/* print one diagnostic line (paced), and keep the first ~7 KB of all lines in fDgRep so the first-timeout report survives even if the kernel log buffer drops it */
+void RageLTDevice::dgLog(const char *fmt, ...)
+{
+    char line[420]; va_list ap; uint32_t l;
+    va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+    IOLog("%s", line); IOSleep(15);
+    l = strlen(line);
+    if (fDgRep && fDgRepLen + l < 7600u) { bcopy(line, fDgRep + fDgRepLen, l); fDgRepLen += l; fDgRep[fDgRepLen] = 0; }
+}
+void RageLTDevice::dgPublishReport(void) { if (fDgRep && fDgRepLen) setProperty("RQdgReport", fDgRep); }
 
 void RageLTDevice::dgOp(uint32_t kind, uint32_t a, uint32_t b, uint32_t c)
 {
@@ -683,7 +700,7 @@ void RageLTDevice::dgAfterReset(void)
     if (!ok) DGLOG("RageLT: DIAG RECOVER: none of the steps brought the engine back\n");
 #undef DG_STEP
     dgPioProbe();
-    if (n <= 3u) dgSnapshot("after the recovery attempts", false);
+    if (n <= 3u) { dgSnapshot("after the recovery attempts", false); dgPublishReport(); }
     eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);
 }
 
