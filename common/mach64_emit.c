@@ -56,6 +56,7 @@ void m64_emit_state(m64_cmdbuf *cb, const m64_state *st)
             m64_reg(cb, tex_reg,           st->tex_0_off);
         }
         if (st->multitex && st->tex2_size_pitch) m64_reg(cb, MACH64_SECONDARY_TEX_OFF, st->tex2_off);
+        if (st->tex_fmt == 2u) m64_reg(cb, MACH64_CI_SEED_PSEUDO, st->ci_seed);
         m64_reg(cb, MACH64_TEX_SIZE_PITCH, st->tex_size_pitch | (st->multitex ? st->tex2_size_pitch : 0u));
         /* Force a texture-cache flush: write TEX_CNTL with the flush bit CLEAR
          * then SET, so the 0->1 edge fires a fresh fetch every textured draw

@@ -28,6 +28,7 @@ static void fill(const char *pat, uint32_t lg)
     }
     if (!strcmp(pat, "argb")) for (k = 0; k < n && k * 4 + 3 < TB; k++) { tex[4*k] = (unsigned char)k; tex[4*k+1] = (unsigned char)(2*k); tex[4*k+2] = (unsigned char)(3*k); tex[4*k+3] = 255; }
 }
+static uint32_t g_toff_add;   /* byte offset added to the texture block for the next probe draw (env SD for the seed, ID for the index texture in map mode) */
 static int probe(uint32_t fmt, uint32_t lg, uint32_t op, uint32_t idx, uint32_t data, uint32_t *r740, uint32_t *r77c, int draw_prefill)
 {
     kern_return_t kr;
@@ -35,7 +36,7 @@ static int probe(uint32_t fmt, uint32_t lg, uint32_t op, uint32_t idx, uint32_t 
         memset(dst, 0xA5, TB);
         if (ragegl_vwrite(c, dstOff, dst, TB, 0)) { printf("vwrite dst failed\n"); return -1; }
     }
-    kr = RGL_CALL(RAGE_GL_TEX_PROBE, 4, 2, texOff, dstOff, (fmt & 15u) | (lg << 4) | (op << 8) | (idx << 16) | ((g_rep - 1) << 24), data, r740, r77c);
+    kr = RGL_CALL(RAGE_GL_TEX_PROBE, 4, 2, texOff + g_toff_add, dstOff, (fmt & 15u) | (lg << 4) | (op << 8) | (idx << 16) | ((g_rep - 1) << 24), data, r740, r77c);
     if (kr) { printf("TEX_PROBE failed 0x%x (0xe00002c2 bad arg, 0xe00002e2 not ready, 0xe00002d6 timeout/engine reset, 0xe00002c7 unsupported = kext lacks RAGE_DEBUG_ENGTEST)\n", (unsigned)kr); return -1; }
     if (op & 4u) if (ragegl_vread(c, dstOff, dst, TB, 0)) { printf("vread failed\n"); return -1; }
     return 0;
@@ -52,7 +53,9 @@ int main(int argc, char **argv)
     uint32_t r740, r77c, gen, feat, end, fl, epoch; const char *mode = argc > 1 ? argv[1] : "regs";
     if (ragegl_open(&c)) { printf("cannot open the GL client\n"); return 99; }
     if (ragegl_info(c, &gen, &feat, &end, &fl)) { printf("info failed\n"); return 98; }
-    if (RGL_CALL(RAGE_GL_ALLOC, 2, 2, TB, 4096u, &texOff, &epoch) || RGL_CALL(RAGE_GL_ALLOC, 2, 2, TB, 4096u, &dstOff, &epoch)) { printf("alloc failed\n"); return 97; }
+    if (0) {}
+    if (RGL_CALL(RAGE_GL_ALLOC, 2, 2, TB, 4096u, &dstOff, &epoch) || RGL_CALL(RAGE_GL_ALLOC, 2, 2, 2u * TB, 4096u, &texOff, &epoch)) { printf("alloc failed\n"); return 97; }
+    if (getenv("SHOWOFF")) printf("texOff 0x%x dstOff 0x%x\n", (unsigned)texOff, (unsigned)dstOff);
     if (!strcmp(mode, "regs")) {
         if (probe(0, 4, 0, 0, 0, &r740, &r77c, 0)) return 1;
         printf("TEX_PALETTE_INDEX(0x740)=0x%08x  TEX_PALETTE(0x77c)=0x%08x\n", (unsigned)r740, (unsigned)r77c);
@@ -73,13 +76,41 @@ int main(int argc, char **argv)
         if (op & 4u) show(lg);
     } else if (!strcmp(mode, "map") && argc >= 3) {   /* map SEEDLG: seed the cache with a 2^SEEDLG square RGB565 texture whose texel t = t, then draw a 16x16 CI8 texture whose texel (x,y) = 16y+x and print, per index, the 565 value that came out */
         uint32_t sl = (uint32_t)strtoul(argv[2], 0, 0), x, y, txor = argc > 3 ? (uint32_t)strtoul(argv[3], 0, 0) : 0u; static unsigned char idxtex[TB];
-        fill(getenv("SEEDPAT") ? getenv("SEEDPAT") : (argc > 4 ? "u32" : "u16"), sl); if (ragegl_vwrite(c, texOff, tex, TB, 0)) return 1;
-        if (probe(argc > 4 ? 6u : 4u, sl, txor ? 36u : 4u, txor >> 24, 0, &r740, &r77c, 1)) return 1;
+        fill(getenv("SEEDPAT") ? getenv("SEEDPAT") : (argc > 4 ? "u32" : "u16"), sl); g_toff_add = getenv("SD") ? (uint32_t)strtoul(getenv("SD"), 0, 0) : 0u; if (ragegl_vwrite(c, texOff + g_toff_add, tex, TB - 0x2000, 0)) return 1;
+        if (probe(argc > 4 ? 6u : 4u, sl, (txor ? 36u : 4u) | (getenv("SEEDMASK") ? 128u : 0u), txor >> 24, 0, &r740, &r77c, 1)) return 1;
         for (x = 0; x < 256; x++) idxtex[x] = (unsigned char)x; memset(idxtex + 256, 0, TB - 256);
-        if (ragegl_vwrite(c, texOff, idxtex, TB, 0)) return 1;
+        g_toff_add = getenv("ID") ? (uint32_t)strtoul(getenv("ID"), 0, 0) : 0u; if (ragegl_vwrite(c, texOff + g_toff_add, idxtex, TB - 0x2000, 0)) return 1;
         if (probe(2, 4, (txor ? 36u : 4u) | (getenv("AEN") ? 64u : 0u), txor >> 24, 0x40000000u, &r740, &r77c, 1)) return 1;
         if (getenv("AEN")) { for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf(" %02x", dst[(y * 64 + x) * 4 + 3]); printf("\n"); } return 0; }
         for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) { const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3; printf(" %4u", (unsigned)((r5 << 11) | (g6 << 5) | b5)); } printf("\n"); }
+    } else if (!strcmp(mode, "pal")) {   /* pal: build a 32x32 ARGB8888 seed so CI8 entry c = a chosen RGB565 value (seed texel T(c) = 4c + 2*((c>>3)&1) holds it in its low 16 bits), draw it (SEEDMASK=1: write mask 0), draw a CI8 index ramp, compare all 256 entries */
+        static unsigned char idxtex[TB]; uint16_t want[256]; uint32_t ci, bad = 0, x, y; int seedw = getenv("SEEDMASK") != 0;
+        memset(tex, 0, TB);
+        for (ci = 0; ci < 256; ci++) {
+            uint32_t T = 4 * ci + 2 * ((ci >> 3) & 1), v = (uint32_t)((ci * 2654435761u) >> 16) & 0xffffu;
+            want[ci] = (uint16_t)v; tex[T * 4] = (unsigned char)v; tex[T * 4 + 1] = (unsigned char)(v >> 8);
+        }
+        { int rep, nrep = getenv("REP") ? atoi(getenv("REP")) : 1; for (rep = 0; rep < nrep; rep++) { bad = 0;
+        if (ragegl_vwrite(c, texOff, tex, TB, 0)) return 1;
+        if (probe(6u, 5, 4u | (seedw ? 128u : 0u), 0, 0, &r740, &r77c, 1)) return 1;
+        for (x = 0; x < 256; x++) idxtex[x] = (unsigned char)x; memset(idxtex + 256, 0, TB - 256);
+        if (ragegl_vwrite(c, texOff, idxtex, TB, 0)) return 1;
+        if (probe(2, 4, 4u | (getenv("CIX") ? 64u : 0u), 0, getenv("CIX") ? (uint32_t)strtoul(getenv("CIX"), 0, 0) : 0u, &r740, &r77c, 1)) return 1;
+        for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3, got = (r5 << 11) | (g6 << 5) | b5, w = want[y * 16 + x], wq = (((w >> 11) & 31) << 11) | (((w >> 5) & 63) << 5) | (w & 31); if (got != wq) { if (bad < 8) printf("entry %u: got %04x want %04x\n", y * 16 + x, got, wq); bad++; } }
+        printf("pal round %d: %u of 256 entries wrong\n", rep, bad); } }
+    } else if (!strcmp(mode, "pal2")) {   /* the driver's arrangement: index texture at +0, 4 KB-aligned seed at +0x1000, both written ONCE; then REP rounds of (seed draw, index draw).  PF=1: CPU-prefill the destination before each draw (the probe default) */
+        static unsigned char seedb[4096], idxb[4096]; uint16_t want[256]; uint32_t ci, bad, x, y; int rep, nrep = getenv("REP") ? atoi(getenv("REP")) : 4, pf = getenv("PF") != 0;
+        memset(seedb, 0, sizeof seedb); memset(idxb, 0, sizeof idxb);
+        for (ci = 0; ci < 256; ci++) { uint32_t T = 4 * ci + 2 * ((ci >> 3) & 1), v = (uint32_t)((ci * 2654435761u) >> 16) & 0xffffu; want[ci] = (uint16_t)v; seedb[T * 4] = (unsigned char)v; seedb[T * 4 + 1] = (unsigned char)(v >> 8); idxb[ci] = (unsigned char)ci; }
+        g_toff_add = 0; if (ragegl_vwrite(c, texOff, idxb, 4096, 0)) return 1;
+        g_toff_add = 0x1000; if (ragegl_vwrite(c, texOff + 0x1000, seedb, 4096, 0)) return 1;
+        for (rep = 0; rep < nrep; rep++) {
+            g_toff_add = 0x1000; if (probe(6u, 5, 4u | 128u, 0, 0, &r740, &r77c, pf)) return 1;
+            g_toff_add = 0; if (probe(2, 4, 4u | (getenv("CIX") ? 64u : 0u), 0, getenv("CIX") ? (uint32_t)strtoul(getenv("CIX"), 0, 0) : 0u, &r740, &r77c, getenv("NOPFC") ? 0 : 1)) return 1;
+            bad = 0;
+            for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3, got = (r5 << 11) | (g6 << 5) | b5, w = want[y * 16 + x]; if (((w ^ got) & 0xf7df) && ((got ^ w) != 0)) bad++; }
+            printf("pal2 round %d: %u of 256 entries wrong (r740 %u)\n", rep, bad, (unsigned)r740);
+        }
     } else { printf("usage: tex_probe regs | sweep [lg] [pattern] | raw FMT LG OP IDX DATA [pattern]\n"); return 2; }
     ragegl_free(c, texOff); ragegl_free(c, dstOff); ragegl_close(c);
     return 0;

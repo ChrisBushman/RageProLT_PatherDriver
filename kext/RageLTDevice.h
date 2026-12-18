@@ -24,6 +24,7 @@ struct rage_ctx {
     uint32_t sc_l, sc_r, sc_t, sc_b;
     uint32_t z_off, z_pitch, z_set;
     uint32_t epoch;                    /* reclaim epoch: bumped whenever another context reclaims one of this owner's texture blocks (qe-vram-reclaim-design.md 3.3) */
+    uint32_t ci_seed;                                   /* colour-index batches: VRAM offset of the palette seed texture (texture record 12; 0 = none) */
     uint32_t tex_off[12], tex_set, tex_fmt, tex2_fmt;   /* TEX_0..10_OFF, SECONDARY_TEX_OFF (index 11); tex_set = bitmask of bound ones; texel formats (DP_PIX_WIDTH) */
 };
 #define RAGE_MAX_CTX 16u

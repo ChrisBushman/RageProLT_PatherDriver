@@ -91,6 +91,7 @@ typedef struct {
     /* Texel datatype of the primary / secondary map (DP_PIX_WIDTH SCALE_PIX_WIDTH [31:28] / COMPOSITE_PIX_WIDTH [7:4]): 6 ARGB8888, 4 RGB565, 3 ARGB1555,
      * 15 ARGB4444.  0 = leave dp_pix_width as is (ARGB8888). */
     uint32_t tex_fmt, tex2_fmt;
+    uint32_t ci_seed;         /* tex_fmt 2 (colour index): VRAM offset of the palette seed texture, carried to the kext through the pseudo register MACH64_CI_SEED_PSEUDO */
 } m64_state;
 
 void m64_cb_init(m64_cmdbuf *cb, uint32_t *storage, size_t cap_dwords);

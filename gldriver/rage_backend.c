@@ -188,6 +188,7 @@ static void rt_build(void)
         if (r == MACH64_DP_PIX_WIDTH) c = 1;
         else if (r >= MACH64_TEX_0_OFF && r <= MACH64_TEX_0_OFF + 40u) c = 2;
         else if (r == MACH64_SECONDARY_TEX_OFF) c = 3;
+        else if (r == MACH64_CI_SEED_PSEUDO) c = 5;
         else if (r == MACH64_DST_OFF_PITCH || r == MACH64_Z_OFF_PITCH || r == MACH64_SC_LEFT_RIGHT || r == MACH64_SC_TOP_BOTTOM || r == MACH64_SRC_CNTL) c = 4;
         rt_class[r >> 2] = c;
     }
@@ -226,6 +227,7 @@ int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
                 if (cls == 1u) { if (v >> 28) tfmt = v >> 28; if ((v >> 4) & 0xfu) tfmt2 = (v >> 4) & 0xfu; }   /* the last TEXTURED state's formats: an untextured state carries none */                                         /* kernel owns the width; texel formats go via SET_TEXTURE */
                 else if (cls == 2u) { if (ntex < 12u) { tex[2 * ntex] = (reg - MACH64_TEX_0_OFF) >> 2; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }   /* sent with the submit */
                 else if (cls == 3u) { if (ntex < 12u) { tex[2 * ntex] = 11u; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }
+                else if (cls == 5u) { if (ntex < 12u && v) { tex[2 * ntex] = 12u; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }   /* colour-index palette seed: texture record 12 */
                 else b->dropped++;
                 continue;
             }

@@ -194,7 +194,7 @@ IOReturn RageLTDevice::setZBuffer(uint32_t owner, uint32_t off, uint32_t pitch_p
 IOReturn RageLTDevice::setTexture(uint32_t owner, uint32_t index, uint32_t off, uint32_t fmt)
 {
     struct rage_ctx *c; IOReturn rc = kIOReturnBadArgument;
-    if (index > 11u || !(fmt == 0 || fmt == 3 || fmt == 4 || fmt == 6 || fmt == 7 || fmt == 8 || fmt == 9 || fmt == 11 || fmt == 12 || fmt == 15)) return rc;
+    if (index > 11u || !(fmt == 0 || fmt == 3 || fmt == 4 || fmt == 2 || fmt == 6 || fmt == 7 || fmt == 8 || fmt == 9 || fmt == 11 || fmt == 12 || fmt == 15)) return rc;
     IOLockLock(fLock);
     c = ctxFor(owner, false);
     if (c) {
@@ -222,12 +222,13 @@ IOReturn RageLTDevice::setTextures(uint32_t owner, const uint32_t *rec, uint32_t
     if (c) {
         for (k = 0; k < n; k++) {                                                      /* as setTexture(owner, index, off, 0) */
             uint32_t index = rec[2 * k], off = rec[2 * k + 1];
+            if (index == 12u) { if (off == 0xffffffffu) c->ci_seed = 0; else if (!(off & 7u) && rage_vram_owns(&fVram, off, 4096u, owner)) c->ci_seed = off; continue; }      /* the colour-index palette seed texture */
             if (index > 11u) continue;
             if (off == 0xfffffffeu) continue;
             if (off == 0xffffffffu) c->tex_set &= ~(1u << index);
             else if (!(off & 7u) && rage_vram_owns(&fVram, off, 8u, owner)) { c->tex_off[index] = off; c->tex_set |= 1u << index; }
         }
-        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) c->tex_fmt = tfmt;     /* 6 (ARGB8888) is a format like any other: the stored value is sticky, so skipping it left the previous 16-bit texture's format in force for the next ARGB8888 texture */
+        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 2 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) c->tex_fmt = tfmt;     /* 6 (ARGB8888) is a format like any other: the stored value is sticky, so skipping it left the previous 16-bit texture's format in force for the next ARGB8888 texture */
         if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) c->tex2_fmt = tfmt2;
     }
     IOLockUnlock(fLock);
@@ -298,6 +299,20 @@ IOReturn RageLTDevice::submitBatch(uint32_t owner, const uint32_t *pairs, uint32
 /* Validate + bind textures + submit in ONE lock hold (qe-vram-reclaim-design.md 3.3).  The check and the bind used to be two lock holds with the submit
  * a third, and their results were ignored: a texture block reclaimed in between drew with a stale or missing binding and nobody knew.  Now, if the owner's
  * epoch moved or any offset is no longer owned, NOTHING is bound or submitted and *status tells the caller (RAGE_SUBMIT_STALE | failed-index mask). */
+#if RAGE_DEBUG_ENGTEST
+static void ci_pal_log(volatile uint8_t *regs, const char *what)
+{
+    static uint32_t n = 0; uint32_t i, z = 0, sum = 0, v[8];
+    if (n++ >= 12u) return;
+    for (i = 0; i < 256u; i++) { uint32_t e; eng_wq(regs, 0x740, i); e = eng_rd(regs, 0x77c); if (!e) z++; sum += e * (i + 1u); if (i < 8u) v[i] = e; }
+    IOLog("RageCI: pal %s: zero %u sum %08x e0..7 %08x %08x %08x %08x %08x %08x %08x %08x\n", what, z, sum, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+}
+
+#else
+#define ci_pal_log(r, w) ((void)0)
+#endif
+uint32_t g_rage_ci_dbg = 0;      /* debug knob (RAGE_GL_CONFIG key 30, RAGE_DEBUG_ENGTEST builds): bit3 no seed draw, bit10 log the palette RAM readback */
+
 IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint32_t npairs, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status)
 {
     uint32_t i, seq, k, bad = 0, stale = 0; IOReturn rc; struct rage_ctx c;
@@ -317,29 +332,47 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
         if (epoch != RAGE_EPOCH_ANY && p->epoch != epoch) stale = 1;
         for (k = 0; k < ntex; k++) {                               /* an unbind (0xffffffff) and a format-only record (0xfffffffe) never fail */
             uint32_t index = tex[2 * k], off = tex[2 * k + 1];
-            if (index > 11u || off == 0xfffffffeu || off == 0xffffffffu) continue;
-            if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << index;
+            if (index > 12u || off == 0xfffffffeu || off == 0xffffffffu) continue;
+            if ((off & 7u) || !rage_vram_owns(&fVram, off, index == 12u ? 4096u : 8u, owner)) bad |= 1u << index;
         }
         if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
         ++fBindClock; { AbsoluteTime bt; clock_get_uptime(&bt); absolutetime_to_nanoseconds(bt, &fLastBindNs); }
         for (k = 0; k < ntex; k++) {                               /* same effect as setTextures, plus the age stamp the reclaim planner reads */
             uint32_t index = tex[2 * k], off = tex[2 * k + 1];
-            if (index > 11u || off == 0xfffffffeu) continue;
+            if (index > 12u || off == 0xfffffffeu) continue;
+            if (index == 12u) { p->ci_seed = off == 0xffffffffu ? 0u : off; if (off != 0xffffffffu) (void)rage_vram_touch(&fVram, off, owner, fBindClock); continue; }
             if (off == 0xffffffffu) p->tex_set &= ~(1u << index);
             else { p->tex_off[index] = off; p->tex_set |= 1u << index; (void)rage_vram_touch(&fVram, off, owner, fBindClock); }
         }
-        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) p->tex_fmt = tfmt;
+        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 2 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) p->tex_fmt = tfmt;
         if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) p->tex2_fmt = tfmt2;
         if (!npairs) { IOLockUnlock(fLock); return kIOReturnSuccess; }
         c = *p;
     }
     logEvent(RAGE_EV_BATCH, owner, npairs, pairs[0], pairs[1], 0, 0);
-    if (dmaActive() && npairs + 8u <= 8192u + 8u) {
+    const bool ci = (tfmt ? tfmt : c.tex_fmt) == 2u && c.ci_seed;      /* a batch without a state block draws with the format the context already holds */
+    if (!ci && dmaActive() && npairs + 8u <= 8192u + 8u) {         /* colour-index batches (datatype 2) go out by programmed I/O: any bus-master stream, or a draw in between, loses the palette in the texture cache */
         rc = dmaSubmit(&c, pairs, npairs);
         if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }   /* returns without waiting: the next engine operation drains */
         IOLockUnlock(fLock); return rc;
     }
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    if (ci) {                                         /* load the palette: the seed draw, immediately before the batch, under the same lock */
+        uint32_t dpw = c.tgt_bpp == 2 ? (c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565) : RAGE_PIXW_8888;
+#if RAGE_DEBUG_ENGTEST
+        if (g_rage_ci_dbg & 8u) goto no_seed;                          /* debug knob (RAGE_GL_CONFIG key 30): bit3 skip the seed draw, bit10 log the texture-cache RAM readback (TEX_PALETTE_INDEX/TEX_PALETTE) around it */
+#endif
+        g_eng_texquad_wmask = 0u;
+        rc = eng_texquad(fRegs, dpw, c.tgt_off, c.tgt_pitch, 6u, c.ci_seed, 5u, 0, 0, 128, 128, 0, 0, 32 * 256, 32 * 256, (127u << 16), (127u << 16), RAGE_SCALE3D_TEX_NEAREST, 0u) ? kIOReturnTimeout : kIOReturnSuccess;
+        g_eng_texquad_wmask = 0xffffffffu;
+#if RAGE_DEBUG_ENGTEST
+        if ((g_rage_ci_dbg & 1024u) && !eng_wait_idle(fRegs)) ci_pal_log(fRegs, "after seed");
+#endif
+        if (rc || eng_wait_idle(fRegs)) { (void)eng_reset(fRegs, 1); IOLockUnlock(fLock); return kIOReturnTimeout; }
+    }
+#if RAGE_DEBUG_ENGTEST
+no_seed:
+#endif
     eng_prologue(fRegs, &c);
     for (i = 0; i < npairs; i++) {
         uint32_t reg = pairs[2 * i], val = pairs[2 * i + 1];
@@ -348,6 +381,9 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
     }
     seq = ++fFenceSubmitted;
     rc = waitFence(seq);
+#if RAGE_DEBUG_ENGTEST
+    if (ci && (g_rage_ci_dbg & 1024u)) ci_pal_log(fRegs, "after batch");
+#endif
    
     IOLockUnlock(fLock);
     return rc;

@@ -36,6 +36,7 @@
 #define MACH64_SCALE_3D_CNTL    0x05fc  /* blend/fog/tex-func/dither      */
 #define MACH64_TEX_0_OFF        0x05c0  /* primary texture base           */
 #define MACH64_SECONDARY_TEX_OFF 0x0778
+#define MACH64_CI_SEED_PSEUDO    0x077c   /* TEX_PALETTE: never written to the chip.  A colour-index batch carries the VRAM offset of its palette seed texture here; the client turns it into texture record 12 and the kext runs the seed draw (docs/re-notes/texture-formats.md) */
 #define MACH64_TEX_SIZE_PITCH   0x0770
 #define MACH64_TEX_CNTL         0x0774  /* LOD/tiling/clamp               */
 #define MACH64_DP_PIX_WIDTH     0x06d0

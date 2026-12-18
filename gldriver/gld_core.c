@@ -446,6 +446,7 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
         }
         __builtin_memcpy(p->tsig, sig, sizeof sig); p->tsig_valid = 1;
     }
+    if (p->hw.textured && p->hw.tex_fmt == 2u && p->batch.n == 0) p->dirty |= MACH64_DIRTY_STATE;   /* the kext's palette seed draw (before every colour-index batch) rewrites the draw registers: begin each such batch with the full state */
     if (p->dirty & MACH64_DIRTY_STATE) { m64_emit_state(&p->batch, &p->hw); p->dirty &= ~MACH64_DIRTY_STATE; }
     p->batch.multitex = p->hw.textured && p->hw.multitex;
     /* Normalise the perspective W so the triangle's largest is 1.0: S,T are raw and the engine computes interp(S*W)/interp(W), so a common scale leaves

@@ -311,6 +311,7 @@ IOReturn RageLTGLClient::selConfig(uint32_t key, uint32_t value)
 {
     if (!fDev) return kIOReturnNotAttached;
 #if RAGE_DEBUG_ENGTEST
+    if (key == 30) { extern uint32_t g_rage_ci_dbg; g_rage_ci_dbg = value; return kIOReturnSuccess; }
     if (key == 20) { fDev->simEvent(value & 0xffu, value >> 8); return kIOReturnSuccess; }          /* debug: inject a framebuffer notification (event | info << 8), e.g. 3|1<<8 = system will sleep */
 #endif
     if (key == 9 || key == 10) { fDev->vsyncConfig(key, value); return kIOReturnSuccess; }   /* v-sync experiment */

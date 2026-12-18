@@ -194,6 +194,7 @@ static inline void eng_vertex(volatile uint8_t *regs, int slot, int32_t x, int32
     eng_wq(regs, b + 0x0c, 0); eng_wq(regs, b + 0x10, 0); eng_wq(regs, b + 0x14, 0xffffffffu);   /* SPEC, Z, ARGB white (modulate = identity) */
     eng_wq(regs, b + 0x18, (((uint32_t)x & 0xffffu) << 16) | ((uint32_t)y & 0xffffu));          /* X_Y last: latches the slot */
 }
+static uint32_t g_eng_texquad_wmask = 0xffffffffu;   /* DP_WRITE_MASK for eng_texquad (texture-palette seed draws use 0: texels are fetched, no pixel is written) */
 static inline int eng_texquad(volatile uint8_t *regs, uint32_t dst_pixw, uint32_t dst_off, uint32_t dst_pitch, uint32_t tex_fmt, uint32_t tex_off, uint32_t wl,
                               int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t u0, int32_t v0, int32_t u1, int32_t v1,
                               uint32_t sc_lr, uint32_t sc_tb, uint32_t scale3d, uint32_t tex_cntl_xor)
@@ -215,7 +216,7 @@ static inline int eng_texquad(volatile uint8_t *regs, uint32_t dst_pixw, uint32_
     eng_wq(regs, MACH64_DST_OFF_PITCH, ((dst_pitch / 8u) << 22) | (dst_off >> 3));
     eng_wq(regs, MACH64_SC_LEFT_RIGHT, sc_lr);
     eng_wq(regs, MACH64_SC_TOP_BOTTOM, sc_tb);
-    eng_wq(regs, MACH64_DP_WRITE_MASK, 0xffffffffu);
+    eng_wq(regs, MACH64_DP_WRITE_MASK, g_eng_texquad_wmask);
     eng_wq(regs, MACH64_CLR_CMP_CNTL, 0);
     eng_wq(regs, MACH64_DP_MIX, MACH64_DP_MIX_SS);
     eng_wq(regs, MACH64_DP_SRC, MACH64_DP_SRC_3D);

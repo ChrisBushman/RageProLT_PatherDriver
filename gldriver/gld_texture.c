@@ -50,6 +50,8 @@ typedef struct {
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
     uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
     uint32_t cpu_retry;                    /* binds left before the next attempt to get VRAM for a cpu_only slot */
+    uint32_t seed_off, ph1, ph2;           /* colour-index (hwfmt 2) texture: VRAM offset of its 32x32 ARGB8888 palette seed texture (inside the same block, after the levels), and the hash of the palette it was built from */
+    uint16_t pal[256];                     /* colour-index texture: the palette as RGB565 (what the chip's texel cache holds after the seed draw) */
     uint32_t pinned;                       /* a reclaim replay is running and the batch being replayed refers to this slot's block: never an eviction victim */
 } mach64_tex_slot;
 static mach64_tex_slot g_slots[MACH64_TEX_SLOTS];
@@ -528,6 +530,41 @@ static void tex_invalidate_rows(uint32_t src, uint32_t rowbytes, uint32_t pitchb
     }
     __asm__ volatile("sync" : : : "memory");
 }
+
+/* ---- Native colour-index textures (hardware datatype 2, docs/re-notes/texture-formats.md).  The indices are stored one byte per texel; the palette lives in the chip's texture cache,
+ * which an ordinary textured draw fills.  The kext draws a 32x32 ARGB8888 "seed" texture (kept in the same VRAM block, 4 KB aligned: the cache is indexed by address bits [11:2]) with
+ * DP_WRITE_MASK 0 immediately before every batch that samples a CI8 texture, under the same lock and in programmed I/O (a bus-master stream or another draw in between loses the palette).
+ * Entry c is the low 16 bits (RGB565) of seed texel 4c + 2*((c>>3)&1).  The batch names the seed through the pseudo register MACH64_CI_SEED_PSEUDO (texture record 12). ---- */
+#define CI_SEED_BYTES 4096u
+typedef struct { uint32_t w, h, src, fmt, type, bytes; } ci_lvl;
+static uint32_t g_noci[32]; static uint32_t g_nnoci;      /* textures that were once bound together with a second unit: the chip has one cache, so they are stored expanded from then on */
+static int noci_has(uint32_t key) { uint32_t i; for (i = 0; i < g_nnoci && i < 32u; i++) if (g_noci[i] == key) return 1; return 0; }
+static void noci_add(uint32_t key) { if (!noci_has(key)) g_noci[g_nnoci++ & 31u] = key; }
+static int ci_opaque(const unsigned char *pl) { uint32_t i; for (i = 0; i < 256u; i++) if (pl[i * 4u + 3u] != 0xffu) return 0; return 1; }   /* RGBA8 palette: no entry with alpha */
+static void ci_build_pal(const unsigned char *pl, uint32_t be, uint16_t *pal)
+{
+    uint32_t i;
+    for (i = 0; i < 256u; i++) { const unsigned char *e = pl + i * be; pal[i] = (uint16_t)(((e[0] >> 3) << 11) | ((e[1] >> 2) << 5) | (e[2] >> 3)); }
+}
+static int ci_seed_write(const mach64_tex_slot *sl)
+{
+    uint32_t seed[CI_SEED_BYTES / 4u], c;
+    memset(seed, 0, sizeof seed);
+    for (c = 0; c < 256u; c++) seed[4u * c + 2u * ((c >> 3) & 1u)] = sl->pal[c];
+    { int rc = rgb_upload2(g_cur, sl->seed_off, seed, CI_SEED_BYTES, 2); uint32_t fence = 0; if (!rc) (void)rgb_readback2(g_cur, sl->seed_off, &fence, 4, 2u); return !rc; }   /* the readback waits for the upload: the kext's seed draw must find the texels in VRAM */
+}
+/* Expand colour-index levels through the palette to RGB (be 3) / RGBA (be 4) bytes. */
+static int ci_expand_levels(ci_lvl *lvl, int nlevels, unsigned char **dec_bufs, const unsigned char *pl, uint32_t be)
+{
+    int L;
+    for (L = 0; L < nlevels; L++) {
+        uint32_t n = lvl[L].w * lvl[L].h, i, k; const unsigned char *ix = (const unsigned char *)(uintptr_t)lvl[L].src; unsigned char *d = (unsigned char *)malloc((size_t)n * be);
+        if (!d) return 0;
+        for (i = 0; i < n; i++) for (k = 0; k < be; k++) d[i * be + k] = pl[(uint32_t)ix[i] * be + k];
+        lvl[L].src = (uint32_t)(uintptr_t)d; lvl[L].fmt = be == 3u ? 0x1907u : 0x1908u; free(dec_bufs[L]); dec_bufs[L] = d;
+    }
+    return 1;
+}
 static int mach64_upload_core(gld_context *ctx, void *texobj);
 static int g_in_settle;
 /* Every upload can notice a reclaim (ALLOC returns the epoch).  If it dropped a texture the PENDING batch already refers to, settle it now, before the current draw records
@@ -544,12 +581,13 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     mach64_priv *p = MACH64_PRIV(ctx);
     g_cur = &p->rb;
     const unsigned char *t = (const unsigned char *)texobj;
-    struct { uint32_t w, h, src, fmt, type, bytes; } lvl[12]; uint32_t ypitch[12] = { 0 }, uprows[12] = { 0 }, st_src[12] = { 0 }, st_w[12] = { 0 }, st_h[12] = { 0 }, st_pitch[12] = { 0 };   /* st_*: a video level uploaded straight from the application's rows (RAGE_GL_VRAM_WRITE_ROWS), no padded copy */   /* ypitch[L] != 0: YCbCr level still in the application's padded rows (row length in texels); tightened only when a path needs it */
+    ci_lvl lvl[12]; uint32_t ypitch[12] = { 0 }, uprows[12] = { 0 }, st_src[12] = { 0 }, st_w[12] = { 0 }, st_h[12] = { 0 }, st_pitch[12] = { 0 };   /* st_*: a video level uploaded straight from the application's rows (RAGE_GL_VRAM_WRITE_ROWS), no padded copy */   /* ypitch[L] != 0: YCbCr level still in the application's padded rows (row length in texels); tightened only when a path needs it */
     uint32_t state, base_lod, total, cur, hwfmt, bpt;
     const unsigned char *s;
     mach64_tex_slot *slot;
     int nlevels = 0, L, pre_used = 0, cpu_only = 0, maxlim = 12, bclamp_s = 0, bclamp_t = 0; uint32_t bord = 0, bw0 = 0, bh0 = 0;
-    uint32_t tex_new_h1 = 0, tex_new_h2 = 0, tex_new_hl = 0;   /* hash of the image being uploaded (stored in the slot on success) */
+    uint32_t tex_new_h1 = 0, tex_new_h2 = 0, tex_new_hl = 0;
+    int ci_try = 0, ci_native = 0; const unsigned char *ci_pl = 0; uint32_t ci_be = 0, ci_ph1 = 0, ci_ph2 = 0;   /* colour-index texture stored natively (hardware datatype 2) */   /* hash of the image being uploaded (stored in the slot on success) */
     int rect = 0, wmode_s = 0, wmode_t = 0; float wscale_s = 1.0f, wscale_t = 1.0f, wbias_s = 0.0f, wbias_t = 0.0f; unsigned char *mir_bufs[12] = { 0 }, *dec_bufs[12] = { 0 };
 
     if (!t) return 0;
@@ -603,6 +641,13 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                     fprintf(f, "SPHIST src %p bytes %u (w*h*4 = %u) dec %p upload %u px %u nonzero b0..b3 %u %u %u %u  ff b0..b3 %u %u %u %u\n", src, nbyt, lvl[0].w * lvl[0].h * 4u, (void *)dec_bufs[0], ntl, n, nzb[0], nzb[1], nzb[2], nzb[3], ffb[0], ffb[1], ffb[2], ffb[3]); }
                 fclose(f); ntl++; } } }
     for (L = 0; L < nlevels; L++) if (ypitch[L]) tex_invalidate_rows(lvl[L].src, lvl[L].w * 2u, ypitch[L] * 2u, lvl[L].h);   /* video frames: drop cached lines of the previous picture before the CPU reads them */
+    if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && lvl[0].w >= 4u) {      /* colour index: stored as indices if the palette has no alpha, the wrap is not CLAMP_TO_BORDER (needs a colour) and the texture never shared the chip with a second unit */
+        uint32_t be = pal_info(s, &ci_pl), wp = *(const uint32_t *)(s + 0x10);
+        static int native_ok = -1; if (native_ok < 0) native_ok = getenv("RAGE_NATIVE_CI8") != 0;       /* OPT-IN: the kext's palette seed works for the first colour-index batch of a context only (docs/re-notes/texture-formats.md, "CI8 in the driver") */
+        if (native_ok && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || ci_opaque(ci_pl))) {
+            ci_try = ci_native = 1; ci_be = be; tex_hash(ci_pl, 256u * be, &ci_ph1, &ci_ph2);
+        }
+    }
     /* Unchanged re-upload of a resident texture: nothing to do. */
     {   uint32_t h1 = 0, h2 = 0, hl = 0, k; mach64_tex_slot *ex;
         {
@@ -612,29 +657,32 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 else tex_hash((const unsigned char *)(uintptr_t)lvl[k].src, nb, &a1, &a2);
                 h1 = (h1 * 31u) ^ a1; h2 = (h2 * 31u) ^ a2; hl += nb;
             }
-            if (lvl[0].fmt == 0x1900u) { const unsigned char *pl; uint32_t be = pal_info(s, &pl), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
+            if (ci_try) h2 ^= 0x0c18c18u;                    /* native colour index: the palette is NOT part of the image hash (a palette change only rewrites the 4 KB seed) */
+            else if (lvl[0].fmt == 0x1900u) { const unsigned char *pl; uint32_t be = pal_info(s, &pl), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
             h1 ^= *(const uint32_t *)(s + 0x10) * 0x9e3779b1u; h1 ^= (*(const uint32_t *)(s + 0x1c) ^ (*(const uint32_t *)(s + 0x20) << 3) ^ (*(const uint32_t *)(s + 0x24) << 6) ^ (*(const uint32_t *)(s + 0x28) << 9)) * 0x85ebca6bu;   /* the wrap modes and border colour shape the stored image */
             h2 ^= (((uint32_t)lvl[0].type << 16) | (uint16_t)lvl[0].fmt) * 0xc2b2ae35u;   /* the source layout picks the stored format: identical bytes uploaded as another type must not be skipped as 'unchanged' (a 16-bit slot would be read as 32-bit) */
             TEX_LOCK(); ex = slot_find(tex_key(texobj));
             if (ex && ((ex->rsize && ex->owner == g_cur) || ex->cpu_only) && ex->hlen == hl && ex->h1 == h1 && ex->h2 == h2 && ex->w == lvl[0].w && ex->h == lvl[0].h && ex->nlevels == nlevels) {
-                ex->texobj = texobj; ex->tick = ++g_tick; TEX_UNLOCK();
-                return 1;
-            }
+                int pal_same = !ci_try || (ex->ph1 == ci_ph1 && ex->ph2 == ci_ph2);
+                ex->texobj = texobj; ex->tick = ++g_tick;
+                if (pal_same) { TEX_UNLOCK(); return 1; }
+                if (ex->hwfmt == 2u && ex->seed_off && ex->rsize && ex->owner == g_cur) {      /* the image is unchanged, only the palette: rewrite the seed texture, not the indices */
+                    TEX_UNLOCK();
+                    if (ex->gen == mach64_batch_gen) mach64_flush_batch(ctx);                  /* the pending batch samples the old palette */
+                    ci_build_pal(ci_pl, ci_be, ex->pal);
+                    if (ci_seed_write(ex)) { ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; p->dirty |= MACH64_DIRTY_STATE; return 1; }
+                    TEX_LOCK();                                                               /* the write failed: fall through to a full re-upload */
+                }
+                TEX_UNLOCK();
+            } else
             TEX_UNLOCK();
             tex_new_h1 = h1; tex_new_h2 = h2; tex_new_hl = hl;
         }
     }
 
-    if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u) {            /* colour-index levels: expand through the palette to RGB / RGBA bytes */
+    if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && !ci_native) {            /* colour-index levels not stored natively: expand through the palette to RGB / RGBA bytes */
         const unsigned char *pl; uint32_t be = pal_info(s, &pl);
-        if (be) {
-            for (L = 0; L < nlevels; L++) {
-                uint32_t n = lvl[L].w * lvl[L].h, i, k; const unsigned char *ix = (const unsigned char *)(uintptr_t)lvl[L].src; unsigned char *d = (unsigned char *)malloc((size_t)n * be);
-                if (!d) { int q; for (q = 0; q < 12; q++) free(dec_bufs[q]); return 0; }
-                for (i = 0; i < n; i++) for (k = 0; k < be; k++) d[i * be + k] = pl[(uint32_t)ix[i] * be + k];
-                lvl[L].src = (uint32_t)(uintptr_t)d; lvl[L].fmt = be == 3u ? 0x1907u : 0x1908u; free(dec_bufs[L]); dec_bufs[L] = d;
-            }
-        }
+        if (be && !ci_expand_levels(lvl, nlevels, dec_bufs, pl, be)) { int q; for (q = 0; q < 12; q++) free(dec_bufs[q]); return 0; }
     }
     for (L = 0; L < nlevels; L++) {          /* compressed (S3TC) levels: decode to RGBA bytes; the rest of the upload sees an ordinary GL_RGBA image */
         if (lvl[L].fmt >= 0x83F0u && lvl[L].fmt <= 0x83F3u) {
@@ -782,7 +830,8 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
         hwfmt = 6u; bpt = 4u; slot = 0;
         { mach64_tex_slot *pre; TEX_LOCK(); pre = slot_find(tex_key(texobj)); pre_used = (pre && pre->rsize && pre->owner == g_cur && pre->gen == mach64_batch_gen); TEX_UNLOCK(); }
         if (lvl[0].w >= 1) {
-            if (t0 == 0x8363u) { hwfmt = 4u; bpt = 2u; }
+            if (ci_native) { hwfmt = 2u; bpt = 1u; }                  /* colour index: 1 byte per texel, palette through the seed texture */
+            else if (t0 == 0x8363u) { hwfmt = 4u; bpt = 2u; }
             else if (t0 == 0x8033u) { hwfmt = 15u; bpt = 2u; }
             else if (t0 == 0x8034u) { hwfmt = 3u; bpt = 2u; }
             else if (f0 == 0x85B9u && (t0 == 0x85BAu || t0 == 0x85BBu)) { hwfmt = (t0 == 0x85BAu) ? 11u : 12u; bpt = 2u; }   /* GL_APPLE_ycbcr_422: 8_8_APPLE = memory [Y0 Cb Y1 Cr] = hardware datatype 11; _REV [Cb Y0 Cr Y1] = datatype 12 (which takes Y from the 2nd byte).  Established from DVD Player's AltiVec driver: its decoder writes Y Cb Y Cr and uploads it as 8_8_APPLE (this was swapped before: the colours came out wrong, red->green); tools/ragegl/ycbcr_test. */
@@ -794,9 +843,10 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
         for (attempt = 0; attempt < 2; attempt++) {
             total = 0;
             for (L = 0; L < nlevels; L++) { lvl[L].bytes = tex_align(lvl[L].w * lvl[L].h * bpt); total += lvl[L].bytes; }
+            if (ci_native) total += 2u * CI_SEED_BYTES;                       /* the seed texture, 4 KB aligned inside the block (the palette layout in the texture cache depends on its address) */
             g_evict_used = 0;
             { if (mach64_force_cpu_tex < 0) mach64_force_cpu_tex = getenv("RAGE_FORCE_CPU_TEX") != 0; slot = mach64_force_cpu_tex ? 0 : slot_alloc(tex_key(texobj), lvl[0].w, lvl[0].h, total); }   /* RAGE_FORCE_CPU_TEX=1: test knob, every texture takes the no-VRAM path */
-            if (slot || bpt == 2u || lvl[0].w < 2) break;
+            if (slot || bpt == 2u || lvl[0].w < 2 || ci_native) break;
             hwfmt = alpha0 ? 15u : 4u; bpt = 2u;                 /* heap full as ARGB8888: retry compact */
         }
     }
@@ -805,6 +855,10 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
      * pending batch bound (re-upload of a bound slot, or an eviction victim bound in this batch); a fresh region cannot be read by queued triangles. */
     if (pre_used || g_evict_used) mach64_flush_batch(ctx);
     p->dirty |= MACH64_DIRTY_STATE;   /* the upload's 2D blit clobbers engine state; the next triangle re-emits it */
+    if (!slot && ci_native) {                                       /* no VRAM for the indices: keep the texture host-side, expanded through the palette */
+        if (!ci_expand_levels(lvl, nlevels, dec_bufs, ci_pl, ci_be)) { int k; for (k = 0; k < 12; k++) { free(mir_bufs[k]); free(dec_bufs[k]); } return 0; }
+        ci_native = 0; hwfmt = 6u; bpt = 4u;
+    }
     if (!slot && hwfmt != 11u && hwfmt != 12u) {                    /* no VRAM even after reclaim and eviction: keep the texture host-side, CPU-sampled (design 3.4); never silently untextured */
         int k, video = 0; for (k = 0; k < nlevels; k++) if (ypitch[k] || st_src[k]) video = 1;
         if (!video) { slot = slot_cpu_only(tex_key(texobj)); if (slot) { cpu_only = 1; g_ncpu_slots++; } }
@@ -814,6 +868,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     slot->cpu_only = (uint32_t)cpu_only; slot->cpu_retry = CPU_RETRY_BINDS;
     if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
+    slot->seed_off = 0; slot->ph1 = ci_try ? ci_ph1 : 0u; slot->ph2 = ci_try ? ci_ph2 : 0u;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
         slot->alpha_only = (f0 == 0x1906u);        /* GL_ALPHA: no colour of its own (see the two-unit swap in bind_texture_full) */
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
@@ -881,6 +936,10 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
         cur += lvl[L].bytes;
     }
 
+    if (ci_native && !cpu_only) {                    /* the palette seed texture follows the last level in the same block */
+        slot->seed_off = (cur + CI_SEED_BYTES - 1u) & ~(CI_SEED_BYTES - 1u); ci_build_pal(ci_pl, ci_be, slot->pal);
+        if (!ci_seed_write(slot)) slot->seed_off = 0;
+    }
     p->dirty |= MACH64_DIRTY_STATE;      /* new texels -> re-emit tex state       */
     slot->h1 = tex_new_h1; slot->h2 = tex_new_h2; slot->hlen = tex_new_hl;
     { int k; for (k = 0; k < 12; k++) { if (mir_bufs[k]) rage_freelog("mir", mir_bufs[k]); if (dec_bufs[k]) rage_freelog("dec", dec_bufs[k]); free(mir_bufs[k]); free(dec_bufs[k]); } }
@@ -1329,6 +1388,16 @@ static int bind_texture_full(gld_context *ctx)
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; }
             }
         }
+        if (ub[0] && ub[1]) {                              /* two units share the chip's one texture cache: a colour-index map cannot keep its palette there, so it is re-stored expanded (once; remembered by key) */
+            int u2;
+            for (u2 = 0; u2 < 2; u2++) if (ub[u2] && ub[u2]->hwfmt == 2u && ub[u2]->texobj && !ub[u2]->cpu_only) {
+                uint32_t key2 = ub[u2]->key; void *to = ub[u2]->texobj;
+                noci_add(key2); ub[u2]->hlen = 0;
+                mach64_upload(ctx, to);
+                TEX_LOCK(); ub[u2] = slot_find(key2); TEX_UNLOCK();
+                if (ub[u2]) { ub[u2]->tick = ++g_tick; ub[u2]->gen = mach64_batch_gen; }
+            }
+        }
         bound = 0; bound2 = 0; punit = 0;
         if (ub[0]) { bound = ub[0]; bound2 = ub[1]; }
         else if (ub[1]) { bound = ub[1]; punit = 1; }
@@ -1527,6 +1596,7 @@ static int bind_texture_full(gld_context *ctx)
     p->tex_off = bound->off;
     st->multitex = mt; p->tex2_w = mt ? bound2->w : 0; p->tex2_h = mt ? bound2->h : 0;
     st->tex_fmt = bound->hwfmt; st->tex2_fmt = mt ? bound2->hwfmt : 0u;
+    st->ci_seed = (bound->hwfmt == 2u) ? bound->seed_off : 0u;
     p->tex_w   = bound->w;
     p->tex_h   = bound->h;
     p->tex_slot = bound;                 /* mach64_tex_select_lod may rebind a smaller level per triangle */
@@ -1842,6 +1912,7 @@ static void cpu_decode(const mach64_tex_slot *sl, const unsigned char *raw, uint
         case 15u: v = ((uint32_t)raw[i*2] << 8) | raw[i*2+1]; a = ((v >> 12) & 15u) * 17u; r = ((v >> 8) & 15u) * 17u; g = ((v >> 4) & 15u) * 17u; b = (v & 15u) * 17u; break;
         case 3u:  v = ((uint32_t)raw[i*2] << 8) | raw[i*2+1]; a = (v & 0x8000u) ? 255u : 0u; r = (v >> 10) & 31u; g = (v >> 5) & 31u; b = v & 31u; r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2); break;
         case 7u:  v = raw[i]; r = (v >> 5) & 7u; g = (v >> 2) & 7u; b = v & 3u; r = (r << 5) | (r << 2) | (r >> 1); g = (g << 5) | (g << 2) | (g >> 1); b = b * 85u; break;   /* RGB332, exact replication */
+        case 2u:  v = sl->pal[raw[i]]; r = (v >> 11) & 31u; g = (v >> 5) & 63u; b = v & 31u; r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2); break;   /* colour index: through the slot's RGB565 palette */
         case 8u:  case 9u:  r = g = b = raw[i]; break;
         default:  v = ((uint32_t)raw[i*4] << 24) | ((uint32_t)raw[i*4+1] << 16) | ((uint32_t)raw[i*4+2] << 8) | raw[i*4+3]; out[i] = v; continue;
         }
