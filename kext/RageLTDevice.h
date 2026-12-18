@@ -84,6 +84,20 @@ class RageLTDevice : public ATIRagePro
     void                   dgCalibrate(void);
     void                   dgDmaTimeout(const char *where, uint64_t t0ns);
     void                   dgPublishVram(void);
+    /* build 3: knobs the tester flips live (ragelt tune), the op ring, stream check, snapshots, recovery ladder */
+    uint32_t               fDgChunk, fDgSingle, fDgSettleUs, fDgBusClr, fDgBusSet;
+    uint32_t               fDgSubmits, fDgLastB, fDgOpN, fDgOps[16][4], fDgSum[2], fDgBytes[2], fDgChunkUsed[2], fDgParse[2], fDgNPk[2];
+    uint64_t               fDgT0Ns;
+    void                   dgOp(uint32_t kind, uint32_t a, uint32_t b, uint32_t c);
+    void                   dgStreamNote(volatile uint32_t *w, uint32_t n, uint32_t b, uint32_t bytes, uint32_t chunk);
+    void                   dgStreamCheck(uint32_t b, uint32_t ptr, uint32_t ringBase);
+    void                   dgSnapshot(const char *tag, bool full);
+    void                   dgDumpOps(void);
+    bool                   dgIdleNow(void);
+    void                   dgAfterReset(void);
+    void                   dgPioProbe(void);
+    void                   dgKnob(uint32_t key, uint32_t value);
+    void                   dgPublishKnobs(void);
 #endif
     bool                 fDispReserved; /* scanout + cursor block reserved in the allocator (done once, permanent) */
     struct rage_ctx      fCtx[RAGE_MAX_CTX];

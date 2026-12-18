@@ -76,7 +76,7 @@ IOReturn RageLTLogClient::selRead(uint32_t fromSeq, void *out, IOByteCount *outS
 IOReturn RageLTLogClient::selDmaCfg(uint32_t key, uint32_t value)
 {
     if (!fDev) return kIOReturnNotAttached;
-    if (key != 1u && key != 13u) return kIOReturnBadArgument;                  /* DMA command path, DMA scatter upload: nothing else is switchable from here */
+    if (key != 1u && key != 2u && key != 13u && !(key >= 20u && key <= 24u)) return kIOReturnBadArgument;      /* DMA command path / system-transfer upload / scatter upload / build-3 tuning knobs: nothing else is switchable from here */
     IOLog("RageLT: DIAG: DMA config key %u := %u (from ragelt)\n", (unsigned)key, (unsigned)value);
     fDev->dmaConfig(key, value);
     return kIOReturnSuccess;

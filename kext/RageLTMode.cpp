@@ -376,6 +376,9 @@ IOReturn RageLTDevice::vramCopyIn(uint32_t owner, uint32_t off, const uint8_t *s
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, len, owner)) {
         rc = kIOReturnSuccess;
+#if RAGE_DIAG
+        dgOp(3, off, len, 0);
+#endif
         if (fEngineLive && idleWait()) rc = kIOReturnTimeout;      /* the CPU must not touch the aperture while the engine writes it */
         else {
             volatile uint8_t *wv = fWCMap ? (volatile uint8_t *)fWCMap->getVirtualAddress() : vram;
@@ -398,6 +401,9 @@ IOReturn RageLTDevice::vramCopyRows(uint32_t owner, uint32_t off, const uint8_t 
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, (uint64_t)(nrows - 1u) * dstPitch + rowBytes, owner)) {
         rc = kIOReturnSuccess;
+#if RAGE_DIAG
+        dgOp(4, off, rowBytes * nrows, 0);
+#endif
         if (fEngineLive && idleWait()) rc = kIOReturnTimeout;      /* the CPU must not touch the aperture while the engine writes it */
         else {
             volatile uint8_t *wv = fWCMap ? (volatile uint8_t *)fWCMap->getVirtualAddress() : vram;
