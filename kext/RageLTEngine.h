@@ -17,7 +17,9 @@
 #define RAGE_R_GEN_TEST_CNTL   0x04d0          /* bit 8 GEN_GUI_RESETB: a high->low transition resets the GUI engine (RRG 4-21) */
 #define RAGE_PIXW_565          0x60040464u        /* DP_PIX_WIDTH for RGB565 (hardware-proven) */
 #define RAGE_PIXW_8888         0x60060666u        /* DP_PIX_WIDTH for ARGB8888 (the 565 value with the 4s replaced by 6s; 3D prologue value since the first 32 bpp target) */
+#ifndef RAGE_WAIT_SPINS
 #define RAGE_WAIT_SPINS        400000u            /* ~0.4 s of register reads: the bound on every wait */
+#endif                                                       /* overridable only for a test build that must provoke the timeout path */
 
 static inline uint32_t eng_rd(volatile uint8_t *regs, uint32_t r) { return OSReadLittleInt32((void *)regs, r); }
 static inline void     eng_wr(volatile uint8_t *regs, uint32_t r, uint32_t v) { OSWriteLittleInt32((void *)regs, r, v); eieio(); }
