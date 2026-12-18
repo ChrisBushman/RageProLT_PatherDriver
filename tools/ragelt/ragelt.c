@@ -61,6 +61,28 @@ int main(int argc, char **argv)
         if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, 1, on)) { fprintf(stderr, "ragelt: dma switch refused (not a diagnostic kext?)\n"); return 1; }
         printf("DMA command path %s\n", on ? "ON" : "OFF (PIO)"); return 0;
     }
+    if (!strcmp(cmd, "upload")) {       /* diagnostic kext builds only: ragelt upload dma|cpu -- texture/pixel uploads by the chip's own bus mastering (dma) or by CPU writes through the aperture (cpu) */
+        int on; if (argc < 3 || (strcmp(argv[2], "dma") && strcmp(argv[2], "cpu"))) { fprintf(stderr, "usage: ragelt upload dma|cpu\n"); return 2; }
+        on = !strcmp(argv[2], "dma");
+        if (!(c = open_log())) return 1;
+        if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, 2, on)) { fprintf(stderr, "ragelt: upload switch refused (not a diagnostic kext?)\n"); return 1; }
+        printf("texture/pixel uploads: %s\n", on ? "by system transfer (bus master)" : "by CPU writes"); return 0;
+    }
+    if (!strcmp(cmd, "tune")) {         /* diagnostic build 3: ragelt tune chunk BYTES | single 0|1 | settle US | busclr MASK | busset MASK | reset */
+        static const struct { const char *name; int key; } k[] = { { "chunk", 20 }, { "single", 21 }, { "settle", 22 }, { "busclr", 23 }, { "busset", 24 } };
+        unsigned i; int found = -1;
+        if (argc >= 3 && !strcmp(argv[2], "reset")) {
+            static const int defv[5] = { 4092, 0, 0, 0, 0 };
+            if (!(c = open_log())) return 1;
+            for (i = 0; i < 5; i++) if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, k[i].key, defv[i])) { fprintf(stderr, "ragelt: refused (not a build-3 diagnostic kext?)\n"); return 1; }
+            printf("tuning knobs back to defaults (chunk 4092, single 0, settle 0, busclr 0, busset 0)\n"); return 0;
+        }
+        for (i = 0; i < 5 && argc >= 4; i++) if (!strcmp(argv[2], k[i].name)) found = (int)i;
+        if (found < 0) { fprintf(stderr, "usage: ragelt tune chunk BYTES (8..4092, multiple of 8) | single 0|1 | settle MICROSECONDS | busclr MASK | busset MASK | reset\n"); return 2; }
+        if (!(c = open_log())) return 1;
+        if (IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_DMACFG, 2, 0, k[found].key, (int)strtoul(argv[3], 0, 0))) { fprintf(stderr, "ragelt: refused (not a build-3 diagnostic kext?)\n"); return 1; }
+        printf("%s := %s   (check: ioreg -l | grep RQdgKnob)\n", argv[2], argv[3]); return 0;
+    }
     if (!strcmp(cmd, "mark")) {
         if (argc < 3 || !(c = open_log())) return argc < 3 ? 2 : 1;
         return IOConnectMethodScalarIScalarO(c, RAGE_LOG_SEL_MARK, 2, 0, (int)strtoul(argv[2], 0, 0), argc > 3 ? (int)strtoul(argv[3], 0, 0) : 0) ? 1 : 0;
@@ -114,6 +136,6 @@ int main(int argc, char **argv)
         (void)total_lost;
         return 0;
     }
-    fprintf(stderr, "usage: ragelt info | dump | dma on|off | mark N [M] | panic TOKEN [DELAY_MS] | engtest [MASK] | daemon FILE [HOST:PORT]\n");
+    fprintf(stderr, "usage: ragelt info | dump | dma on|off | upload dma|cpu | tune NAME VALUE|reset | mark N [M] | panic TOKEN [DELAY_MS] | engtest [MASK] | daemon FILE [HOST:PORT]\n");
     return 2;
 }
