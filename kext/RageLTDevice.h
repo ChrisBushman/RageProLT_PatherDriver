@@ -77,7 +77,7 @@ class RageLTDevice : public ATIRagePro
     uint32_t               fDiagSurfFail, fDiagAllocFail, fDiagStale, fDiagNotReady, fDiagRevoked;   /* failure counters published as RQ* ioreg properties (diagnostics for intermittent QE glitches) */
     void                   publishDiag(uint32_t allocLen, uint32_t freeBytes, uint32_t bigGap);
 #if RAGE_DMA_FIX
-    uint32_t               fDmaFails, fDmaFailLimit;       /* consecutive GUI-stream timeouts / the limit that switches the DMA command path off (0 = never) */
+    uint32_t               fDmaFails, fDmaGood, fDmaFailLimit; /* leaky count of GUI-stream timeouts (+1 each, -1 per 16 good batches) / good batches since / the limit that switches the DMA command path off (0 = never) */
     uint32_t               pciClearAborts(void);           /* returns the abort bits that were set (now cleared, write-1-to-clear) */
 #endif
 #if RAGE_DIAG

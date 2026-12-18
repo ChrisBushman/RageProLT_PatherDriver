@@ -48,7 +48,7 @@
 #define RAGE_WAIT_MS_DEFAULT  1500 /* RAGE_DMA_FIX: every bounded engine wait lasts at least this many ms (it is otherwise 400000 register reads = 155 ms on a G4, ~100 ms on a Lombard) */
 #endif
 #ifndef RAGE_DMA_FAIL_LIMIT_DEFAULT
-#define RAGE_DMA_FAIL_LIMIT_DEFAULT 3 /* RAGE_DMA_FIX: consecutive GUI-stream timeouts after which the DMA command path is switched off (PIO).  0 = never */
+#define RAGE_DMA_FAIL_LIMIT_DEFAULT 3 /* RAGE_DMA_FIX: unforgiven GUI-stream timeouts (leaky: 1 forgiven per 16 good batches) after which the DMA command path is switched off (PIO).  0 = never */
 #endif
 #ifndef RAGE_DIAG
 #define RAGE_DIAG             0   /* DIAGNOSTIC builds: DMA timeout reports (system.log), register-read timing, VRAM allocator snapshot, `ragelt dma on|off`.  Never in release. */

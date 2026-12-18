@@ -89,7 +89,7 @@ bool RageLTDevice::dmaInit(void)
     fDmaRingKva = fDmaRingKva0 + (fDmaRingBus - (uint32_t)pr);
     fDmaUse = true;                                                     /* default on; RAGE_GL_CONFIG key 1 selects PIO */
 #if RAGE_DMA_FIX
-    fDmaFails = 0; fDmaFailLimit = RAGE_DMA_FAIL_LIMIT_DEFAULT; publishDmaFix();
+    fDmaFails = 0; fDmaGood = 0; fDmaFailLimit = RAGE_DMA_FAIL_LIMIT_DEFAULT; publishDmaFix();
 #endif
     fPCI->setBusMasterEnable(true);                                    /* PCI command bit 2: without it the engine never fetches the ring (measured) */
     fDmaOk = true;
@@ -329,7 +329,7 @@ IOReturn RageLTDevice::guiWait(bool restore)
         (void)pciClearAborts();                                            /* a master abort is sticky: clear it so the next one is a new one */
         if (fDmaFailLimit && ++fDmaFails >= fDmaFailLimit && fDmaUse) {    /* DMA keeps failing: stop paying the timeout on every batch (PIO is slower but proven), as the texture upload path already does */
             fDmaUse = false;
-            IOLog("RageLT: DMA command path switched OFF after %u consecutive GUI-stream timeouts: drawing continues through PIO (ragelt dma on re-enables)\n", (unsigned)fDmaFails);
+            IOLog("RageLT: DMA command path switched OFF after %u unforgiven GUI-stream timeouts (1 per 16 good batches forgiven): drawing continues through PIO (ragelt dma on re-enables)\n", (unsigned)fDmaFails);
             setProperty("RQdmaFallback", (unsigned long long)1, 32);
         }
         setProperty("RQdmaFails", (unsigned long long)fDmaFails, 32);
@@ -337,7 +337,7 @@ IOReturn RageLTDevice::guiWait(bool restore)
         return kIOReturnTimeout;
     }
 #if RAGE_DMA_FIX
-    fDmaFails = 0;
+    if (fDmaFails && ++fDmaGood >= 16) { fDmaGood = 0; fDmaFails--; }       /* a path that mostly works forgives the odd timeout; one that mostly fails does not */
 #endif
     if (restore) eng_wr(fRegs, MACH64_BUS_CNTL, fDmaSaveBus);          /* bus mastering off again between batches */
     fFenceCompleted = fFenceSubmitted;
@@ -559,7 +559,7 @@ void RageLTDevice::publishDmaFix(void)
 }
 void RageLTDevice::setDmaFailLimit(uint32_t n)
 {
-    IOLockLock(fLock); fDmaFailLimit = n; fDmaFails = 0; IOLockUnlock(fLock);
+    IOLockLock(fLock); fDmaFailLimit = n; fDmaFails = 0; fDmaGood = 0; IOLockUnlock(fLock);
     IOLog("RageLT: DIAG: DMA fallback limit := %u consecutive timeouts (0 = never)\n", (unsigned)n);
     publishDmaFix();
 }
