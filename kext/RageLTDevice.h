@@ -99,7 +99,7 @@ class RageLTDevice : public ATIRagePro
     void                   dgKnob(uint32_t key, uint32_t value);
     void                   dgPublishKnobs(void);
     char                  *fDgRep; uint32_t fDgRepLen;           /* the first ~7 KB of diagnostic lines, kept in the registry (RQdgReport) because the kernel log buffer drops bursts */
-    void                   dgLog(const char *fmt, ...);
+    void                   dgEmit(const char *line);
     void                   dgPublishReport(void);
 #endif
     bool                 fDispReserved; /* scanout + cursor block reserved in the allocator (done once, permanent) */

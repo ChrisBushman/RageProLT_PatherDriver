@@ -10,8 +10,6 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #if RAGE_DIAG
 #include <IOKit/pci/IOPCIBridge.h>
-#include <stdarg.h>
-#include <sys/systm.h>
 #endif
 #include <ppc/proc_reg.h>
 #include "rage_guard.h"
@@ -30,7 +28,7 @@ static uint32_t dmaCmdBytes = DMA_CMD_BYTES_SMALL, pendCap = PEND_PAIRS_SMALL, p
 #define DMA_CHUNK       4092u
 #if RAGE_DIAG
 /* The kernel message buffer is only a few KB and syslogd needs a moment to drain it: a burst of diagnostic lines (the first-timeout report is ~70) loses its beginning.  Pace every line. */
-#define DGLOG(...) dgLog(__VA_ARGS__)
+#define DGLOG(...) do { char dgl_[600]; sprintf(dgl_, __VA_ARGS__); dgEmit(dgl_); } while (0)
 #ifndef RAGE_DG_FORCE_LADDER
 #define RAGE_DG_FORCE_LADDER 0           /* test builds only: pretend steps 0-4 failed so the whole recovery ladder runs on a machine that recovers by itself */
 #endif
@@ -572,12 +570,11 @@ void RageLTDevice::dgDmaTimeout(const char *where, uint64_t t0ns)
 /* ---- DIAGNOSTIC build 3: operation ring, stream integrity check, register/PCI/host-bridge snapshots, recovery ladder, PIO probe, tuning knobs ----------------------------------- */
 
 /* print one diagnostic line (paced), and keep the first ~7 KB of all lines in fDgRep so the first-timeout report survives even if the kernel log buffer drops it */
-void RageLTDevice::dgLog(const char *fmt, ...)
+void RageLTDevice::dgEmit(const char *line)
 {
-    char line[420]; va_list ap; uint32_t l;
-    va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+    uint32_t l = 0;
     IOLog("%s", line); IOSleep(15);
-    l = strlen(line);
+    while (line[l]) l++;
     if (fDgRep && fDgRepLen + l < 7600u) { bcopy(line, fDgRep + fDgRepLen, l); fDgRepLen += l; fDgRep[fDgRepLen] = 0; }
 }
 void RageLTDevice::dgPublishReport(void) { if (fDgRep && fDgRepLen) setProperty("RQdgReport", fDgRep); }
