@@ -27,6 +27,11 @@ static uint32_t dmaCmdBytes = DMA_CMD_BYTES_SMALL, pendCap = PEND_PAIRS_SMALL, p
 #define DMA_TABLE_STRIDE 0x4000u         /* table b = ring base + b * stride */
 #define DMA_CHUNK       4092u
 #if RAGE_DIAG
+/* The kernel message buffer is only a few KB and syslogd needs a moment to drain it: a burst of diagnostic lines (the first-timeout report is ~70) loses its beginning.  Pace every line. */
+#define DGLOG(...) do { IOLog(__VA_ARGS__); IOSleep(15); } while (0)
+#ifndef RAGE_DG_FORCE_LADDER
+#define RAGE_DG_FORCE_LADDER 0           /* test builds only: pretend steps 0-4 failed so the whole recovery ladder runs on a machine that recovers by itself */
+#endif
 #define DG_TWO (fDmaCmd2 && !fDgSingle)          /* build 3: single-buffer knob */
 #else
 #define DG_TWO (fDmaCmd2 != 0)
@@ -515,7 +520,7 @@ void RageLTDevice::dgCalibrate(void)
     fDgNsPerRead = (uint32_t)((t1 - t0) / 2000u); (void)sink;
     setProperty("RQdgNsPerRead", (unsigned long long)fDgNsPerRead, 32);
     setProperty("RQdgWaitSpinsMs", (unsigned long long)(((uint64_t)RAGE_WAIT_SPINS * fDgNsPerRead) / 1000000ull), 32);
-    IOLog("RageLT: DIAG: one register read = %u ns, so RAGE_WAIT_SPINS (%u) = %u ms per bounded wait\n", (unsigned)fDgNsPerRead, (unsigned)RAGE_WAIT_SPINS, (unsigned)(((uint64_t)RAGE_WAIT_SPINS * fDgNsPerRead) / 1000000ull));
+    DGLOG("RageLT: DIAG: one register read = %u ns, so RAGE_WAIT_SPINS (%u) = %u ms per bounded wait\n", (unsigned)fDgNsPerRead, (unsigned)RAGE_WAIT_SPINS, (unsigned)(((uint64_t)RAGE_WAIT_SPINS * fDgNsPerRead) / 1000000ull));
 }
 
 /* Called from guiWait on a timeout, before the engine reset.  Reports to system.log (first 20, then every 100th), counts whether the engine was still drawing or idle, and clears the PCI status abort bits
@@ -530,17 +535,17 @@ void RageLTDevice::dgDmaTimeout(const char *where, uint64_t t0ns)
     IODelay(2000); tB = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;           /* 2 ms later: did the chip's table pointer move?  moving = slow, frozen = wedged */
     if (n <= 8u) {
         volatile uint8_t *tab = fDmaRingKva + bf * DMA_TABLE_STRIDE;
-        IOLog("RageLT: DIAG   table pointer 0x%x -> 0x%x after 2 ms (%s); stream was buffer %u, ring bus 0x%x, %u descriptors; BM_ADDR-side regs: BM_GUI_TABLE_CMD 0x%x\n", (unsigned)tA, (unsigned)tB,
+        DGLOG("RageLT: DIAG   table pointer 0x%x -> 0x%x after 2 ms (%s); stream was buffer %u, ring bus 0x%x, %u descriptors; BM_ADDR-side regs: BM_GUI_TABLE_CMD 0x%x\n", (unsigned)tA, (unsigned)tB,
               tA == tB ? "FROZEN" : "still moving", (unsigned)bf, (unsigned)(fDmaRingBus + bf * DMA_TABLE_STRIDE), (unsigned)nd, (unsigned)tcmd);
         for (d = 0; d < nd && d < 12u; d++) {
             volatile uint8_t *e = tab + 16u * d;
-            IOLog("RageLT: DIAG   desc %u: reg 0x%x  bus 0x%x  count|flags 0x%x  pad 0x%x\n", (unsigned)d, (unsigned)OSReadLittleInt32((void *)e, 0), (unsigned)OSReadLittleInt32((void *)e, 4),
+            DGLOG("RageLT: DIAG   desc %u: reg 0x%x  bus 0x%x  count|flags 0x%x  pad 0x%x\n", (unsigned)d, (unsigned)OSReadLittleInt32((void *)e, 0), (unsigned)OSReadLittleInt32((void *)e, 4),
                   (unsigned)OSReadLittleInt32((void *)e, 8), (unsigned)OSReadLittleInt32((void *)e, 12));
         }
     }
     if (n == 1u) {
         uint32_t since = fDgT0Ns ? (uint32_t)((dgNow() - fDgT0Ns) / 1000000ull) : 0u;
-        IOLog("RageLT: DIAG FIRST TIMEOUT after %u DMA submits, %u ms after the first one; knobs: chunk %u, single-buffer %u, settle %u us, BUS_CNTL clear 0x%x set 0x%x\n",
+        DGLOG("RageLT: DIAG FIRST TIMEOUT after %u DMA submits, %u ms after the first one; knobs: chunk %u, single-buffer %u, settle %u us, BUS_CNTL clear 0x%x set 0x%x\n",
               (unsigned)fDgSubmits, (unsigned)since, (unsigned)fDgChunk, (unsigned)fDgSingle, (unsigned)fDgSettleUs, (unsigned)fDgBusClr, (unsigned)fDgBusSet);
         setProperty("RQdgFirstTimeoutSubmits", (unsigned long long)fDgSubmits, 32); setProperty("RQdgFirstTimeoutMs", (unsigned long long)since, 32);
         dgSnapshot("FIRST TIMEOUT, before any recovery", true);
@@ -548,7 +553,7 @@ void RageLTDevice::dgDmaTimeout(const char *where, uint64_t t0ns)
     if (n <= 3u) { dgDumpOps(); dgStreamCheck(bf, tA, fDmaRingBus + bf * DMA_TABLE_STRIDE); }
     if (ab) { fDgDmaAborts++; fPCI->configWrite32(kIOPCIConfigCommand, (cmd32 & 0xffffu) | (ab << 16)); }
     if (n <= 20u || (n % 100u) == 0u)
-        IOLog("RageLT: DIAG DMA timeout #%u in %s after %u ms: engine %s, GUI_STAT 0x%x, table 0x%x (expected end 0x%x), TABLE_CMD 0x%x, BUS_CNTL 0x%x, PCI status 0x%x%s, submitted/completed fence %u/%u, %u descriptors\n",
+        DGLOG("RageLT: DIAG DMA timeout #%u in %s after %u ms: engine %s, GUI_STAT 0x%x, table 0x%x (expected end 0x%x), TABLE_CMD 0x%x, BUS_CNTL 0x%x, PCI status 0x%x%s, submitted/completed fence %u/%u, %u descriptors\n",
               (unsigned)n, where, (unsigned)ms, busy ? "STILL BUSY" : "idle", (unsigned)gui, (unsigned)tbl, (unsigned)fDmaEnd, (unsigned)tcmd, (unsigned)bus, (unsigned)st, ab ? " (abort bits cleared)" : "",
               (unsigned)fFenceSubmitted, (unsigned)fFenceCompleted, (unsigned)fDmaNDesc);
     setProperty("RQdgDmaTimeouts", (unsigned long long)n, 32); setProperty("RQdgDmaBusyAtTimeout", (unsigned long long)fDgDmaBusy, 32);
@@ -571,10 +576,10 @@ void RageLTDevice::dgDumpOps(void)
     uint32_t cnt = fDgOpN > 16u ? 16u : fDgOpN, i, first = fDgOpN - cnt, newest;
     if (!cnt) return;
     newest = fDgOps[(fDgOpN - 1u) & 15u][0] & 0xffffffu;
-    IOLog("RageLT: DIAG last %u operations before this timeout, oldest first (time = ms before the newest):\n", (unsigned)cnt);
+    DGLOG("RageLT: DIAG last %u operations before this timeout, oldest first (time = ms before the newest):\n", (unsigned)cnt);
     for (i = 0; i < cnt; i++) {
         uint32_t *o = fDgOps[(first + i) & 15u]; uint32_t k = o[0] >> 24;
-        IOLog("RageLT: DIAG   -%u ms  %s  0x%x 0x%x 0x%x\n", (unsigned)((newest - (o[0] & 0xffffffu)) & 0xffffffu), nm[k < 8u ? k : 0u], (unsigned)o[1], (unsigned)o[2], (unsigned)o[3]);
+        DGLOG("RageLT: DIAG   -%u ms  %s  0x%x 0x%x 0x%x\n", (unsigned)((newest - (o[0] & 0xffffffu)) & 0xffffffu), nm[k < 8u ? k : 0u], (unsigned)o[1], (unsigned)o[2], (unsigned)o[3]);
     }
 }
 
@@ -586,7 +591,7 @@ void RageLTDevice::dgStreamNote(volatile uint32_t *w, uint32_t n, uint32_t b, ui
     if (i != n) ok = 0;
     for (i = 0; i < n; i++) sum = ((sum << 1) | (sum >> 31)) ^ OSReadLittleInt32((void *)w, 4u * i);
     fDgSum[b] = sum; fDgBytes[b] = bytes; fDgChunkUsed[b] = chunk; fDgParse[b] = ok; fDgNPk[b] = npk;
-    if (!ok) { static uint32_t seen; if (seen++ < 5u) IOLog("RageLT: DIAG: a built stream is NOT well-formed (packet walk ended at dword %u of %u)\n", (unsigned)i, (unsigned)n); }
+    if (!ok) { static uint32_t seen; if (seen++ < 5u) DGLOG("RageLT: DIAG: a built stream is NOT well-formed (packet walk ended at dword %u of %u)\n", (unsigned)i, (unsigned)n); }
 }
 
 void RageLTDevice::dgStreamCheck(uint32_t b, uint32_t ptr, uint32_t ringBase)
@@ -596,22 +601,22 @@ void RageLTDevice::dgStreamCheck(uint32_t b, uint32_t ptr, uint32_t ringBase)
     if (!bytes) return;
     dmaFlush((volatile uint8_t *)w, bytes);                                   /* drop our cached copy: the reads below come from memory, which is what the chip reads */
     for (i = 0; i < n; i++) sum = ((sum << 1) | (sum >> 31)) ^ OSReadLittleInt32((void *)w, 4u * i);
-    IOLog("RageLT: DIAG   stream (buffer %u): %u bytes = %u dwords in %u packets, descriptors of %u bytes; walked as register packets it is %s; memory re-read checksum 0x%x vs built 0x%x: %s\n",
+    DGLOG("RageLT: DIAG   stream (buffer %u): %u bytes = %u dwords in %u packets, descriptors of %u bytes; walked as register packets it is %s; memory re-read checksum 0x%x vs built 0x%x: %s\n",
           (unsigned)b, (unsigned)bytes, (unsigned)n, (unsigned)fDgNPk[b], (unsigned)chunk, fDgParse[b] ? "WELL-FORMED" : "NOT well-formed", (unsigned)sum, (unsigned)fDgSum[b], sum == fDgSum[b] ? "memory intact" : "MEMORY CHANGED");
     if (ptr >= ringBase && ptr <= ringBase + 16u * nd) {
         uint32_t k = (ptr - ringBase) / 16u;
         if (k < nd) {
             uint32_t di = (k * chunk) / 4u, h = 0, run = 0, lo, hi;
             for (i = 0; i < n; ) { h = OSReadLittleInt32((void *)w, 4u * i); run = ((h >> 16) & 0x1fu) + 1u; if (di < i + 1u + run) break; i += 1u + run; }
-            if (di == i) IOLog("RageLT: DIAG   the chip had taken %u descriptors and stalled fetching descriptor %u, which starts at dword %u: the HEADER of a packet (0x%x)\n", (unsigned)k, (unsigned)k, (unsigned)di, (unsigned)h);
-            else IOLog("RageLT: DIAG   the chip had taken %u descriptors and stalled fetching descriptor %u, which starts at dword %u: INSIDE a packet whose header (0x%x, %u data dwords) is dword %u, so a data dword %u comes first\n",
+            if (di == i) DGLOG("RageLT: DIAG   the chip had taken %u descriptors and stalled fetching descriptor %u, which starts at dword %u: the HEADER of a packet (0x%x)\n", (unsigned)k, (unsigned)k, (unsigned)di, (unsigned)h);
+            else DGLOG("RageLT: DIAG   the chip had taken %u descriptors and stalled fetching descriptor %u, which starts at dword %u: INSIDE a packet whose header (0x%x, %u data dwords) is dword %u, so a data dword %u comes first\n",
                        (unsigned)k, (unsigned)k, (unsigned)di, (unsigned)h, (unsigned)run, (unsigned)i, (unsigned)(di - i));
             lo = di >= 4u ? di - 4u : 0u; hi = di + 4u < n ? di + 4u : n;
-            IOLog("RageLT: DIAG   dwords %u..%u of the stream:", (unsigned)lo, (unsigned)(hi - 1u));
+            DGLOG("RageLT: DIAG   dwords %u..%u of the stream:", (unsigned)lo, (unsigned)(hi - 1u));
             for (i = lo; i < hi; i++) IOLog(" %08x", (unsigned)OSReadLittleInt32((void *)w, 4u * i));
             IOLog("\n");
-        } else IOLog("RageLT: DIAG   the chip had taken all %u descriptors of this stream\n", (unsigned)nd);
-    } else IOLog("RageLT: DIAG   table pointer 0x%x is OUTSIDE this stream's table (base 0x%x, %u descriptors): the chip's pointer was overwritten\n", (unsigned)ptr, (unsigned)ringBase, (unsigned)nd);
+        } else DGLOG("RageLT: DIAG   the chip had taken all %u descriptors of this stream\n", (unsigned)nd);
+    } else DGLOG("RageLT: DIAG   table pointer 0x%x is OUTSIDE this stream's table (base 0x%x, %u descriptors): the chip's pointer was overwritten\n", (unsigned)ptr, (unsigned)ringBase, (unsigned)nd);
 }
 
 bool RageLTDevice::dgIdleNow(void) { return !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE) && !(eng_rd(fRegs, MACH64_FIFO_STAT) & 0xffffu); }
@@ -619,27 +624,27 @@ bool RageLTDevice::dgIdleNow(void) { return !(eng_rd(fRegs, MACH64_GUI_STAT) & M
 void RageLTDevice::dgSnapshot(const char *tag, bool full)
 {
     uint32_t bus = eng_rd(fRegs, MACH64_BUS_CNTL), i;
-    IOLog("RageLT: DIAG SNAPSHOT [%s]: BUS_CNTL 0x%x GEN_TEST_CNTL 0x%x MEM_CNTL 0x%x CRTC_GEN_CNTL 0x%x GUI_STAT 0x%x FIFO_STAT 0x%x SRC_CNTL 0x%x BM_GUI_TABLE 0x%x BM_SYSTEM_TABLE 0x%x BM_COMMAND 0x%x\n", tag,
+    DGLOG("RageLT: DIAG SNAPSHOT [%s]: BUS_CNTL 0x%x GEN_TEST_CNTL 0x%x MEM_CNTL 0x%x CRTC_GEN_CNTL 0x%x GUI_STAT 0x%x FIFO_STAT 0x%x SRC_CNTL 0x%x BM_GUI_TABLE 0x%x BM_SYSTEM_TABLE 0x%x BM_COMMAND 0x%x\n", tag,
           (unsigned)bus, (unsigned)eng_rd(fRegs, RAGE_R_GEN_TEST_CNTL), (unsigned)eng_rd(fRegs, RAGE_R_MEM_CNTL), (unsigned)eng_rd(fRegs, RAGE_R_CRTC_GEN_CNTL), (unsigned)eng_rd(fRegs, MACH64_GUI_STAT),
           (unsigned)eng_rd(fRegs, MACH64_FIFO_STAT), (unsigned)eng_rd(fRegs, MACH64_SRC_CNTL), (unsigned)eng_rd(fRegs, MACH64_BM_GUI_TABLE), (unsigned)eng_rd(fRegs, MACH64_BM_SYSTEM_TABLE), (unsigned)eng_rd(fRegs, 0x0188));
-    IOLog("RageLT: DIAG   BUS_CNTL fields (positions inferred from the register reference's diagram): DBL_RESYNC %u, BUS_MASTER_DIS %u, PCI_RD_RETRY_EN %u, PCI_WRT_RETRY_EN %u, RETRY_WS %u, MSTR_RD_MULT %u, MSTR_RD_LINE %u, MSTR_WS %u, MSTR_DISCONNECT_EN %u, WRT_BURST %u, READ_BURST %u\n",
+    DGLOG("RageLT: DIAG   BUS_CNTL fields (positions inferred from the register reference's diagram): DBL_RESYNC %u, BUS_MASTER_DIS %u, PCI_RD_RETRY_EN %u, PCI_WRT_RETRY_EN %u, RETRY_WS %u, MSTR_RD_MULT %u, MSTR_RD_LINE %u, MSTR_WS %u, MSTR_DISCONNECT_EN %u, WRT_BURST %u, READ_BURST %u\n",
           (unsigned)(bus & 1u), (unsigned)((bus >> 6) & 1u), (unsigned)((bus >> 14) & 1u), (unsigned)((bus >> 15) & 1u), (unsigned)((bus >> 16) & 15u), (unsigned)((bus >> 20) & 1u), (unsigned)((bus >> 21) & 1u),
           (unsigned)((bus >> 26) & 1u), (unsigned)((bus >> 28) & 1u), (unsigned)((bus >> 29) & 1u), (unsigned)((bus >> 30) & 1u));
     if (!full) return;
     for (i = 0; i < 0x40u; i += 16u)
-        IOLog("RageLT: DIAG   card PCI config 0x%02x: %08x %08x %08x %08x\n", (unsigned)i, (unsigned)fPCI->configRead32(i), (unsigned)fPCI->configRead32(i + 4u), (unsigned)fPCI->configRead32(i + 8u), (unsigned)fPCI->configRead32(i + 12u));
+        DGLOG("RageLT: DIAG   card PCI config 0x%02x: %08x %08x %08x %08x\n", (unsigned)i, (unsigned)fPCI->configRead32(i), (unsigned)fPCI->configRead32(i + 4u), (unsigned)fPCI->configRead32(i + 8u), (unsigned)fPCI->configRead32(i + 12u));
     {
         IOPCIBridge *br = OSDynamicCast(IOPCIBridge, fPCI->getProvider());
         if (br) {
             IOPCIAddressSpace sp; uint32_t id, o;
             bzero(&sp, sizeof(sp));                                           /* bus 0, device 0, function 0: the host bridge (Grackle on a Lombard, UniNorth on the MDD) */
             id = br->configRead32(sp, 0);
-            IOLog("RageLT: DIAG   host bridge 0:0.0: id 0x%08x, command/status 0x%08x, class/rev 0x%08x\n", (unsigned)id, (unsigned)br->configRead32(sp, 4), (unsigned)br->configRead32(sp, 8));
+            DGLOG("RageLT: DIAG   host bridge 0:0.0: id 0x%08x, command/status 0x%08x, class/rev 0x%08x\n", (unsigned)id, (unsigned)br->configRead32(sp, 4), (unsigned)br->configRead32(sp, 8));
             if ((id & 0xffffu) == 0x1057u) {                                   /* Motorola MPC106 (Grackle): PCI/memory configuration and error registers */
-                for (o = 0x70; o <= 0x7c; o += 16u) IOLog("RageLT: DIAG   Grackle 0x%02x: %08x %08x %08x %08x\n", (unsigned)o, (unsigned)br->configRead32(sp, o), (unsigned)br->configRead32(sp, o + 4u), (unsigned)br->configRead32(sp, o + 8u), (unsigned)br->configRead32(sp, o + 12u));
-                for (o = 0xa0; o <= 0xfc; o += 16u) IOLog("RageLT: DIAG   Grackle 0x%02x: %08x %08x %08x %08x\n", (unsigned)o, (unsigned)br->configRead32(sp, o), (unsigned)br->configRead32(sp, o + 4u), (unsigned)br->configRead32(sp, o + 8u), (unsigned)br->configRead32(sp, o + 12u));
+                for (o = 0x70; o <= 0x7c; o += 16u) DGLOG("RageLT: DIAG   Grackle 0x%02x: %08x %08x %08x %08x\n", (unsigned)o, (unsigned)br->configRead32(sp, o), (unsigned)br->configRead32(sp, o + 4u), (unsigned)br->configRead32(sp, o + 8u), (unsigned)br->configRead32(sp, o + 12u));
+                for (o = 0xa0; o <= 0xfc; o += 16u) DGLOG("RageLT: DIAG   Grackle 0x%02x: %08x %08x %08x %08x\n", (unsigned)o, (unsigned)br->configRead32(sp, o), (unsigned)br->configRead32(sp, o + 4u), (unsigned)br->configRead32(sp, o + 8u), (unsigned)br->configRead32(sp, o + 12u));
             }
-        } else IOLog("RageLT: DIAG   host bridge: the card's provider is not an IOPCIBridge\n");
+        } else DGLOG("RageLT: DIAG   host bridge: the card's provider is not an IOPCIBridge\n");
     }
 }
 
@@ -648,7 +653,7 @@ void RageLTDevice::dgAfterReset(void)
 {
     uint32_t n = fDgDmaTimeouts, bus, gt; bool ok;
     if (!(n <= 3u || (n % 50u) == 0u)) return;
-#define DG_STEP(num, label) do { ok = dgIdleNow(); IOLog("RageLT: DIAG RECOVER step %d (%s): GUI_STAT 0x%x FIFO_STAT 0x%x BM_GUI_TABLE 0x%x BUS_CNTL 0x%x -> %s\n", num, label, \
+#define DG_STEP(num, label) do { ok = dgIdleNow() && !(RAGE_DG_FORCE_LADDER && (num) < 5); DGLOG("RageLT: DIAG RECOVER step %d (%s): GUI_STAT 0x%x FIFO_STAT 0x%x BM_GUI_TABLE 0x%x BUS_CNTL 0x%x -> %s\n", num, label, \
         (unsigned)eng_rd(fRegs, MACH64_GUI_STAT), (unsigned)eng_rd(fRegs, MACH64_FIFO_STAT), (unsigned)eng_rd(fRegs, MACH64_BM_GUI_TABLE), (unsigned)eng_rd(fRegs, MACH64_BUS_CNTL), ok ? "engine idle" : "STILL BUSY"); } while (0)
     DG_STEP(0, "the driver's own reset");
     if (!ok) {
@@ -675,7 +680,7 @@ void RageLTDevice::dgAfterReset(void)
         (void)eng_reset(fRegs, 1); eng_init_context(fRegs, 8); eng_wq(fRegs, 0x0304, 0); IODelay(5000);
         DG_STEP(5, "full engine re-initialisation");
     }
-    if (!ok) IOLog("RageLT: DIAG RECOVER: none of the steps brought the engine back\n");
+    if (!ok) DGLOG("RageLT: DIAG RECOVER: none of the steps brought the engine back\n");
 #undef DG_STEP
     dgPioProbe();
     if (n <= 3u) dgSnapshot("after the recovery attempts", false);
@@ -691,7 +696,7 @@ void RageLTDevice::dgPioProbe(void)
     rb = eng_rd(fRegs, MACH64_DP_FRGD_CLR);
     { int idle = eng_wait_idle(fRegs) == 0;
       eng_wr(fRegs, MACH64_DP_FRGD_CLR, old);
-      IOLog("RageLT: DIAG PIO PROBE: a register write through the FIFO %s (after %u reads), read back 0x%x (%s), engine %s afterwards\n",
+      DGLOG("RageLT: DIAG PIO PROBE: a register write through the FIFO %s (after %u reads), read back 0x%x (%s), engine %s afterwards\n",
             drained ? "drained" : "did NOT drain", (unsigned)i, (unsigned)rb, rb == 0x5a5aa5a5u ? "correct" : "WRONG", idle ? "idle" : "STILL BUSY"); }
 }
 
