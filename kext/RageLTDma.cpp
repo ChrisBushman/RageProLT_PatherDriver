@@ -648,7 +648,7 @@ void RageLTDevice::dgAfterReset(void)
 {
     uint32_t n = fDgDmaTimeouts, bus, gt; bool ok;
     if (!(n <= 3u || (n % 50u) == 0u)) return;
-#define DG_STEP(num, label) do { ok = dgIdleNow(); IOLog("RageLT: DIAG RECOVER step %d (%s): GUI_STAT 0x%x FIFO_STAT 0x%x BM_GUI_TABLE 0x%x BUS_CNTL 0x%x -> %s\\n", num, label, \
+#define DG_STEP(num, label) do { ok = dgIdleNow(); IOLog("RageLT: DIAG RECOVER step %d (%s): GUI_STAT 0x%x FIFO_STAT 0x%x BM_GUI_TABLE 0x%x BUS_CNTL 0x%x -> %s\n", num, label, \
         (unsigned)eng_rd(fRegs, MACH64_GUI_STAT), (unsigned)eng_rd(fRegs, MACH64_FIFO_STAT), (unsigned)eng_rd(fRegs, MACH64_BM_GUI_TABLE), (unsigned)eng_rd(fRegs, MACH64_BUS_CNTL), ok ? "engine idle" : "STILL BUSY"); } while (0)
     DG_STEP(0, "the driver's own reset");
     if (!ok) {
