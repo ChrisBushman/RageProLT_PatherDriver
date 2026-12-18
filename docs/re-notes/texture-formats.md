@@ -32,23 +32,25 @@ Texel alpha reaches the output only with SCALE_3D_CNTL bit 30 (TEX_MAP_AEN); wit
 * Not yet integrated in the GL driver: a native CI8 path needs a palette seed draw before every draw that uses the texture, and invalidation when another texture draws.
 
 
-## CI8 in the driver (Dec 18, status: opt-in, first batch only)
+## CI8 in the driver (Dec 18)
 
-Implemented (all in branch tex-formats):
-* gldriver stores colour-index textures natively (datatype 2, one byte per texel) when `RAGE_NATIVE_CI8` is set in the environment (default OFF).  The 4 KB palette seed texture
-  (32x32 ARGB8888, entry c = low 16 bits of texel 4c + 2*((c>>3)&1)) is uploaded with the indices into the same VRAM block, **4 KB aligned** (entries shift if it is not: the cache
-  is indexed by address bits [11:2]).
-* A colour-index batch names its seed through the pseudo register `MACH64_CI_SEED_PSEUDO` (0x77c, never written to the chip) which `rgb_flush_ex` turns into texture record 12;
-  the kext (`submitBatchEx`) draws the seed itself (mask 0, 128x128 px quad, NEAREST) immediately before the batch under the same lock and sends the batch by programmed I/O.
-  A DMA (bus-master) submission between the seed draw and the batch destroys the palette (CI batch via DMA = black), which is why seed + batch are one PIO unit.
-* Full state is re-emitted at the start of every colour-index batch (the seed draw rewrites the draw registers).
+Implemented (branch tex-formats), ON by default (`RAGE_NATIVE_CI8=0` disables; needs a kext reporting `RAGE_FBIT_CI8`):
+* Colour-index textures are stored natively (datatype 2, one byte per texel); the 4 KB palette seed texture (32x32 ARGB8888, entry c = low 16 bits of texel 4c + 2*((c>>3)&1)) is
+  uploaded with the indices into the same VRAM block, **4 KB aligned** (the cache is indexed by address bits [11:2]).
+* A colour-index batch names its seed through the pseudo register `MACH64_CI_SEED_PSEUDO` (0x77c, never written to the chip), which `rgb_flush_ex` turns into texture record 12; the
+  kext (`submitBatchEx`) draws the seed itself (mask 0, 128x128 quad, NEAREST) immediately before the batch under the same lock and sends the batch by programmed I/O (a DMA submission
+  between seed and batch destroys the palette).  Full state is re-emitted at the start of every colour-index batch.
 
-Result on the G4: `RAGE_NATIVE_CI8=1 ./gl_suite paletted_native` passes the 256-entry exactness check for the FIRST colour-index batch of a context, then every later batch
-renders palette entries 0..127 as 0x00000000 (entries 128..255 are right).  The seed draw leaves identical post-seed state in every batch (TEX_PALETTE_INDEX 0x740 / TEX_PALETTE 0x77c
-readback is the cache RAM: index 4k = entry k), the user batch's register stream is byte-identical for batch 1 and 2, and a stand-alone `tex_probe pal2` (seed draw + CI draw,
-both from `eng_texquad`, repeated) never fails.  Ruled out by experiment: seed twice, narrower/wider scissor, 565 vs 8888 seed destination, seed quad position, TEX_PALETTE_INDEX
-value, destination pixel-cache flush, CPU rewrite of the seed texels, SCALE_3D bits 20-22, intervening fills/Z clears (three CI draws in one frame fail the same way), DMA vs PIO.
-After the user batch the cache RAM word at index 0 is the upper-half seed texel (0x83f0) instead of the lower-half one (0x07e0), i.e. the 4 KB seed aliases in a 2 KB cache and the
-vertex-stream CI draw leaves the wrong half resident.  Open: why the vertex-stream CI draw (unlike `eng_texquad`'s) does this on every batch but the first, and how to re-prime.
-Debug aids kept: `RAGE_GL_CONFIG` key 30 (RAGE_DEBUG_ENGTEST kext): bit3 skip seed, bit10 log palette-RAM readback; `tex_probe pal2`; env `CI_FIRST/CI_TWO/CI_REV/CI_DUMP`
-in the suite.  Shipped behaviour is unchanged (CI textures expand through the palette; 351/0).
+**The overlay scaler shares that RAM.**  While the video overlay (`RAGE_GL_OVL_ON`) is enabled, palette entries 0..127 (the lower 2 KB of the texture-cache RAM; read back with
+TEX_PALETTE_INDEX 0x740 / TEX_PALETTE 0x77c) are lost whatever the seed does; entries 128..255 survive.  Found by a ladder from a working experiment (`tex_probe pal2`, then `pal3`
+stages adding, one at a time: the driver's captured 55-pair vertex stream through SUBMIT, the kext's own seed through SUBMIT_EX + PIO, a 16 bpp target, kernel FILL, Z buffer + CLEAR_Z,
+256x256 geometry, back-to-back batches, SWAP_TARGET: all stayed exact) until OVL_ON broke it.  The failure is independent of overlay size, scale ratio, source format, interpolation
+mode bits and coefficient set; OVL_OFF restores the palette on the next seed.  That is also why the first colour-index batch of a process always worked (the first present switched the
+overlay on).  Everything chased before that (seed twice, scissor, 0x740 value, pixel-cache flush, CPU rewrite of the seed, SCALE_3D bits, DMA vs PIO, fills in between) was irrelevant.
+
+Driver rule (same as the two-texture-unit case): no native colour-index storage while this client's overlay is on, and a native one is re-stored expanded at bind time when the overlay
+turns on (remembered by key).  Not covered: another client's overlay (the kext does not refuse a colour-index batch while `fOvlOwner` is another client).  The game's 800x600 present
+does not use the overlay (it is for drawables <= 720 wide), so native colour index stays in use there.
+
+Result: `gl_suite` 356/0 (351 + 5 paletted/native tests) with the new kext; `tex_probe pal3` ladder: `STAGE=n KSEED=1 FILL=1 ZBUF=1 BIG=1 SWAP=1 [OVLPRE=1 OVLOFFAT=n]`.
+Debug aids: `RAGE_GL_CONFIG` key 30 (RAGE_DEBUG_ENGTEST kext) bit3 skip seed, bit10 log palette-RAM readback; env `RAGE_TRACE=1` logs every kernel selector the backend calls.

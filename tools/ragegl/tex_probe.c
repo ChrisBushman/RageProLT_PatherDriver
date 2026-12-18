@@ -111,6 +111,46 @@ int main(int argc, char **argv)
             for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3, got = (r5 << 11) | (g6 << 5) | b5, w = want[y * 16 + x]; if (((w ^ got) & 0xf7df) && ((got ^ w) != 0)) bad++; }
             printf("pal2 round %d: %u of 256 entries wrong (r740 %u)\n", rep, bad, (unsigned)r740);
         }
+    } else if (!strcmp(mode, "pal3")) {   /* ladder from pal2 toward the driver.  STAGE 1: seed by TEX_PROBE, index draw = the driver's captured 55-pair vertex stream through RAGE_GL_SUBMIT (target 32 bpp, pitch 64, same block as the probe's destination) */
+        static unsigned char seedb[4096], idxb[4096]; uint16_t want[256]; uint32_t ci, bad, x, y; int rep, nrep = getenv("REP") ? atoi(getenv("REP")) : 4;
+        static const uint32_t stream[] = { 0x770,0x444, 0x774,0x200, 0x774,0x800200, 0x5fc,0x0101009b, 0x550,0x470, 0x304,0, 0x54c,0, 0x6c8,0xffffffff, 0x708,0, 0x6d4,0x70007, 0x6d8,0x505,
+            0x240,0x3d000000, 0x244,0x3d000000, 0x248,0x3f800000, 0x24c,0, 0x250,0x40000000, 0x254,0xffffffff, 0x258,0, 0x260,0x3f780000, 0x264,0x3d000000, 0x268,0x3f800000, 0x26c,0, 0x270,0x40000000, 0x274,0xffffffff,
+            0x278,0x400000, 0x280,0x3f780000, 0x284,0x3f780000, 0x288,0x3f800000, 0x28c,0, 0x290,0x40000000, 0x294,0xffffffff, 0x298,0x400040, 0x300,0x3b800000,
+            0x240,0x3d000000, 0x244,0x3d000000, 0x248,0x3f800000, 0x24c,0, 0x250,0x40000000, 0x254,0xffffffff, 0x258,0, 0x260,0x3f780000, 0x264,0x3f780000, 0x268,0x3f800000, 0x26c,0, 0x270,0x40000000, 0x274,0xffffffff,
+            0x278,0x400040, 0x280,0x3d000000, 0x284,0x3f780000, 0x288,0x3f800000, 0x28c,0, 0x290,0x40000000, 0x294,0xffffffff, 0x298,0x40, 0x300,0x3b800000 };
+        kern_return_t kr;
+        memset(seedb, 0, sizeof seedb); memset(idxb, 0, sizeof idxb);
+        for (ci = 0; ci < 256; ci++) { uint32_t T = 4 * ci + 2 * ((ci >> 3) & 1), v = (uint32_t)((ci * 2654435761u) >> 16) & 0xffffu; want[ci] = (uint16_t)v; seedb[T * 4] = (unsigned char)v; seedb[T * 4 + 1] = (unsigned char)(v >> 8); idxb[ci] = (unsigned char)ci; }
+        g_toff_add = 0; if (ragegl_vwrite(c, texOff, idxb, 4096, 0)) return 1;
+        g_toff_add = 0x1000; if (ragegl_vwrite(c, texOff + 0x1000, seedb, 4096, 0)) return 1;
+        int kseed = getenv("KSEED") != 0, bpp16 = getenv("BPP16") != 0; uint32_t pitch = 64u, tex12[4] = { 4u, 0, 12u, 0 };
+        tex12[1] = texOff; tex12[3] = texOff + 0x1000;
+        int big = getenv("BIG") != 0; uint32_t rdOff = dstOff, tw = 64u, ep0;
+        if (big) { pitch = 256u; tw = 256u; if (RGL_CALL(RAGE_GL_ALLOC, 2, 2, 0x20000u, 4096u, &rdOff, &ep0)) { printf("alloc big failed\n"); return 1; } bpp16 = 1; }
+        uint32_t altOff = 0; if (getenv("SWAP") && big) { if (RGL_CALL(RAGE_GL_ALLOC, 2, 2, 0x20000u, 4096u, &altOff, &ep0)) { printf("alloc alt failed\n"); return 1; } }
+        kr = RGL_CALL(RAGE_GL_SET_TARGET, 5, 0, rdOff, tw, bpp16 ? 2u : 4u, tw, tw); printf("set_target 0x%x\n", (unsigned)kr);
+        kr = RGL_CALL(RAGE_GL_SET_TEXTURE, 3, 0, 4u, texOff, 2u); printf("set_texture 0x%x\n", (unsigned)kr);
+        if (getenv("ZBUF")) { uint32_t zOff = 0, zEp = 0; kr = RGL_CALL(RAGE_GL_ALLOC, 2, 2, big ? 0x20000u : TB, 4096u, &zOff, &zEp); if (kr) printf("alloc z 0x%x\n", (unsigned)kr); kr = RGL_CALL(RAGE_GL_SET_Z, 2, 0, zOff, tw); printf("set_z 0x%x\n", (unsigned)kr); }
+        if (getenv("OVLPRE")) { { uint32_t sw_ = getenv("OVLSW") ? atoi(getenv("OVLSW")) : 256u, sh_ = getenv("OVLSH") ? atoi(getenv("OVLSH")) : 256u, dw_ = getenv("OVLDW") ? atoi(getenv("OVLDW")) : 256u, dh_ = getenv("OVLDH") ? atoi(getenv("OVLDH")) : 256u, ob_ = getenv("OVLBPP") ? atoi(getenv("OVLBPP")) : 2u; kr = RGL_CALL(RAGE_GL_OVL_ON, 6, 0, rdOff, 256u, sw_ | (sh_ << 16), 0u, dw_ | (dh_ << 16), ob_ | ((getenv("OVLFLAGS") ? (uint32_t)atoi(getenv("OVLFLAGS")) : 0u) << 8)); } printf("ovl_on (before the loop) 0x%x\n", (unsigned)kr); }
+        for (rep = 0; rep < nrep; rep++) {
+            if (!kseed) { g_toff_add = 0x1000; if (probe(6u, 5, 4u | 128u, 0, 0, &r740, &r77c, 0)) return 1; }      /* seed (mask 0) from the probe */
+            if (getenv("ZBUF")) { kr = RGL_CALL(RAGE_GL_CLEAR_Z, 1, 0, 0xffffu); if (kr) printf("clear_z 0x%x\n", (unsigned)kr); }
+            if (getenv("FILL")) { kr = RGL_CALL(RAGE_GL_FILL, 5, 0, 0u, 0u, tw, tw, 0u); if (kr) printf("fill 0x%x\n", (unsigned)kr); }       /* the kernel's own fill, asynchronous, as clear_rt does */
+            else { memset(dst, 0, TB); if (ragegl_vwrite(c, rdOff, dst, TB, 0)) return 1; }          /* clear the destination (CPU write) */
+            if (kseed) { uint32_t st = 0; kr = RGL_CALL(RAGE_GL_SUBMIT_EX, 5, 1, (uint32_t)(uintptr_t)stream, (uint32_t)(sizeof stream / 8), (uint32_t)(uintptr_t)tex12, 2u | (2u << 16), 0xffffffffu, &st); if (kr || st) printf("submit_ex 0x%x st 0x%x\n", (unsigned)kr, (unsigned)st); }   /* the kext seeds (record 12) and submits by PIO */
+            else { kr = RGL_CALL(RAGE_GL_SUBMIT, 2, 0, (uint32_t)(uintptr_t)stream, (uint32_t)(sizeof stream / 8)); if (kr) printf("submit 0x%x\n", (unsigned)kr); }
+            if (getenv("B2B")) { int extra = atoi(getenv("B2B")), e; for (e = 0; e < extra; e++) {        /* more identical batches with no readback, clear or Z clear in between */
+                    if (kseed) { uint32_t st = 0; kr = RGL_CALL(RAGE_GL_SUBMIT_EX, 5, 1, (uint32_t)(uintptr_t)stream, (uint32_t)(sizeof stream / 8), (uint32_t)(uintptr_t)tex12, 2u | (2u << 16), 0xffffffffu, &st); if (kr || st) printf("submit_ex 0x%x st 0x%x\n", (unsigned)kr, (unsigned)st); }
+                    else RGL_CALL(RAGE_GL_SUBMIT, 2, 0, (uint32_t)(uintptr_t)stream, (uint32_t)(sizeof stream / 8)); } }
+            if (ragegl_vread(c, rdOff, dst, TB, 0)) return 1;
+            bad = 0;
+            for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { uint32_t got, w = want[y * 16 + x]; if (bpp16) { const unsigned char *p = dst + (y * pitch + x) * 2; got = p[0] | (p[1] << 8); } else { const unsigned char *p = dst + (y * 64 + x) * 4; uint32_t b5 = p[0] >> 3, g6 = p[1] >> 2, r5 = p[2] >> 3; got = (r5 << 11) | (g6 << 5) | b5; } if (bpp16) { int dr = (int)(got >> 11) - (int)(w >> 11), dg = (int)((got >> 5) & 63) - (int)((w >> 5) & 63), db = (int)(got & 31) - (int)(w & 31); if (dr < -3 || dr > 3 || dg < -6 || dg > 6 || db < -3 || db > 3) bad++; } else if (got != w) bad++; }
+            if (bpp16 && getenv("SHOW") && rep == 0) { for (x = 0; x < 8; x++) { const unsigned char *p = dst + x * 2; printf(" got %04x want %04x |", p[0] | (p[1] << 8), want[x]); } printf("\n"); }
+            if (getenv("OVL")) { kr = RGL_CALL(RAGE_GL_OVL_ON, 6, 0, rdOff, 256u, 256u | (256u << 16), 0u, 256u | (256u << 16), 2u); if (kr) printf("ovl_on 0x%x\n", (unsigned)kr); }
+            if (getenv("SWAP") && altOff) { kr = RGL_CALL(RAGE_GL_SWAP_TARGET, 1, 0, altOff); if (kr) printf("swap_target 0x%x\n", (unsigned)kr); { uint32_t t_ = rdOff; rdOff = altOff; altOff = t_; } }      /* the overlay present's copy-to-the-other-block */
+            if (getenv("OVLOFFAT") && rep == atoi(getenv("OVLOFFAT"))) { kr = RGL_CALL(RAGE_GL_OVL_OFF, 0, 0, 0); printf("ovl_off 0x%x\n", (unsigned)kr); }
+            printf("pal3 stage %s round %d: %u of 256 entries wrong\n", getenv("STAGE") ? getenv("STAGE") : "1", rep, bad);
+        }
     } else { printf("usage: tex_probe regs | sweep [lg] [pattern] | raw FMT LG OP IDX DATA [pattern]\n"); return 2; }
     ragegl_free(c, texOff); ragegl_free(c, dstOff); ragegl_close(c);
     return 0;

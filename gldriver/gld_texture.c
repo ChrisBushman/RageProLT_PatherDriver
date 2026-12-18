@@ -643,8 +643,8 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     for (L = 0; L < nlevels; L++) if (ypitch[L]) tex_invalidate_rows(lvl[L].src, lvl[L].w * 2u, ypitch[L] * 2u, lvl[L].h);   /* video frames: drop cached lines of the previous picture before the CPU reads them */
     if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && lvl[0].w >= 4u) {      /* colour index: stored as indices if the palette has no alpha, the wrap is not CLAMP_TO_BORDER (needs a colour) and the texture never shared the chip with a second unit */
         uint32_t be = pal_info(s, &ci_pl), wp = *(const uint32_t *)(s + 0x10);
-        static int native_ok = -1; if (native_ok < 0) native_ok = getenv("RAGE_NATIVE_CI8") != 0;       /* OPT-IN: the kext's palette seed works for the first colour-index batch of a context only (docs/re-notes/texture-formats.md, "CI8 in the driver") */
-        if (native_ok && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || ci_opaque(ci_pl))) {
+        static int native_ok = -1; if (native_ok < 0) native_ok = !(getenv("RAGE_NATIVE_CI8") && getenv("RAGE_NATIVE_CI8")[0] == '0');       /* native colour index is on unless RAGE_NATIVE_CI8=0; needs a kext that reports RAGE_FBIT_CI8 and no overlay (docs/re-notes/texture-formats.md, "CI8 in the driver") */
+        if (native_ok && (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CI8) && !MACH64_PRIV(ctx)->rb.ovl_on && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || ci_opaque(ci_pl))) {
             ci_try = ci_native = 1; ci_be = be; tex_hash(ci_pl, 256u * be, &ci_ph1, &ci_ph2);
         }
     }
@@ -1388,7 +1388,7 @@ static int bind_texture_full(gld_context *ctx)
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; }
             }
         }
-        if (ub[0] && ub[1]) {                              /* two units share the chip's one texture cache: a colour-index map cannot keep its palette there, so it is re-stored expanded (once; remembered by key) */
+        if ((ub[0] && ub[1]) || MACH64_PRIV(ctx)->rb.ovl_on) {   /* two units share the chip's one texture cache, and so does the overlay scaler (its line buffer takes the lower half of the cache RAM: measured, docs/re-notes/texture-formats.md): a colour-index map cannot keep its palette there, so it is re-stored expanded (once; remembered by key) */
             int u2;
             for (u2 = 0; u2 < 2; u2++) if (ub[u2] && ub[u2]->hwfmt == 2u && ub[u2]->texobj && !ub[u2]->cpu_only) {
                 uint32_t key2 = ub[u2]->key; void *to = ub[u2]->texobj;

@@ -328,7 +328,7 @@ static int ci_near(unsigned a, unsigned b) { return near_(ch(a, 16), ch(b, 16)) 
 static int g_cimg = 8;
 static void t_paletted_native(void)
 {
-    if (!getenv("RAGE_NATIVE_CI8")) { printf("  SKIP  paletted (native CI8): opt-in (RAGE_NATIVE_CI8=1)\n"); return; }
+    if (getenv("RAGE_NATIVE_CI8") && getenv("RAGE_NATIVE_CI8")[0] == '0') { printf("  SKIP  paletted (native CI8): disabled (RAGE_NATIVE_CI8=0)\n"); return; }
     static unsigned char idx[256], pal[256 * 3], rgb[16 * 16 * 3]; unsigned char *st; void *t, *t2; int i, bad = 0, x, y;
     for (i = 0; i < 256; i++) { idx[i] = (unsigned char)i; pal[i * 3] = (unsigned char)i; pal[i * 3 + 1] = (unsigned char)(255 - i); pal[i * 3 + 2] = (unsigned char)((i * 7) & 255); }
     { unsigned wr = getenv("CI_CLAMP") ? GL_CLAMP_E : GL_REPEAT_; t = mktex(16, 16, 0x1900, idx, (wr << 16) | wr, 0x2600, 0x2600); }
@@ -341,7 +341,7 @@ static void t_paletted_native(void)
         t3 = mktex(16, 16, 0x1900, rv, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t3 + 0x30); *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; *(uint16_t *)(st + 0x56) = 0x8051;
         default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); bindtex(t3, GL_REPLACE_ENV); tquad(32, 0, 48, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); bindtex(t, GL_REPLACE_ENV); tquad(64, 0, 80, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf("%c", px(x, y) ? '#' : '.'); printf(" "); for (x = 32; x < 48; x++) printf("%c", px(x, y) ? '#' : '.'); printf(" "); for (x = 64; x < 80; x++) printf("%c", px(x, y) ? '#' : '.'); printf("\n"); } }
-    if (getenv("CI_FIRST")) { int r, nz; for (r = 0; r < 4; r++) { default_state(); if (getenv("CI_DIRTY") && r) mach64_texture_dirtied(ctx, t); bindtex(t, GL_REPLACE_ENV); sync(); if (!getenv("CI_NOCLEAR") || r == 0) clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); nz = 0; for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) if (px(x, y)) nz++; if (r == 0) { for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf("%c", px(x, y) ? '#' : '.'); printf("\n"); } } if (getenv("CI_SEEDOFF")) { uint32_t sb[16], k, off = (uint32_t)strtoul(getenv("CI_SEEDOFF"), 0, 0); rgb_readback2(&P->rb, off, sb, 64, 2u); printf("    seed after draw %d:", r); for (k = 0; k < 16; k++) printf(" %08x", sb[k]); printf("\n"); rgb_readback2(&P->rb, off + 2048, sb, 64, 2u); printf("    seed+2048 after draw %d:", r); for (k = 0; k < 16; k++) printf(" %08x", sb[k]); printf("\n"); } printf("    redraw %d: nonzero %d of 256, (0,0)=%08x (15,15)=%08x\n", r, nz, px(0, 0), px(15, 15)); } }
+    if (getenv("CI_FIRST")) { int r, nz; for (r = 0; r < 4; r++) { default_state(); if (getenv("CI_DIRTY") && r) mach64_texture_dirtied(ctx, t); bindtex(t, GL_REPLACE_ENV); sync(); if (!getenv("CI_NOCLEAR") || r == 0) clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); nz = 0; for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) if (px(x, y)) nz++; if (r == 0) { for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf("%c", px(x, y) ? '#' : '.'); printf("\n"); } } if (getenv("CI_SEEDOFF")) { uint32_t sb[16], k, off = (uint32_t)strtoul(getenv("CI_SEEDOFF"), 0, 0); rgb_readback2(&P->rb, off, sb, 64, 2u); printf("    seed after draw %d:", r); for (k = 0; k < 16; k++) printf(" %08x", sb[k]); printf("\n"); rgb_readback2(&P->rb, off + 2048, sb, 64, 2u); printf("    seed+2048 after draw %d:", r); for (k = 0; k < 16; k++) printf(" %08x", sb[k]); printf("\n"); } fprintf(stderr, "    redraw %d: nonzero %d of 256, (0,0)=%08x (15,15)=%08x\n", r, nz, px(0, 0), px(15, 15)); } }
     if (getenv("CI_PRE")) { default_state(); sync(); clear_rt(0x00ffffffu); printf("    pre fill: %08x\n", px(2, 2)); }
     default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
     { int mg = 1;      /* 1:1: every pixel is one texel (a magnified draw sampled at the exact texel centre lands on a row boundary and reads the next row) */ tquad(0, 0, 16 * mg, 16 * mg, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); g_cimg = mg; }
@@ -354,23 +354,23 @@ static void t_paletted_native(void)
     if (getenv("RGB_REDRAW")) { int r, nz; static unsigned char rg[16 * 16 * 3]; void *tr; for (i = 0; i < 256; i++) { rg[i * 3] = 255; rg[i * 3 + 1] = (unsigned char)i; rg[i * 3 + 2] = 1; } tr = mktex(16, 16, 0x1907, rg, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
         for (r = 0; r < 4; r++) { default_state(); bindtex(tr, GL_REPLACE_ENV); sync(); if (!getenv("CI_NOCLEAR") || r == 0) clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); nz = 0; for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) if (px(x, y)) nz++; printf("    rgb redraw %d: nonzero %d\n", r, nz); } texreset(); mach64_texture_deleted(0, tr); }
     default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0x00ffffffu);       /* sync() delivers the pending glClear first, then the test owns the target */
-    tquad(64, 64, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); sync();
+    tquad(64, 64, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     if (getenv("CI_DUMP")) printf("    c2: (2,2)=%08x (30,30)=%08x (2,64)=%08x (70,70)=%08x (100,100)=%08x\n", px(2,2), px(30,30), px(2,64), px(70,70), px(100,100));
     CHECK("paletted (native CI8): the palette seed draw leaves the render target untouched", isclr(px(2, 2), 255, 255, 255) && isclr(px(30, 30), 255, 255, 255) && isclr(px(2, 64), 255, 255, 255));
     /* another texture between two draws of the colour-index one: the seed must be drawn again before the second */
     for (i = 0; i < 16 * 16; i++) { rgb[i * 3] = 0; rgb[i * 3 + 1] = 0; rgb[i * 3 + 2] = 255; }
     t2 = mktex(16, 16, 0x1907, rgb, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
-    bindtex(t, GL_REPLACE_ENV); tquad(0, 0, 64, 64, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
-    bindtex(t2, GL_REPLACE_ENV); tquad(64, 0, 128, 64, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
-    bindtex(t, GL_REPLACE_ENV); tquad(0, 64, 64, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); sync();
-    if (getenv("CI_DUMP")) printf("    c3: (2,2)=%08x (96,32)=%08x (2,66)=%08x (62,126)=%08x\n", px(2,2), px(96,32), px(2,66), px(62,126));
+    bindtex(t, GL_REPLACE_ENV); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    bindtex(t2, GL_REPLACE_ENV); tquad(32, 0, 48, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    bindtex(t, GL_REPLACE_ENV); tquad(0, 32, 16, 48, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    if (getenv("CI_DUMP")) printf("    c3: (0,0)=%08x (40,8)=%08x (0,32)=%08x (15,47)=%08x\n", px(0, 0), px(40, 8), px(0, 32), px(15, 47));
     CHECK("paletted (native CI8): palette intact after an RGB texture drew in between",
-          ci_near(px(2, 2), ci_q565(pal[0], pal[1], pal[2])) && isclr(px(96, 32), 0, 0, 255) && ci_near(px(2, 66), ci_q565(pal[0], pal[1], pal[2])) && ci_near(px(62, 126), ci_q565(pal[255 * 3], pal[255 * 3 + 1], pal[255 * 3 + 2])));
+          ci_near(px(0, 0), ci_q565(pal[0], pal[1], pal[2])) && isclr(px(40, 8), 0, 0, 255) && ci_near(px(0, 32), ci_q565(pal[0], pal[1], pal[2])) && ci_near(px(15, 47), ci_q565(pal[255 * 3], pal[255 * 3 + 1], pal[255 * 3 + 2])));
     pal[3] = 10; pal[4] = 20; pal[5] = 30;                                                 /* entry 1 changes; same indices */
     default_state(); bindtex(t, GL_REPLACE_ENV); mach64_texture_dirtied(ctx, t); sync(); clear_rt(0);
-    tquad(0, 0, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
-    CHECK("paletted (native CI8): a palette change without new indices", ci_near(px(12, 4), ci_q565(10, 20, 30)) && ci_near(px(4, 4), ci_q565(pal[0], pal[1], pal[2])));
+    tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    CHECK("paletted (native CI8): a palette change without new indices", ci_near(px(1, 0), ci_q565(10, 20, 30)) && ci_near(px(0, 0), ci_q565(pal[0], pal[1], pal[2])));
     texreset(); mach64_texture_deleted(0, t); mach64_texture_deleted(0, t2);
     {   /* GL_LINEAR magnification: 2x2 indices {0 red, 1 green / 1 green, 0 red} stretched; the middle must be a mix of RED and GREEN, not another palette entry */
         static unsigned char ix2[4 * 4], pal2[256 * 3]; int k;

@@ -19,7 +19,8 @@ static void st_report(uint64_t now)
     g_st_t0 = now; g_st_flush_ns = g_st_other_ns = g_st_fence_ns = g_st_nfl = g_st_pairs = g_st_nother = g_st_frames = 0; g_st_kn[0] = g_st_kn[1] = g_st_kn[2] = g_st_kc[0] = g_st_kc[1] = g_st_kc[2] = 0;
 }
 #define STAT_ON() (g_stats < 0 ? (g_stats = getenv("RAGE_STATS") ? (getenv("RAGE_STATS")[0] == '2' ? 2 : 1) : 0) : g_stats)
-#define CALL(sel, nin, nout, ...) IOConnectMethodScalarIScalarO(b->conn, sel, nin, nout, __VA_ARGS__)
+static void rgb_trace(int sel) { static int on = -1; if (on < 0) on = getenv("RAGE_TRACE") != 0; if (on) fprintf(stderr, "RTRACE sel %d\n", sel); }
+#define CALL(sel, nin, nout, ...) (rgb_trace((int)(sel)), IOConnectMethodScalarIScalarO(b->conn, sel, nin, nout, __VA_ARGS__))
 
 /* Plain (non-texture) block free: the epoch check is for texture blocks, which other contexts may reclaim; a colour/Z block is never reclaimable. */
 static int rgb_free_raw(rgb_t *b, uint32_t off)
