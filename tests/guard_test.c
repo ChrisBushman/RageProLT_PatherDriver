@@ -73,6 +73,7 @@ static void t_regs(void)
     CHECK("reg: vertex block ok", rage_reg_ok(0x240, 1) && rage_reg_ok(0x2fc, 1));
     CHECK("reg: below vertex block refused", !rage_reg_ok(0x23c, 1));
     CHECK("reg: SETUP_CNTL / ONE_OVER_AREA ok", rage_reg_ok(MACH64_SETUP_CNTL, 0) && rage_reg_ok(MACH64_ONE_OVER_AREA_UC, 0x3f800000u));
+    CHECK("reg: CLR_CMP_CLR/MASK (colour-index key) ok, the registers around them are not", rage_reg_ok(0x700, 7) && rage_reg_ok(0x704, 0xff) && !rage_reg_ok(0x70c, 0) && !rage_reg_ok(0x6fc, 0));
     CHECK("reg: per-primitive state ok (Z, alpha test, SCALE_3D, DP colours/mix/src, CLR_CMP, TEX size/cntl, PAT)",
           rage_reg_ok(MACH64_Z_CNTL, 0) && rage_reg_ok(0x550, 0) && rage_reg_ok(MACH64_SCALE_3D_CNTL, 0x100c1u) &&
           rage_reg_ok(MACH64_DP_FRGD_CLR, 1) && rage_reg_ok(MACH64_DP_WRITE_MASK, 0xffffffffu) && rage_reg_ok(MACH64_DP_MIX, 0x70003u) &&
