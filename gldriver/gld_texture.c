@@ -425,9 +425,8 @@ static int tex_upload_image(uint32_t dst_off, uint32_t w, uint32_t h, const unsi
 
 /* Cheap 64-bit content hash of a source image (two independent 32-bit lanes): the game re-uploads ~10 unchanged 256x256 texture pages per frame, each ~10 ms
  * through the kext; hashing the source costs under a millisecond. */
-unsigned long g_dbg_hash, g_dbg_hashbytes, g_dbg_upload, g_dbg_palchg, g_dbg_bind;
 static void tex_hash(const unsigned char *p, uint32_t n, uint32_t *h1, uint32_t *h2)
-{ g_dbg_hash++; g_dbg_hashbytes += n;
+{
     uint32_t a = 0x811c9dc5u, b = 0x9e3779b9u, i = 0, nw = n / 4u;
     if (((uintptr_t)p & 3u) == 0) {
         const uint32_t *w = (const uint32_t *)p;
@@ -635,7 +634,7 @@ static int mach64_upload(gld_context *ctx, void *texobj)
 }
 static int mach64_upload_core(gld_context *ctx, void *texobj)
 {
-    g_tex_epoch++; g_dbg_upload++;
+    g_tex_epoch++;
     mach64_priv *p = MACH64_PRIV(ctx);
     g_cur = &p->rb;
     const unsigned char *t = (const unsigned char *)texobj;
@@ -1479,8 +1478,7 @@ static int bind_texture_full(gld_context *ctx)
                     if (be) { g_ciw_ptr = pl; g_ciw_n = 256u * be; memcpy(g_ciw_copy, pl, g_ciw_n); }
                     if (be && (be == 3u || (ci_keyinfo(pl, &nk) && nk == ub[u]->ckey))) {          /* a palette that changes which entry is transparent cannot be applied to the stored indices */
                         tex_hash(pl, 256u * be, &a1, &a2);
-                        g_dbg_bind++;
-                        if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2 || (ub[u]->seed_pgen && !ci_pool_live(ub[u]->seed_pgen))) { g_dbg_palchg++;
+                        if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2 || (ub[u]->seed_pgen && !ci_pool_live(ub[u]->seed_pgen))) {
                             uint32_t so;
                             mach64_flush_batch(ctx);                          /* the pending batch samples the old palette */
                             so = ci_pool_seed(pl, be, a1, a2);
