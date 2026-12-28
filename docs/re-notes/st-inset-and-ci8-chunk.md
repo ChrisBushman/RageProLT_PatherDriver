@@ -27,3 +27,7 @@ Found while porting OpenRCT2 (GL 1.1 engine, 512/1024 px CI8 atlas pages, thousa
 ## Not a driver bug (checked)
 
 `alpha_mag_cgl` hangs when the display has no 640-pixel-wide mode: the test passes a display mask of 0 and the spin is inside Apple's software renderer (`OpenGL.framework/.../GLDriver.bundle`, `gldChoosePixelFormat`), not in this bundle.
+
+## glCopyPixels (0.14)
+
+`mach64_ctl10` copied pixel by pixel through memory (read rows, float loop, write rows): ~490 ms for 700x500, which made a scrolling game engine unusable. 0.14 adds kext selector `RAGE_GL_COPY_TARGET` (45): `RageLTDevice::copyTarget` runs `eng_blit_dir` (the 2D client's self-blit with an explicit walk direction) inside the context's render target; xrev/yrev follow the sign of the offset so overlapping rectangles are correct. The bundle uses it for unzoomed, untransformed copies with both rectangles inside the target and otherwise falls back to the memory path. Test: `tools/ragegl/copypix_test`.
