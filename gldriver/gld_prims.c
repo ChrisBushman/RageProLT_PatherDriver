@@ -121,6 +121,20 @@ void mach64_read_vertex(const void *vp, m64_vertex *o, m64_org fb_h)
 
 #define VTX(base, i)  ((const void *)((const unsigned char *)(base) + (i) * MACH64_GLIVERTEX_STRIDE))
 
+static inline void m64_inset(int n, float *scale, float *bias)
+{
+    /* Edge guard, NOT a texel-centre remap.  The chip interpolates S/T with a bias of about -1 LSB of a 16-bit fraction (2^-16 of the 0..1 range):
+     * a sample exactly at s/t = 0 wraps to the last texel under REPEAT (the 1px line the guard was first added for).  The old remap
+     * s' = s*(w-1)/w + 0.5/w also fixed that, but it moves the sample by (0.5 - s) texels -- onto a texel boundary at both ends of the texture -- so with
+     * the bias the last N^2/65536 texels (1 @256, 4 @512, 16 @1024) of any sub-rectangle draw (an atlas sprite 1:1) fetched the PREVIOUS texel, and a
+     * magnified draw at the texture ends was off by up to half a texel (proved on the Rage LT Pro with tools/ragegl/st_edge_test).
+     * A constant 2-LSB guard keeps s' in [e, 1-e] (no wrap at either end) and moves a sample by at most n*2^-15 texel (0.03 at 1024). */
+    const float e = 1.0f / 32768.0f;
+    (void)n;
+    *scale = 1.0f - 2.0f * e;
+    *bias = e;
+}
+
 /* Pack an m64_vertex at gli-screen (gx,gy), taking colour/depth/w from vp.
  * Used to expand points/lines into quads (the mach64 setup engine only does
  * triangles), same y-flip + colour fold as mach64_read_vertex. */
@@ -142,13 +156,12 @@ static void pack_at(const void *vp, float gx, float gy, m64_org fb_h, m64_vertex
      * endpoint (the scaler interpolates the texture along the line). */
     {   float sw = *(const float *)(v + mach64_tex_vofs[0]), tw = *(const float *)(v + mach64_tex_vofs[0] + 4);
         float rs = ((w != 0.0f) ? sw / w : sw) * mach64_tex_mscale[0] + mach64_tex_mbias[0], rt = ((w != 0.0f) ? tw / w : tw) * mach64_tex_mscale[1] + mach64_tex_mbias[1];
-        /* Half-texel inset for a texcoord in [0,1] (same fix emit_tri does for triangles):
-         * remap so the edge samples texel CENTRES [0.5/w..(w-0.5)/w] instead of the boundary
-         * -- kills the mach64 REPEAT wrap-around line at s/t=0 (the last column bleeding onto
-         * the first pixel).  Skipped for tiling coords (>1) so tiling stays exact. */
+        /* Edge guard for a texcoord in [0,1] (same as emit_tri does for triangles, see m64_inset): keeps the
+         * chip's REPEAT from wrapping to the last column at s/t=0.  Skipped for tiling coords (>1). */
         if (tex_w > 0 && rs >= -0.001f && rs <= 1.001f && rt >= -0.001f && rt <= 1.001f) {
-            rs = rs * (float)(tex_w - 1) / (float)tex_w + 0.5f / (float)tex_w;
-            rt = rt * (float)(tex_h - 1) / (float)tex_h + 0.5f / (float)tex_h;
+            float ss, bs; m64_inset(tex_w, &ss, &bs);
+            rs = rs * ss + bs;
+            rt = rt * ss + bs;
         }
         __builtin_memcpy(&o->s, &rs, 4); __builtin_memcpy(&o->t, &rt, 4);
     }
@@ -368,8 +381,7 @@ static void  set_t(m64_vertex *v, float f) { __builtin_memcpy(&v->t, &f, 4); }
  * LOD area).  Fans, strips and quads convert each vertex ONCE and call this per triangle instead of re-reading 3 vertices per triangle. */
 /* G3 maths: no FPU compares / divides per triangle.
  * m64_uv_within: all six texcoords in [-0.001, 1.001], tested on the float BIT PATTERNS (for IEEE singles the magnitude order equals the order of the bits with the sign cleared;
- * NaN/Inf fail both tests exactly as the float compare did).  m64_inset: s' = s*(w-1)/w + 0.5/w constants; for the power-of-two sizes the hardware needs they are exact from a table
- * (no fdivs); other sizes fall back to the divide. */
+ * NaN/Inf fail both tests exactly as the float compare did).  m64_inset: s' = s*(1-2e) + e, e = 2^-15 (a constant edge guard, no divides). */
 static inline int m64_bits_in_range(int32_t b)
 {
     uint32_t mag = (uint32_t)b & 0x7fffffffu;
@@ -378,13 +390,6 @@ static inline int m64_bits_in_range(int32_t b)
 static inline int m64_uv_within(int32_t s0, int32_t s1, int32_t s2, int32_t t0, int32_t t1, int32_t t2)
 {
     return m64_bits_in_range(s0) & m64_bits_in_range(s1) & m64_bits_in_range(s2) & m64_bits_in_range(t0) & m64_bits_in_range(t1) & m64_bits_in_range(t2);
-}
-static inline void m64_inset(int n, float *scale, float *bias)
-{
-    static const float inv[13] = { 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f, 0.03125f, 0.015625f, 0.0078125f, 0.00390625f, 0.001953125f, 0.0009765625f, 0.00048828125f, 0.000244140625f };
-    unsigned u = (unsigned)n;
-    if (u && (u & (u - 1)) == 0 && u <= 4096u) { unsigned z; int lg; __asm__("cntlzw %0,%1" : "=r"(z) : "r"(u)); lg = 31 - (int)z; *scale = 1.0f - inv[lg]; *bias = 0.5f * inv[lg]; }
-    else { *scale = (float)(n - 1) / (float)n; *bias = 0.5f / (float)n; }
 }
 /* m64_vertex is 10 words: copy them inline (the struct assignment compiled to a memcpy() call per vertex, ~2% of the main thread) */
 static inline __attribute__((always_inline)) void m64_vcopy(m64_vertex *d, const m64_vertex *s)
