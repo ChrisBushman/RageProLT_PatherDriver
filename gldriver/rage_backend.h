@@ -61,6 +61,7 @@ int  rgb_clear_z(rgb_t *b, uint32_t value);                        /* fill the b
 int  rgb_clear_z_rect(rgb_t *b, int x, int y, int w, int h, uint32_t value);   /* fill a rectangle of it (0.7+ kext; nonzero on an older one) */
 int  rgb_fence(rgb_t *b);                                          /* wait for everything submitted */
 int  rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy);
+int  rgb_copy_target(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy);   /* rect of the target -> another rect of the target (overlap safe, 2D engine); nonzero = refused / old kext */
 int  rgb_copy_from_scanout(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy);   /* scanout rect -> the target (pre-fills a private QE target); nonzero = refused / old kext */
 int  rgb_overlay_wanted(const rgb_t *b, uint32_t src_w);                   /* 1 = use the hardware overlay scaler for a smaller full-screen drawable (kernel feature, width <= 720, not disabled by RAGE_GL_OVERLAY=0) */
 int  rgb_overlay_present(rgb_t *b, uint32_t dw, uint32_t dh);              /* show the finished target through the overlay and make the other block the target; 0 = done, else fall back to the quad */

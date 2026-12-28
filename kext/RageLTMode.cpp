@@ -337,6 +337,29 @@ IOReturn RageLTDevice::copyFromScanout(uint32_t owner, uint32_t sx, uint32_t sy,
     return rc;
 }
 
+/* Target -> target: a rectangle of the render target onto another rectangle of the same target (glCopyPixels, scrolling).  One 2D-engine blit inside a single VRAM surface; the walk
+ * direction follows the offset so overlapping rectangles copy correctly (eng_blit_dir, the recipe the 2D client's copy uses).  Rectangles must lie inside the target. */
+IOReturn RageLTDevice::copyTarget(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
+{
+    struct rage_ctx c; IOReturn rc; uint32_t seq, pixw;
+    if (!fEngineLive || (fModeGen & 1u)) return kIOReturnNotReady;
+    IOLockLock(fLock);
+    { struct rage_ctx *p = ctxFor(owner, false); if (!p || !p->tgt_bpp) { IOLockUnlock(fLock); return kIOReturnNotReady; } c = *p; }
+    if (c.tgt_scan || c.tgt_y0 || c.tgt_y1 != c.tgt_h || (c.tgt_bpp != 2 && c.tgt_bpp != 4)) { IOLockUnlock(fLock); return kIOReturnUnsupported; }
+    if (!w || !h) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+    if (w > c.tgt_w || h > c.tgt_h || sx > c.tgt_w - w || dx > c.tgt_w - w || sy > c.tgt_h - h || dy > c.tgt_h - h) { IOLockUnlock(fLock); return kIOReturnBadArgument; }
+    if (sx == dx && sy == dy) { IOLockUnlock(fLock); return kIOReturnSuccess; }
+    pixw = c.tgt_bpp == 4 ? RAGE_PIXW_8888 : c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565;
+    if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    RAGE_FLUSH_DST_CACHE();
+    rc = (IOReturn)eng_blit_dir(fRegs, pixw, c.tgt_off, c.tgt_pitch, sx, sy, dx, dy, w, h, dx > sx, dy > sy, ((c.tgt_w - 1u) << 16), ((c.tgt_h - 1u) << 16));
+    if (rc) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+    seq = ++fFenceSubmitted;
+    rc = RAGE_OP_DONE(seq);
+    IOLockUnlock(fLock);
+    return rc;
+}
+
 IOReturn RageLTDevice::present(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
 { return presentEx(owner, sx, sy, w, h, dx, dy, w, h, 0); }
 

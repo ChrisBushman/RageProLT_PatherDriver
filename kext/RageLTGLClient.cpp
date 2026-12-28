@@ -50,6 +50,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_FENCE,       selFence,      kIOUCScalarIScalarO, 1, 1);
     M(RAGE_GL_PRESENT,     selPresent,    kIOUCScalarIScalarO, 6, 0);
     M(RAGE_GL_COPY_FROM_SCANOUT, selCopyFromScanout, kIOUCScalarIScalarO, 6, 0);
+    M(RAGE_GL_COPY_TARGET, selCopyTarget, kIOUCScalarIScalarO, 6, 0);
     M(RAGE_GL_VRAM_WRITE,  selVramWrite,  kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_VRAM_READ,   selVramRead,   kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_VRAM_WRITE_ROWS, selVramWriteRows, kIOUCScalarIScalarO, 6, 0);
@@ -217,6 +218,9 @@ IOReturn RageLTGLClient::selPresent(uint32_t sx, uint32_t sy, uint32_t w, uint32
 
 IOReturn RageLTGLClient::selCopyFromScanout(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
 { return fDev ? fDev->copyFromScanout(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
+
+IOReturn RageLTGLClient::selCopyTarget(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
+{ return fDev ? fDev->copyTarget(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selVramWrite(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags)
 {

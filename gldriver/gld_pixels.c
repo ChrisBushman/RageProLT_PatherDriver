@@ -307,6 +307,10 @@ int mach64_ctl10(gld_context *c, uint32_t a, uint32_t b, uint32_t d, uint32_t e,
     if (p->gc) { float rzx = *(const float *)(p->gc + 0x63bc), rzy = *(const float *)(p->gc + 0x63c0); if (rzx != 0.0f) zx = rzx; if (rzy != 0.0f) zy = rzy; }     /* glPixelZoom applies to CopyPixels too */
     { float y0 = (float)dy, y1 = (float)dy + (float)h * zy; ylo_all = iceil((y0 < y1 ? y0 : y1) - 0.5f); yhi_all = iceil((y0 < y1 ? y1 : y0) - 0.5f); }
     mach64_frame_start(c); mach64_flush_batch(c);
+    /* Unzoomed, untransformed copy with both rectangles inside the target: the 2D engine moves the pixels inside VRAM (overlap safe) instead of reading them to memory and writing them back.
+     * A kext without RAGE_GL_COPY_TARGET (or a refusal) falls through to the memory copy below. */
+    if (!pxt.active && zx == 1.0f && zy == 1.0f && sx >= 0 && sy >= 0 && dx >= 0 && dy >= 0 && sx + w <= W && sy + h <= H && dx + w <= W && dy + h <= H &&
+        rgb_copy_target(&p->rb, sx, H - (sy + h), w, h, dx, H - (dy + h)) == 0) { p->dirty |= MACH64_DIRTY_STATE; return 0; }
     if (!win_rows_for(H, sy, sy + h, &sfr0, &snr) || !win_rows_for(H, ylo_all, yhi_all, &dfr0, &dnr)) return 0;
     if (win_get(p, p->rb.col_off, sfr0, snr, &src)) return 0;
     if (win_get(p, p->rb.col_off, dfr0, dnr, &dst)) { free(src.buf); return 0; }

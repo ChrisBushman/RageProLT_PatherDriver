@@ -82,7 +82,10 @@ enum {
                                 * own and at least 16 KB (the destination is 64 x 64 ARGB8888, pitch 64 px; the texture is a square of 2^log2(size) texels, log2 <= 6).  op bits: 1 = write 0x740 <- index,
                                 * 2 = write 0x77c <- data (after the index write), 8 = write the whole 0x740 <- data, 16 = repeat the 0x77c write `repeat` times, 32 = XOR (palette index byte << 24) into TEX_CNTL for the draw (e.g. 0x40 = CACHE_SIZE_4K), 64 = XOR the data word into SCALE_3D_CNTL for the draw (bit 30 = TEX_MAP_AEN), 4 = draw the texture 1:1 into the destination with DP_PIX_WIDTH[31:28] = fmt (any value 0..15: this selector does
                                 * NOT use the format whitelist of SET_TEXTURE).  The engine is reset first and on a hang.  Nothing else a client chooses reaches a register. */
-    RAGE_GL_SEL_COUNT = 45
+    RAGE_GL_COPY_TARGET = 45,  /* in 6 {sx, sy, w, h, dx, dy}: copy a rectangle of this context's render target onto another rectangle of the same target (2D engine blit inside one surface, walking in the direction that keeps overlapping
+                                * rectangles correct; rows y down as in the target).  Both rectangles must lie inside the target: a partly outside rectangle is refused (bad argument), nothing is clipped.  Refused (unsupported) for a band or scanout
+                                * target.  Used for glCopyPixels and so for scrolling.  Absent on older kexts (the call fails; the bundle then copies through memory) */
+    RAGE_GL_SEL_COUNT = 46
 };
 #define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
 #define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */

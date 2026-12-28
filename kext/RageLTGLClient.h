@@ -41,6 +41,7 @@ public:
     IOReturn selSubmit(uint32_t addr, uint32_t npairs);
     IOReturn selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t fmts, uint32_t epoch, uint32_t *status);
     IOReturn selFence(uint32_t seq, uint32_t *completed);
+    IOReturn selCopyTarget(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn selCopyFromScanout(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn selPresent(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn selVramWrite(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags);

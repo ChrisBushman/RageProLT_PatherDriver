@@ -156,6 +156,7 @@ public:
     IOReturn     fillRect(uint32_t owner, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color565);
     IOReturn     present(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);
     IOReturn     swapTarget(uint32_t owner, uint32_t dstOff);
+    IOReturn     copyTarget(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);   /* RAGE_GL_COPY_TARGET */
     IOReturn     copyFromScanout(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);   /* RAGE_GL_COPY_FROM_SCANOUT */
     IOReturn     presentEx(uint32_t owner, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t filter);
     void                vsyncConfig(uint32_t key, uint32_t v) { if (key == 10) fVsyncMarginUs = v; else fVsync = v; }       /* v-sync experiment, RAGE_GL_CONFIG key 9 */
