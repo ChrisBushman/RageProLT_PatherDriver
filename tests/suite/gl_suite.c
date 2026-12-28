@@ -1728,10 +1728,11 @@ static void free_tex(void *t) { if (!t) return; free((void *)(uintptr_t)*(uint32
 #include "gl_stencil_tests.inc"
 #include "gl_features_tests.inc"
 
-/* A clipped polygon (GLEngine re-dispatches it through slot 0x48 as an array of vertex POINTERS) must be prepared like every other triangle: the half-texel inset puts texel centres
- * at pixel centres.  The elt path once skipped the inset (and the mip/filter select), so texel edges sat up to half a texel away from where they belong (Boss Rally's left sky flipped
- * between the two paths frame to frame).  8x8 texture, every texel different, magnified 8x, NEAREST on a 64x64 quad: without the inset the texel boundaries move by (k-4) pixels.
- * The expectation is ANALYTIC (s' = s*7/8 + 1/16), not another draw: the plain triangle path is itself intermittently off on this scene (a separate setup-engine effect), so it makes
+/* A clipped polygon (GLEngine re-dispatches it through slot 0x48 as an array of vertex POINTERS) must be prepared like every other triangle (inset/edge guard, mip/filter select).
+ * The elt path once skipped that preparation (Boss Rally's left sky flipped between the two paths frame to frame).  8x8 texture, every texel different, magnified 8x, NEAREST on a 64x64 quad:
+ * texel k must cover pixels 8k..8k+7 (GL: texel = floor(s*N), s at the pixel centre; the edge guard moves a sample by under 0.001 texel).  The old expectation was the previous inset formula
+ * s' = s*7/8 + 1/16, which is NOT GL (uneven texels, and the last pixel of a 1:1 whole-texture draw fetched texel N-2; see st_edge_test).
+ * The expectation is ANALYTIC, not another draw: the plain triangle path is itself intermittently off on this scene (a separate setup-engine effect), so it makes
  * no reference.  Pixels within 2.4 px of a texel edge or of the fan diagonal are skipped, and so is the whole lower-left triangle: on the Rage that triangle of this quad is sampled with its texel column about half a texture off (about 90 pixels), in the plain triangle path as well and intermittently there; that is a separate
  * setup-engine effect, not the missing inset (the upper-right triangle shows the inset cleanly: 174 wrong pixels on the old elt path in the whole quad, none in the upper-right triangle once fixed). */
 static void telt_quad(int x0, int y0, int x1, int y1, float s0, float t0, float s1, float t1, unsigned argb)
@@ -1750,14 +1751,14 @@ static void t_elt_matches_flat(void)
     default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0);
     telt_quad(20, 20, 84, 84, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) {
-        float su = ((x + 0.5f) / 64.0f) * (7.0f / 8.0f) + 1.0f / 16.0f, tv = ((y + 0.5f) / 64.0f) * (7.0f / 8.0f) + 1.0f / 16.0f, fx = su * 8.0f, fy = tv * 8.0f;
+        float su = (x + 0.5f) / 64.0f, tv = (y + 0.5f) / 64.0f, fx = su * 8.0f, fy = tv * 8.0f;
         int tx_ = (int)fx, ty_ = (int)fy, dd = x - y; unsigned c;
         if (near_edge(fx) || near_edge(fy) || dd < 3) continue;                /* upper-right triangle only, see the comment above */
         c = px(20 + x, 20 + y); checked++;
         if (!isclr(c, tx_ * 32 + 16, ty_ * 32 + 16, (tx_ ^ ty_) * 30 + 10)) { bad++; if (first < 0) first = y * 64 + x; }
     }
     printf("    (%d of %d interior pixels sample the wrong texel, first at %d,%d)\n", bad, checked, first < 0 ? -1 : first % 64, first < 0 ? -1 : first / 64);
-    CHECK("slot 0x48 (clipped polygon) textured quad: texel centres at pixel centres (half-texel inset applied)", bad == 0 && checked > 200);
+    CHECK("slot 0x48 (clipped polygon) textured quad: each texel covers 8x8 pixels (GL nearest mapping)", bad == 0 && checked > 200);
     free(d);
 }
 
