@@ -29,6 +29,13 @@ GL bundle:
     sudo cp -R gldriver/ATIRageProGLDriver.bundle /System/Library/Extensions/
     sudo chown -R root:wheel /System/Library/Extensions/ATIRageProGLDriver.bundle
 
+On a running desktop (WindowServer, Quartz Extreme and any GL application have the old file mapped), replace the bundle by rename instead of overwriting or deleting it in place,
+and keep the previous one for rollback; a process started afterwards loads the new bundle, the others keep the old one until they restart:
+
+    cd /System/Library/Extensions
+    sudo cp -R /path/to/ATIRageProGLDriver.bundle ATIRageProGLDriver.bundle.new && sudo chown -R root:wheel ATIRageProGLDriver.bundle.new
+    sudo mv ATIRageProGLDriver.bundle ATIRageProGLDriver.bundle.old && sudo mv ATIRageProGLDriver.bundle.new ATIRageProGLDriver.bundle
+
 Kernel driver. **Load it soon after boot, before any program has used the display, and reboot to replace it.**
 Unloading and reloading it in a running desktop breaks WindowServer's accelerator-surface bind; DVD Player then silently falls
 back to software decoding and the windowed GL paths misbehave until the next reboot.
