@@ -88,6 +88,7 @@ typedef char _gld_ctx_size_check[(sizeof(gld_context)==0x200)?1:-1];
 #define MACH64_DIRTY_STATE   0x1     /* re-emit the state block next draw   */
 #define GLD_BATCH_DWORDS     32768u  /* host-order batch staging (dwords)   */
 #define GLD_BATCH_LIMIT      (GLD_BATCH_DWORDS - 512u)
+#define GLD_BATCH_CI_LIMIT   (8000u - 512u)     /* CI8 batches: under the 8000-pair kernel chunk (rgb_flush_ex), see mach64_hw_tri */
 
 typedef struct {
     rgb_t      rb;                 /* the kernel GL client (target, Z, scissor, textures, submit, present) */

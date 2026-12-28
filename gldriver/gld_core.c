@@ -471,12 +471,16 @@ static void prefog_vertex(m64_vertex *v)
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
-    size_t need;
+    size_t need, limit;
     m64_vertex pf0, pf1, pf2;
     if (mach64_fog_pre) { pf0 = *v0; pf1 = *v1; pf2 = *v2; prefog_vertex(&pf0); prefog_vertex(&pf1); prefog_vertex(&pf2); v0 = &pf0; v1 = &pf1; v2 = &pf2; }
     if (!p->batch.buf) m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     need = ((p->dirty & MACH64_DIRTY_STATE) ? 96u : 0u) + 64u;
-    if (p->batch.n + need > GLD_BATCH_LIMIT) { mach64_flush_batch(ctx); mach64_tex_restamp(); if (p->moved_seen != mach64_tex_moved()) { (void)mach64_bind_texture(ctx); mach64_tex_restamp(); } }        /* a full buffer is a normal mid-frame flush now (no present semantics) */
+    /* A colour-index (CI8) batch must fit ONE kernel submit chunk (8000 register pairs, rgb_flush_ex): the kext runs the palette seed draw -- itself a textured quad that rewrites
+     * TEX_SIZE_PITCH / SCALE_3D_CNTL / the texture offset -- before EVERY chunk, but only the first chunk carries the state block, so every later chunk sampled with the seed's setup
+     * (quad 182 of a run onward came out black: proved with ci8_batch, RGBA and flat quads of the same pair count are fine).  Pairs <= dwords, so a dword limit under the chunk size is safe. */
+    limit = (p->hw.textured && p->hw.tex_fmt == 2u) ? GLD_BATCH_CI_LIMIT : GLD_BATCH_LIMIT;
+    if (p->batch.n + need > limit) { mach64_flush_batch(ctx); mach64_tex_restamp(); if (p->moved_seen != mach64_tex_moved()) { (void)mach64_bind_texture(ctx); mach64_tex_restamp(); } }        /* a full buffer is a normal mid-frame flush now (no present semantics) */
     if ((p->dirty & MACH64_DIRTY_STATE) && p->hw.textured) {
         /* The engine reads the texture registers while the previous triangles are still being drawn: a texture offset/size/format/filter change inside a
          * batch makes them sample the NEW texture (Chess board: every dark square drawn light).  Start a new submit whenever the sampler setup changes. */
