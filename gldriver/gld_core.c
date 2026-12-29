@@ -199,8 +199,10 @@ static int evict_offscreen(mach64_priv *self)
 
 /* (Re)build the kernel render target (+ Z) for the drawable size.  Called at attach and again after a display mode change. */
 static int build_surface_impl(gld_context *ctx);
-/* test hook: /Library/RageProLT/lazy-z makes EVERY surface build without Z (bound on first depth/stencil use) so the lazy path is exercised by ordinary depth-testing apps */
-static int lazy_z(void) { static int v = -1; if (v < 0) v = access("/Library/RageProLT/lazy-z", F_OK) == 0; return v; }
+/* Z (and the stencil that lives in it) is bound on the first depth/stencil use (mach64_zs_have / rgb_z_ensure), never at attach: an application that does not use depth (a 2D or
+ * paletted-sprite renderer, whatever its pixel format says) keeps those 0.8 MB (800x499) for textures, which on an 8 MB card next to a 32 bpp scanout and target is a fifth of what it gets.
+ * Debug: /Library/RageProLT/eager-z restores the old behaviour (every surface is built with Z); /Library/RageProLT/lazy-z is still honoured (a no-op now). */
+static int lazy_z(void) { static int v = -1; if (v < 0) v = access("/Library/RageProLT/eager-z", F_OK) != 0; return v; }
 int mach64_build_surface(gld_context *ctx) { int rc; sm_lock(); rc = build_surface_impl(ctx); sm_unlock(); return rc; }
 static int build_surface_impl(gld_context *ctx)
 {

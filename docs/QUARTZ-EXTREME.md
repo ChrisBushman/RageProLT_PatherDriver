@@ -25,7 +25,7 @@ The release tarball `RageProLT-QE-config-0.11.tar.gz` carries the plist, this sc
 * **The band is transient.** After each committed update the private target (and its Z) is given back; the next draw rebuilds it and copies the screen
   in. An idle desktop therefore holds no compose memory, which is what lets a full-screen GL client (Flurry, Sonic R) allocate its own target at
   1024x768x32 next to the 3 MB scanout.
-* **Lazy Z.** The compose target has no depth buffer until something uses depth or stencil; WindowServer never does.
+* **Lazy Z.** No surface has a depth buffer until something uses depth or stencil (the QE compose target never does; this now holds for every context, so an application without depth keeps that memory for textures).
 * **VRAM reclaim.** Textures are cache blocks: another context, or the requester's own cold textures, may be reclaimed for a target; a texture batch whose
   blocks were reclaimed is replayed after re-upload (epoch protocol). If a target still cannot be placed, even after displacing its own fresh textures,
   the driver falls back to drawing on the live display, which can flicker. Idle time also ages cached textures (every ~34 ms without a textured
@@ -50,5 +50,5 @@ The release tarball `RageProLT-QE-config-0.11.tar.gz` carries the plist, this sc
   with the driver present and selects QE.
 * A display-sized target needs free VRAM next to the scanout; a screen full of large GL windows can still force the direct-draw fallback (flicker, never
   wrong pixels).
-* Debug switches (files under `/Library/RageProLT/`): `qe-no-band` disables the band target, `lazy-z` makes every surface build without Z (test hook), `qe-log`
+* Debug switches (files under `/Library/RageProLT/`): `qe-no-band` disables the band target, `eager-z` makes every surface build with Z at attach again (Z is otherwise bound on first depth/stencil use; `lazy-z` is a no-op now), `qe-log`
   is unused in release builds.
