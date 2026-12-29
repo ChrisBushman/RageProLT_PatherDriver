@@ -33,6 +33,15 @@ extern uint32_t pf2[20];   /* PROFILE of the DVD MC / blit calls (ticks >> 2 = 9
 static inline uint32_t tbl32(void) { uint32_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }   /* PROFILE: raw timebase ticks (41.66 MHz on the MDD) */
 extern uint32_t pf_user, pf_valid, pf_tex, pf_err;
 
+/* The colour-index palette lives in the chip's texture cache.  g_rage_pal_at = VRAM offset of the seed it was last loaded from, RAGE_PAL_NONE = unknown: the next colour-index
+ * batch draws the seed again.  Anything that may disturb the cache, or rewrite that VRAM, sets NONE (a needless reload costs ~15 us; a stale palette draws wrong colours). */
+#define RAGE_PAL_NONE 0xffffffffu
+#define RAGE_PAL_BYTES 4096u
+extern uint32_t g_rage_pal_at;
+static inline void rage_pal_invalidate(void) { g_rage_pal_at = RAGE_PAL_NONE; }
+static inline void rage_pal_vram_written(uint32_t off, uint32_t len)
+{ if (g_rage_pal_at != RAGE_PAL_NONE && off < g_rage_pal_at + RAGE_PAL_BYTES && g_rage_pal_at < off + len) g_rage_pal_at = RAGE_PAL_NONE; }
+
 static inline int eng_wait_idle(volatile uint8_t *regs)
 {
     uint32_t i, ok = 0;
@@ -46,6 +55,7 @@ static inline int eng_wait_idle(volatile uint8_t *regs)
  * BUS_CNTL back exactly as found (this keeps BUS_EXT_REG_EN).  Returns 0 if the engine is idle afterwards. */
 static inline int eng_reset(volatile uint8_t *regs, int ack_errors)
 {
+    rage_pal_invalidate();
     uint32_t bus = eng_rd(regs, MACH64_BUS_CNTL), gt;
     eng_wr(regs, MACH64_BUS_CNTL, bus | (1u << 6));                          /* BUS_MASTER_DIS */
     gt = eng_rd(regs, RAGE_R_GEN_TEST_CNTL);
@@ -72,6 +82,7 @@ static inline void eng_wq(volatile uint8_t *regs, uint32_t r, uint32_t v)
  * size and position).  Trapezoid/Bresenham/source/pattern/host state is put into the known state here, once, after an engine reset. */
 static inline void eng_init_context(volatile uint8_t *regs, uint32_t pitch_px)
 {
+    rage_pal_invalidate();
     eng_wq(regs, 0x050c, 0);                 /* DST_Y_X */
     eng_wq(regs, 0x0514, 0);                 /* DST_HEIGHT */
     eng_wq(regs, 0x0524, 0);                 /* DST_BRES_ERR */
@@ -210,6 +221,7 @@ static inline int eng_texquad(volatile uint8_t *regs, uint32_t dst_pixw, uint32_
     uint32_t n = (uint32_t)((x1 - x0) / 4) * (uint32_t)((y1 - y0) / 4), oob = rage_f32_recip(n);       /* 16 / cross = 1 / (w * h) */
     uint32_t tc = ((1u << 9) | (1u << 23) | (1u << 17) | (1u << 18)) ^ tex_cntl_xor;                       /* cache flush, clamp S and T.  Bit 30 (the bundle sets it) is CLEARED: with it set a bilinear read from a pitch-1024 texture runs ~40x slower (47 ms vs 1.1 ms for 256x192, measured) */
     if (!g_eng_sink && eng_wait_idle(regs)) return -1;
+    rage_pal_invalidate();                 /* every textured quad overwrites the cache; a seed draw records its offset after it is submitted */
     ENG_W(regs, RAGE_R_DST_CNTL, 3u);
     ENG_W(regs, 0x0304, 0);                                                                           /* SETUP_CNTL */
     ENG_W(regs, MACH64_Z_CNTL, 0);

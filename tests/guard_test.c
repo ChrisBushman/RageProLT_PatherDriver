@@ -50,7 +50,7 @@ static void t_regs(void)
     CHECK("reg: DST_OFF_PITCH is kernel-owned (even a sane value)", !rage_reg_ok(MACH64_DST_OFF_PITCH, good_pitch));
     CHECK("reg: Z_OFF_PITCH kernel-owned", !rage_reg_ok(MACH64_Z_OFF_PITCH, good_pitch));
     CHECK("reg: SRC_OFF_PITCH kernel-owned", !rage_reg_ok(MACH64_SRC_OFF_PITCH, good_pitch));
-    CHECK("reg: TEX_0_OFF .. TEX_10_OFF kernel-owned", !rage_reg_ok(MACH64_TEX_0_OFF, 0x400000) && !rage_reg_ok(0x5e8, 0x1000));
+    CHECK("reg: TEX_0_OFF .. TEX_10_OFF: in range accepted (ownership is checked by submitBatchEx), past VRAM refused", rage_reg_ok(MACH64_TEX_0_OFF, 0x400000) && rage_reg_ok(0x5e8, 0x1000) && !rage_reg_ok(MACH64_TEX_0_OFF, 0x1000000) && !rage_reg_ok(0x5e8, 0xfffffff8u));
     CHECK("reg: SECONDARY_TEX_OFF kernel-owned", !rage_reg_ok(MACH64_SECONDARY_TEX_OFF, 0x1000));
     CHECK("reg: scissor kernel-owned", !rage_reg_ok(MACH64_SC_LEFT_RIGHT, 0x1fff0000u) && !rage_reg_ok(MACH64_SC_TOP_BOTTOM, 0x1fff0000u));
     CHECK("reg: scissor single registers (SC_LEFT/RIGHT/TOP/BOTTOM) refused", !rage_reg_ok(0x6a0, 0) && !rage_reg_ok(0x6a4, 0) && !rage_reg_ok(0x6ac, 0) && !rage_reg_ok(0x6b0, 0));

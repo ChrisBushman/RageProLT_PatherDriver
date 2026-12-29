@@ -35,6 +35,8 @@ struct rage_reg_rule {
 
 /* User-writable registers.  Everything not listed is refused (display, clocks, bus control, bus-master, engine addresses, scissor, 2D triggers). */
 static const struct rage_reg_rule rage_reg_rules[] = {
+    /* TEX_0_OFF..TEX_10_OFF in the stream (RAGE_FBIT_TEXSTREAM): the range check here, the OWNERSHIP check in submitBatchEx (the only caller of rage_batch_ok). */
+    { 0x05c0, 0x05e8, RAGE_ADDR_BYTES,     0 },
     /* Phase 3 / E1 (hardware-proven containment, design 11.11-11.12): the KERNEL owns everything that decides WHERE the engine writes - destination,
      * Z and source surfaces (OFF_PITCH), texture bases, the scissor, DP_PIX_WIDTH, and the 2D rectangle/blit registers and triggers.  A client
      * stream carries only per-primitive state and vertices; the kernel prepends the scissor/target state and clamps to it. */

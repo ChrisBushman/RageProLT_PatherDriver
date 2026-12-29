@@ -140,7 +140,7 @@ typedef struct {
     int        zs_no_rect;         /* the kext has no RAGE_GL_CLEAR_Z_RECT: scissored depth/stencil clears use the CPU copy */
     uint32_t   zs_mode;            /* 0 stencil off, 1 hardware Z-as-stencil, 2 CPU stencil (gld_stencil.c) */
     uint32_t   nonpoly;            /* 1 while a point/line quad is drawn: it uses the front-face stencil state */
-    uint32_t   tsig[9], tsig_valid;/* texture sampler setup of the last emitted state (see mach64_draw_triangle) */
+    uint32_t   tsig[10], tsig_valid;/* texture sampler setup of the last emitted state (see mach64_draw_triangle) */
     volatile uint32_t presents;    /* completed presents (activity together with `triangles`) */
     volatile uint32_t k2d_touched; /* the thread's blit reprogrammed the engine: the next draw must re-emit the state */
     volatile int rp_run;

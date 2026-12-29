@@ -214,7 +214,7 @@ static int submit_ex(rgb_t *b, uint32_t addr, uint32_t n, uint32_t *tex, uint32_
 int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
 {
     static uint32_t *stage; static size_t stage_cap;                                    /* one growing staging buffer: no malloc/free per flush */
-    uint32_t *pairs, np = 0, tfmt = 0, tfmt2 = 0, tex[24], ntex = 0, st = 0; size_t i = 0; int rc = 0; uint32_t *base, *p; int first = 1;
+    uint32_t *pairs, np = 0, tfmt = 0, tfmt2 = 0, tex[24], ntex = 0, st = 0, rec[13], have = 0; size_t i = 0; int rc = 0; uint32_t *base, *p; int first = 1;
     if (status) *status = 0;
     if (stage_cap < 2u * (cb->n + 1u)) { free(stage); stage_cap = 2u * (cb->n + 1u) + 4096u; stage = (uint32_t *)malloc(sizeof(uint32_t) * stage_cap); if (!stage) { stage_cap = 0; return -1; } }
     pairs = base = stage; if (!rt_ready) rt_build();
@@ -226,25 +226,19 @@ int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
             unsigned cls = (reg >> 2) < RT_N ? rt_class[reg >> 2] : 0u;
             if (cls) {
                 if (cls == 1u) { if (v >> 28) tfmt = v >> 28; if ((v >> 4) & 0xfu) tfmt2 = (v >> 4) & 0xfu; }   /* the last TEXTURED state's formats: an untextured state carries none */                                         /* kernel owns the width; texel formats go via SET_TEXTURE */
-                else if (cls == 2u) { if (ntex < 12u) { tex[2 * ntex] = (reg - MACH64_TEX_0_OFF) >> 2; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }   /* sent with the submit */
-                else if (cls == 3u) { if (ntex < 12u) { tex[2 * ntex] = 11u; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }
-                else if (cls == 5u) { if (ntex < 12u && v) { tex[2 * ntex] = 12u; tex[2 * ntex + 1] = b->nremap ? remap_off(b, v) : v; ntex++; } }   /* colour-index palette seed: texture record 12 */
+                else if (cls == 2u || cls == 3u) {   /* texture offset: one record per register index, sent with the submit (the last one wins) */
+                    uint32_t ix = cls == 2u ? (reg - MACH64_TEX_0_OFF) >> 2 : 11u, o = b->nremap ? remap_off(b, v) : v;
+                    rec[ix] = o; have |= 1u << ix;
+                    if (cls == 2u && (b->features & RAGE_FBIT_TEXSTREAM) && o != 0xffffffffu) { pairs[2 * np] = reg; pairs[2 * np + 1] = o; np++; }   /* and in place, so one batch can change textures between triangles */
+                }
+                else if (cls == 5u) { if (v) { rec[12] = b->nremap ? remap_off(b, v) : v; have |= 1u << 12; } }   /* colour-index palette seed: texture record 12 */
                 else b->dropped++;
                 continue;
             }
             pairs[2 * np] = reg; pairs[2 * np + 1] = v; np++;
         }
     }
-    if (b->tex_reclaim && ntex > 1) {          /* the kernel applies the records in order, so only the LAST record per register index matters; validating the earlier ones would refuse a batch for a stale offset that a later record overwrites
-                                                  (every batch starts by re-emitting the previous texture's state, whose block may have been reclaimed since) */
-        uint32_t r, w = 0, q;
-        for (r = 0; r < ntex; r++) {
-            int shadowed = 0;
-            for (q = r + 1; q < ntex; q++) if (tex[2 * q] == tex[2 * r] && tex[2 * q + 1] != 0xfffffffeu) { shadowed = 1; break; }
-            if (!shadowed) { tex[2 * w] = tex[2 * r]; tex[2 * w + 1] = tex[2 * r + 1]; w++; }
-        }
-        ntex = w;
-    }
+    {   uint32_t ix; for (ix = 0; ix < 13u; ix++) if ((have & (1u << ix)) && ntex < 12u) { tex[2 * ntex] = ix; tex[2 * ntex + 1] = rec[ix]; ntex++; } }
     uint64_t t_st = STAT_ON() ? st_now() : 0;
     p = base;
     if (b->tex_reclaim) {                                                                /* new kext: formats packed, the validated epoch passed, a status returned (refused = nothing bound or submitted) */

@@ -398,7 +398,7 @@ IOReturn RageLTDevice::vramCopyIn(uint32_t owner, uint32_t off, const uint8_t *s
     RAGE_PHASE(6);
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, len, owner)) {
-        rc = kIOReturnSuccess;
+        rc = kIOReturnSuccess; rage_pal_vram_written(off, len);
         if (fEngineLive && idleWait()) rc = kIOReturnTimeout;      /* the CPU must not touch the aperture while the engine writes it */
         else {
             volatile uint8_t *wv = fWCMap ? (volatile uint8_t *)fWCMap->getVirtualAddress() : vram;
@@ -420,7 +420,7 @@ IOReturn RageLTDevice::vramCopyRows(uint32_t owner, uint32_t off, const uint8_t 
     RAGE_PHASE(7);
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }      /* sleep / mode change / swapped aperture: no chip or aperture access */
     if (rage_vram_owns(&fVram, off, (uint64_t)(nrows - 1u) * dstPitch + rowBytes, owner)) {
-        rc = kIOReturnSuccess;
+        rc = kIOReturnSuccess; rage_pal_vram_written(off, (nrows - 1u) * dstPitch + rowBytes);
         if (fEngineLive && idleWait()) rc = kIOReturnTimeout;      /* the CPU must not touch the aperture while the engine writes it */
         else {
             volatile uint8_t *wv = fWCMap ? (volatile uint8_t *)fWCMap->getVirtualAddress() : vram;
@@ -470,6 +470,7 @@ IOReturn RageLTDevice::ovlDisableLocked(void)
      *    anything else after the scaler is off.  (The 22 extra stores this function used to make had no counterpart in either; they were added speculatively.)
      *  - Apple's stock stop drains the engine before releasing memory: done here before the scaler is touched. */
     if (!chipLive()) return kIOReturnNotReady;         /* asleep: the overlay was disabled before the chip suspended; never write a suspended chip */
+    rage_pal_invalidate();
     ovlw(fRegs, 0x018, 0x110u);          /* OVERLAY_KEY_CNTL: video never shown */
     if (fEngineLive) (void)idleWait();
     ovlw(fRegs, 0x024, 0u);              /* OVERLAY_SCALE_CNTL: scaler and overlay off */
@@ -734,7 +735,7 @@ IOReturn RageLTDevice::copyPlane(uint32_t owner, uint32_t src, uint32_t dst, uin
 {
     IOReturn rc = kIOReturnSuccess;
     if (!owner || ((src | dst | pitch) & 7u) || !width || width > pitch || pitch > 8184u || !rows || rows > 2048u) return kIOReturnBadArgument;
-    IOLockLock(fLock);
+    IOLockLock(fLock); rage_pal_invalidate();
     if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     if (!rage_vram_owns(&fVram, src, (uint64_t)pitch * (rows - 1u) + width, owner) || !rage_vram_owns(&fVram, dst, (uint64_t)pitch * (rows - 1u) + width, owner)) rc = kIOReturnNotPermitted;
     else if (idleWait()) rc = kIOReturnTimeout;
@@ -752,7 +753,7 @@ IOReturn RageLTDevice::blitRects(uint32_t owner, const RageBlit *b, uint32_t n, 
         const RageBlit *q = &b[i];
         if (((q->srcOff | q->dstOff | q->pitch) & 7u) || !q->pitch || q->pitch > 8184u || !q->w || !q->h || q->w > 2048u || q->h > 2048u || (uint32_t)q->sx + q->w > q->pitch || (uint32_t)q->dx + q->w > q->pitch) return kIOReturnBadArgument;
     }
-    IOLockLock(fLock);
+    IOLockLock(fLock); rage_pal_invalidate();
     if (!chipOK()) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     for (i = 0; i < n && rc == kIOReturnSuccess; i++) {
         const RageBlit *q = &b[i];
@@ -817,7 +818,7 @@ IOReturn RageLTDevice::spBlend(uint32_t owner, const RageSpSpan *sp, uint32_t n,
     if (!n || n > RAGE_SP_MAX_SPANS || (base & 3u) || !size || size > 0x400000u) return kIOReturnBadArgument;
     for (k = 0; k < n; k++)
         if (!sp[k].len || sp[k].alpha < 1 || sp[k].alpha > 16 || sp[k].off >= size || sp[k].len > size - sp[k].off) return kIOReturnBadArgument;
-    IOLockLock(fLock);
+    IOLockLock(fLock); rage_pal_invalidate();
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     if (!rage_vram_owns(&fVram, base, size, owner)) { IOLockUnlock(fLock); return kIOReturnNotPermitted; }
     if (fEngineLive && idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
@@ -854,7 +855,7 @@ IOReturn RageLTDevice::mcFix(uint32_t owner, const RageMcFix *fx, uint32_t n)
     if (!n || n > RAGE_MC_MAX_FIX) return kIOReturnBadArgument;
     for (k = 0; k < n; k++)
         if ((fx[k].off & 7u) || (fx[k].step & 3u) || fx[k].step < 8u || fx[k].step > 0x10000u) return kIOReturnBadArgument;
-    IOLockLock(fLock);
+    IOLockLock(fLock); rage_pal_invalidate();
     if (!chipOK() || fAperEndianBad) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     for (k = 0; k < n; k++)
         if (!rage_vram_owns(&fVram, fx[k].off, (uint64_t)7u * fx[k].step + 8u, owner)) { IOLockUnlock(fLock); return kIOReturnBadArgument; }
@@ -914,7 +915,7 @@ IOReturn RageLTDevice::mcBatch(uint32_t owner, const RageMcCmd *cmds, uint32_t n
         }
     }
     p_t1 = tbl32(); pf2[2] += (p_t1 - p_t0) >> 2;
-    IOLockLock(fLock);
+    IOLockLock(fLock); rage_pal_invalidate();
     if (!chipOK() || (fModeGen & 1u) || !fEngineLive) { IOLockUnlock(fLock); return kIOReturnNotReady; }
     if (!(fPendN && !fGuiPending && !fXferPending) && idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }      /* a stream still held (not kicked) with nothing running: the engine is idle and its registers are the ones this stream's first call saved */
     for (i = 0; i < sizeof kSave / sizeof kSave[0]; i++) sv[i] = eng_rd(fRegs, kSave[i]);

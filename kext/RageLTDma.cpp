@@ -174,6 +174,7 @@ IOReturn RageLTDevice::xferKick(uint32_t owner, uint32_t off, uint32_t len, uint
         OSWriteLittleInt32((void *)d, 12, 0);
     }
     dmaFlush(fXferStageKva, len); dmaFlush(fXferTabKva, 16u * nd);
+    rage_pal_vram_written(off, len);
     fXferDst = off; fXferLen = len; fXferEnd = fXferTabBus + 16u * nd; fXferLastFb = off + len - 4u; fXferLastSt = len - 4u; fXferOverGui = false;
     fXferSaveBus = eng_rd(fRegs, MACH64_BUS_CNTL);
     eng_wr(fRegs, MACH64_BUS_CNTL, (fXferSaveBus & ~MACH64_BUS_MASTER_DIS) | MACH64_BUS_EXT_REG_EN);
@@ -211,6 +212,7 @@ IOReturn RageLTDevice::scatterKick(uint32_t owner, const uint32_t *fb, const uin
     if (!chipOK() || fAperEndianBad || !fEngineLive || fXferPending) { IOLockUnlock(fLock); IOLockUnlock(fStageLock); return kIOReturnNotReady; }
     for (i = 0; i < nr && rc == kIOReturnSuccess; i++) if (!rage_vram_owns(&fVram, fb[i], ln[i], owner)) rc = kIOReturnBadArgument;
     if (rc) { IOLockUnlock(fLock); IOLockUnlock(fStageLock); return rc; }
+    for (i = 0; i < nr; i++) rage_pal_vram_written(fb[i], ln[i]);
     { uint32_t at = 0;
       for (i = 0; i < nr; i++) {
         volatile uint8_t *d = fXferTabKva + 16u * i;

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "gld.h"
+#include "rage_abi.h"
 
 #define GLI_CLEAR_COLOR 0x6320
 extern uint32_t mach64_batch_gen;
@@ -468,7 +469,10 @@ static void prefog_vertex(m64_vertex *v)
 }
 
 #define M64_TSIG(sig, s, i) do { (sig)[0] = (s)->tex_0_off; (sig)[1] = (s)->tex_size_pitch; (sig)[2] = (s)->tex_fmt; (sig)[3] = (s)->tex_cntl; (sig)[4] = (s)->tex_scale_3d; (sig)[5] = (s)->tex2_off; (sig)[6] = (s)->tex2_size_pitch; \
-    (sig)[7] = 0; for ((i) = 0; (i) < 11; (i)++) (sig)[7] = (sig)[7] * 31u + (s)->tex_mip_off[i]; (sig)[8] = (uint32_t)(s)->tex_mip; } while (0)
+    (sig)[7] = 0; for ((i) = 0; (i) < 11; (i)++) (sig)[7] = (sig)[7] * 31u + (s)->tex_mip_off[i]; (sig)[8] = (uint32_t)(s)->tex_mip; (sig)[9] = (s)->ci_seed; } while (0)
+/* With RAGE_FBIT_TEXSTREAM a colour-index batch may go on into another single-level texture of the same setup and palette: only the offset (and size) differ, and the state block writes
+ * them in place (tools/ragegl/chipx.c: proven for colour-index textures only; other formats still start a new submit). */
+static int m64_tsig_joins(const uint32_t *a, const uint32_t *b) { return a[2] == 2u && b[2] == 2u && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]; }
 /* One triangle through the hardware (the batch, the sampler-change split, the state block). */
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
@@ -486,9 +490,9 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
     if ((p->dirty & MACH64_DIRTY_STATE) && p->hw.textured) {
         /* The engine reads the texture registers while the previous triangles are still being drawn: a texture offset/size/format/filter change inside a
          * batch makes them sample the NEW texture (Chess board: every dark square drawn light).  Start a new submit whenever the sampler setup changes. */
-        uint32_t sig[9]; const m64_state *s = &p->hw; int i;
+        uint32_t sig[10]; const m64_state *s = &p->hw; int i;
         M64_TSIG(sig, s, i);
-        if (p->batch.n && p->tsig_valid && __builtin_memcmp(sig, p->tsig, sizeof sig)) {
+        if (p->batch.n && p->tsig_valid && __builtin_memcmp(sig, p->tsig, sizeof sig) && !((p->rb.features & RAGE_FBIT_TEXSTREAM) && !s->multitex && m64_tsig_joins(p->tsig, sig))) {
             mach64_flush_batch(ctx); mach64_tex_restamp();
             if (p->moved_seen != mach64_tex_moved()) {           /* the flush replayed lost textures and this draw's own texture moved: its state still names the old block.  Bind again. */
                 (void)mach64_bind_texture(ctx); mach64_tex_restamp(); M64_TSIG(sig, s, i);

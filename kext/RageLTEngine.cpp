@@ -294,7 +294,7 @@ IOReturn RageLTDevice::waitFence(uint32_t seq)
 }
 
 IOReturn RageLTDevice::submitBatch(uint32_t owner, const uint32_t *pairs, uint32_t npairs)
-{ uint32_t st; return submitBatchEx(owner, pairs, npairs, 0, 0, 0, 0, RAGE_EPOCH_ANY, &st); }
+{ uint32_t st = 0; IOReturn rc = submitBatchEx(owner, pairs, npairs, 0, 0, 0, 0, RAGE_EPOCH_ANY, &st); return (rc == kIOReturnSuccess && st) ? kIOReturnBadArgument : rc; }
 
 /* Validate + bind textures + submit in ONE lock hold (qe-vram-reclaim-design.md 3.3).  The check and the bind used to be two lock holds with the submit
  * a third, and their results were ignored: a texture block reclaimed in between drew with a stale or missing binding and nobody knew.  Now, if the owner's
@@ -314,6 +314,7 @@ static void ci_pal_log(volatile uint8_t *regs, const char *what)
 #if RAGE_DEBUG_ENGTEST
 uint32_t g_rage_cmp_dbg[3] = { 0, 0, 0xffffffffu };      /* debug knob (RAGE_DEBUG_ENGTEST builds, RAGE_GL_CONFIG keys 31..33): texel-source colour compare for eng_texquad (experiment E1) */
 #endif
+uint32_t g_rage_pal_at = RAGE_PAL_NONE;
 uint32_t g_rage_ci_dbg = 0;      /* debug knob (RAGE_GL_CONFIG key 30, RAGE_DEBUG_ENGTEST builds): bit3 no seed draw, bit10 log the palette RAM readback */
 
 IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint32_t npairs, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status)
@@ -338,6 +339,11 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             if (index > 12u || off == 0xfffffffeu || off == 0xffffffffu) continue;
             if ((off & 7u) || !rage_vram_owns(&fVram, off, index == 12u ? 4096u : 8u, owner)) bad |= 1u << index;
         }
+        for (k = 0; k < npairs; k++) {                             /* texture offsets carried in the stream (RAGE_FBIT_TEXSTREAM): each must be a block of the caller's */
+            uint32_t reg = pairs[2 * k], off = pairs[2 * k + 1];
+            if (reg < MACH64_TEX_0_OFF || reg > MACH64_TEX_0_OFF + 40u) continue;
+            if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << ((reg - MACH64_TEX_0_OFF) >> 2);
+        }
         if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
         ++fBindClock; { AbsoluteTime bt; clock_get_uptime(&bt); absolutetime_to_nanoseconds(bt, &fLastBindNs); }
         for (k = 0; k < ntex; k++) {                               /* same effect as setTextures, plus the age stamp the reclaim planner reads */
@@ -350,11 +356,19 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
         if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 2 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) p->tex_fmt = tfmt;
         if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) p->tex2_fmt = tfmt2;
         if (!npairs) { IOLockUnlock(fLock); return kIOReturnSuccess; }
-        c = *p;
+        c = *p;                                                    /* the prologue of THIS batch; the stream then moves the offsets on, and a later chunk or batch starts from where it ends */
+        for (k = 0; k < npairs; k++) {
+            uint32_t reg = pairs[2 * k], index, off = pairs[2 * k + 1];
+            if (reg < MACH64_TEX_0_OFF || reg > MACH64_TEX_0_OFF + 40u) continue;
+            index = (reg - MACH64_TEX_0_OFF) >> 2;
+            p->tex_off[index] = off; p->tex_set |= 1u << index; (void)rage_vram_touch(&fVram, off, owner, fBindClock);
+        }
     }
     logEvent(RAGE_EV_BATCH, owner, npairs, pairs[0], pairs[1], 0, 0);
     const bool ci = (tfmt ? tfmt : c.tex_fmt) == 2u && c.ci_seed;      /* a batch without a state block draws with the format the context already holds */
-    if (ci && dmaActive() && npairs + 8u <= 8192u + 8u
+    if ((tfmt ? tfmt : c.tex_fmt) != 2u) rage_pal_invalidate();        /* a batch that can draw with another texel format overwrites the texture cache */
+    const bool seed = ci && (g_rage_pal_at != c.ci_seed || ovlActive());   /* the overlay scaler keeps disturbing the cache while it is on */
+    if (seed && dmaActive() && npairs + 8u <= 8192u + 8u
 #if RAGE_DEBUG_ENGTEST
         && !(g_rage_ci_dbg & 0x20000u)                   /* debug knob (key 30): bit 17 forces the programmed-I/O path (A/B) */
 #endif
@@ -369,17 +383,17 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             ns += np2;
             for (k = 0; k < npairs; k++) { sb[2u * (ns + k)] = pairs[2u * k]; sb[2u * (ns + k) + 1u] = (pairs[2u * k] == MACH64_Z_CNTL && !c.z_set) ? 0u : pairs[2u * k + 1u]; }
             rc = dmaSubmit(0, sb, ns + npairs);
-            if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }
-            IOLockUnlock(fLock); return rc;
+            if (rc == kIOReturnSuccess) { g_rage_pal_at = c.ci_seed; ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }
+            rage_pal_invalidate(); IOLockUnlock(fLock); return rc;
         }
     }
-    if (!ci && dmaActive() && npairs + 8u <= 8192u + 8u) {         /* colour-index batches (datatype 2) go out by programmed I/O: any bus-master stream, or a draw in between, loses the palette in the texture cache */
+    if (!seed && dmaActive() && npairs + 8u <= 8192u + 8u) {       /* everything that needs no palette load, including colour-index batches whose palette is still in the cache */
         rc = dmaSubmit(&c, pairs, npairs);
         if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }   /* returns without waiting: the next engine operation drains */
         IOLockUnlock(fLock); return rc;
     }
     if (idleWait()) { IOLockUnlock(fLock); return kIOReturnTimeout; }
-    if (ci) {                                         /* load the palette: the seed draw, immediately before the batch, under the same lock */
+    if (seed) {                                       /* load the palette: the seed draw, immediately before the batch, under the same lock */
         uint32_t dpw = c.tgt_bpp == 2 ? (c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565) : RAGE_PIXW_8888;
 #if RAGE_DEBUG_ENGTEST
         if (g_rage_ci_dbg & 8u) goto no_seed;                          /* debug knob (RAGE_GL_CONFIG key 30): bit3 skip the seed draw, bit10 log the texture-cache RAM readback (TEX_PALETTE_INDEX/TEX_PALETTE) around it */
@@ -391,6 +405,7 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
         if ((g_rage_ci_dbg & 1024u) && !eng_wait_idle(fRegs)) ci_pal_log(fRegs, "after seed");
 #endif
         if (rc || eng_wait_idle(fRegs)) { (void)eng_reset(fRegs, 1); IOLockUnlock(fLock); return kIOReturnTimeout; }
+        g_rage_pal_at = c.ci_seed;
     }
 #if RAGE_DEBUG_ENGTEST
 no_seed:
