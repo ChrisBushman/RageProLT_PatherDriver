@@ -900,7 +900,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
         for (attempt = 0; attempt < 2; attempt++) {
             total = 0;
             for (L = 0; L < nlevels; L++) { lvl[L].bytes = tex_align(lvl[L].w * lvl[L].h * bpt); total += lvl[L].bytes; }
-            if (ci_native) total += 2u * CI_SEED_BYTES;                       /* the seed texture, 4 KB aligned inside the block (the palette layout in the texture cache depends on its address) */
+            if (ci_native) total = ((total + 4095u) & ~4095u) + CI_SEED_BYTES;   /* the seed texture, 4 KB aligned inside the block (the palette layout in the texture cache depends on its address): the kernel hands out 4 KB-aligned blocks, so the levels rounded up to 4 KB plus one seed is enough (it was levels + 8 KB: 12% of a 64 KB atlas page) */
             g_evict_used = 0;
             { if (mach64_force_cpu_tex < 0) mach64_force_cpu_tex = getenv("RAGE_FORCE_CPU_TEX") != 0; slot = mach64_force_cpu_tex ? 0 : slot_alloc(tex_key(texobj), lvl[0].w, lvl[0].h, total); }   /* RAGE_FORCE_CPU_TEX=1: test knob, every texture takes the no-VRAM path */
             if (slot || bpt == 2u || lvl[0].w < 2 || ci_native) break;
