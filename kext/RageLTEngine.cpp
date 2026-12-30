@@ -33,6 +33,11 @@ IOReturn RageLTDevice::engineEnable(void)
     bus = eng_rd(fRegs, MACH64_BUS_CNTL); gen = eng_rd(fRegs, RAGE_R_CRTC_GEN_CNTL);
     if (!(bus & (1u << 27)) || !(gen & (1u << 25))) { logEvent(RAGE_EV_ERROR, 0, 0xe0010000u, bus, gen, 0, 0); return kIOReturnNotReady; }
     if (eng_reset(fRegs, 0)) { logEvent(RAGE_EV_ERROR, 0, 0xe0020000u, 0, 0, 0, 0); return kIOReturnNotReady; }
+    /* Z_SWITCH_EN, as ATI's Windows 98 3D library sets it.  The boot value leaves it clear, and Z-tested triangle batches can then
+       lock up the whole machine (PIO) or time out the engine (DMA); seen on a Lombard PowerBook.  Here, so that boot, mode change
+       and wake all get it. */
+    eng_wr(fRegs, MACH64_HW_DEBUG, eng_rd(fRegs, MACH64_HW_DEBUG) | MACH64_HW_DEBUG_Z_SWITCH_EN);
+    LOG("HW_DEBUG %08x\n", (unsigned)eng_rd(fRegs, MACH64_HW_DEBUG));
     {   /* aperture byte-order guard (byte-order-reconcile.md item 1): LOWER_APER_ENDIAN (MEM_CNTL bits 25:24) non-zero means the lower view is byte-swapped, so the byte-image paths would silently corrupt data: refuse them (loud in the log) */
         uint32_t mem = eng_rd(fRegs, RAGE_R_MEM_CNTL); fAperEndianBad = ((mem >> 24) & 3u) != 0;
         logEvent(RAGE_EV_MARK, 0, 0xe0040000u, mem, fAperEndianBad ? 1u : 0u, (mem >> 26) & 3u, (mem >> 24) & 3u);
