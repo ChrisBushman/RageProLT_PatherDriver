@@ -84,13 +84,15 @@ int main(int argc, char **argv)
         t3_fn t3 = (t3_fn)dlsym(RTLD_DEFAULT, "glTexImage3D"); static unsigned char idx[16 * 16 * 16]; int kind, pass, f;
         for (i = 0; i < (int)sizeof idx; i++) idx[i] = 5;
         glDisable(GL_TEXTURE_2D); glEnable(0x81FB);
+        /* Panther's GLEngine converts a colour-index 3D upload (depth > 1 or zoffset > 0) into the RED channel of index -> RGBA pixel mapping, whose default map is all zero.
+         * An identity I_TO_R map keeps the indices; set it so that the driver's 3D path is checked with real ones. */
+        { static GLfloat id_map[256]; for (i = 0; i < 256; i++) id_map[i] = (GLfloat)i / 255.0f; glPixelMapfv(GL_PIXEL_MAP_I_TO_R, 256, id_map); }
         for (kind = 0; kind < 2; kind++) {
             GLenum tg = kind ? 0x806F : 0x8513; GLuint t; GLenum err;
             glGenTextures(1, &t); glBindTexture(tg, t); glTexParameteri(tg, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(tg, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             for (pass = 0; pass < 2; pass++) {
                 unsigned char *p; unsigned char want[3] = { 0, 0, 0 }; want[pass] = 255;
                 memset(pal, 0, sizeof pal); pal[5 * 3 + pass] = 255;
-                if (kind) pal[pass] = 255;      /* Apple's GLEngine keeps NO pixel data for a colour-index 3D texture (glGetTexImage returns zeros): only the lookup of index 0 can be checked */
                 ctab(0x81FB, 0x8051, 64, 0x1907, GL_UNSIGNED_BYTE, pal);
                 if (!pass) { if (kind) t3(tg, 0, 0x80E5, 16, 16, 16, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, idx); else for (f = 0; f < 6; f++) glTexImage2D(0x8515 + f, 0, 0x80E5, 16, 16, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, idx); }
                 if ((err = glGetError())) { printf("%s: refused by GL (0x%x)\n", kind ? "3D" : "cube", err); break; }
