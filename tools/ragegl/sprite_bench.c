@@ -211,14 +211,6 @@ int main(int argc, char **argv)
         }
     }
     printf("B: %u register states\n", nstate);
-    /* pixel check of every variant first: which in-stream changes draw what OpenGL draws */
-    for (mode = 0; mode < 2; mode++) for (it = 0; it < 12; it++) {
-        int n, bar = it >> 1, pro = it & 1;
-        xflags = (bar << 8) | (pro ? RAGE_SPRITE_PROLOGUE : 0); sprites_build(mode, 0, 0, states, nstate, qstate);
-        retarget(fb); ragegl_fill(C, 0, 0, W, H, 0); sprites_frame(); grab(got, got32);
-        n = diff_count(ref, got, &fx, &fy);
-        printf("check %s barrier %d prologue-every %d: %d pixels differ\n", mode ? "draw order " : "game's sort", bar, pro, n);
-    }
     xflags = argc > 5 ? (unsigned)strtoul(argv[5], 0, 0) : 0;
     for (mode = 0; mode < 4; mode++) {
         int subm = mode & 1, shared = mode >> 1, n;

@@ -1,6 +1,7 @@
 /* kext/RageLTSprite.cpp - sprite-list experiment (RAGE_GL_SPRITES): 32-byte sprite records -> the chip's bus-master command stream in one pass.
  * A record carries only vertex values and 1/area, none of which can address memory; the scissor and target come from the kernel's prologue.  Register
- * setups are checked like any batch (rage_batch_ok + ownership of texture offsets).  A palette change is a seed draw INSIDE the stream.  No floating point. */
+ * setups are checked like any batch (rage_batch_ok + ownership of texture offsets).  A palette change is a seed draw INSIDE the stream; the chip needs no wait
+ * around it (tools/ragegl/sprite_bench).  No floating point. */
 #include "RageLTDevice.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -8,13 +9,6 @@
 #include "rage_guard.h"
 #include "rage_abi.h"
 #include "RageLTEngine.h"
-
-/* in-stream waits (RageSpriteHdr.flags, experiment): what follows each must restore the kernel state and the sprite state */
-#define SBARRIER() do { uint32_t j_; \
-    if (bar == 2u) for (j_ = 0; j_ < 32u; j_++) SPUT(0x0680u, 0u); \
-    else if (bar == 3u) for (j_ = 0; j_ < 2u; j_++) { SVTX(0u, 0u, 0u, 0u); SVTX(1u, 0u, 0u, 0u); SVTX(2u, 0u, 0u, 0u); SPUT(MACH64_ONE_OVER_AREA_UC, 0x3f800000u); } \
-    else if (bar == 4u) { SPUT(0x05fcu, 0u); SPUT(0x06c8u, 0u); SPUT(MACH64_DP_MIX, MACH64_DP_MIX_SS); SPUT(MACH64_DP_SRC, 0x00000100u); SPUT(MACH64_DST_Y_X, 0u); SPUT(MACH64_DST_WIDTH_HEIGHT, (1u << 16) | 1u); } \
-} while (0)
 
 #define SPR_STREAM_BYTES 0x11000u        /* fits both the small (0x12000) and big command buffers */
 #define SPR_SEED_PAIRS   80u
@@ -62,14 +56,13 @@ IOReturn RageLTDevice::spriteKick(uint32_t b, uint32_t ndw)
 IOReturn RageLTDevice::spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_t len)
 {
     const RageSpriteHdr *h = (const RageSpriteHdr *)blob; const RageSpriteState *st; const RageSprite *sp;
-    uint32_t i, k, n = 0, cur = 0xffffffffu, b = 0, dpw, *seed, bar; struct rage_ctx c; IOReturn rc = kIOReturnSuccess; volatile uint32_t *w = 0;
+    uint32_t i, k, n = 0, cur = 0xffffffffu, b = 0, dpw, *seed; struct rage_ctx c; IOReturn rc = kIOReturnSuccess; volatile uint32_t *w = 0;
     if (h->nstate == 0 || h->nstate > RAGE_SPRITE_MAX_STATES || h->nsprite > RAGE_SPRITE_MAX_BYTES / sizeof(RageSprite)
         || len != sizeof *h + h->nstate * sizeof(RageSpriteState) + h->nsprite * sizeof(RageSprite)) return kIOReturnBadArgument;
     st = (const RageSpriteState *)(blob + sizeof *h); sp = (const RageSprite *)(st + h->nstate);
     for (i = 0; i < h->nstate; i++) if (st[i].npairs > RAGE_SPRITE_PAIRS || !rage_batch_ok(st[i].pairs, st[i].npairs)) return kIOReturnBadArgument;
     for (i = 0; i < h->nsprite; i++) if (sp[i].state >= h->nstate) return kIOReturnBadArgument;
     if (!fEngineLive || (fModeGen & 1u) || !dmaActive()) return kIOReturnNotReady;
-    bar = RAGE_SPRITE_BARRIER(h->flags);
     seed = (uint32_t *)IOMalloc(SPR_SEED_PAIRS * 8u);
     if (!seed) return kIOReturnNoMemory;
     IOLockLock(fLock);
@@ -93,18 +86,9 @@ IOReturn RageLTDevice::spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_
             if (!fDmaCmd2) { rc = dmaWait(); if (rc) goto out; }
             w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); n = 0; cur = 0xffffffffu;
         }
-        if (w && s->state != cur) {                              /* variants that end the stream: the next kick waits for the engine to be idle */
-            if (bar == 5u || (bar == 1u && st[s->state].seed_off != g_rage_pal_at)) {
-                SPUT(MACH64_SRC_CNTL, 0); rc = spriteKick(b, n); if (rc) goto out;
-                b = fDmaCmd2 ? fDmaCur : 0u;
-                if (!fDmaCmd2) { rc = dmaWait(); if (rc) goto out; }
-                w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); n = 0; cur = 0xffffffffu;
-            }
-        }
         if (s->state != cur) {
-            const RageSpriteState *ss = &st[s->state]; uint32_t pp[64], np, restore = cur == 0xffffffffu || (h->flags & RAGE_SPRITE_PROLOGUE);
+            const RageSpriteState *ss = &st[s->state]; uint32_t pp[64], np, restore = cur == 0xffffffffu;
             if (ss->seed_off != g_rage_pal_at) {                 /* load the palette: the kernel's own seed draw, recorded instead of written */
-                if (cur != 0xffffffffu) SBARRIER();
                 g_eng_sink = seed; g_eng_sink_n = 0; g_eng_texquad_wmask = 0u;
                 (void)eng_texquad(fRegs, dpw, c.tgt_off, c.tgt_pitch, 6u, ss->seed_off, 5u, 0, 0, 128, 128, 0, 0, 32 * 256, 32 * 256, (127u << 16), (127u << 16), RAGE_SCALE3D_TEX_NEAREST, 0u);
                 g_eng_texquad_wmask = 0xffffffffu; g_eng_sink = 0;
@@ -115,7 +99,6 @@ IOReturn RageLTDevice::spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_
                     for (j = 0; j < run; j++) SW(seed[2u * (k + j) + 1u]);
                     k += run;
                 }
-                SBARRIER();
                 g_rage_pal_at = ss->seed_off; restore = 1;
             }
             if (restore) { np = prologuePairs(&c, pp); for (k = 0; k < np; k++) SPUT(pp[2u * k], pp[2u * k + 1u]); }

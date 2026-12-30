@@ -91,9 +91,6 @@ enum {
 };
 #define RAGE_SPRITE_PAIRS    24u
 #define RAGE_SPRITE_SHARED   1u          /* RageSpriteHdr.flags: the second triangle reuses two vertices of the first (one vertex written, negated 1/area) */
-#define RAGE_SPRITE_PROLOGUE 2u          /* experiment: rewrite the kernel's target / scissor state at EVERY state change (not only at a stream start and after a palette load) */
-#define RAGE_SPRITE_BARRIER(flags) (((flags) >> 8) & 15u)   /* experiment, how earlier drawing is waited for around a palette load: 0 nothing, 1 end the stream before the load, 2 32 dummy register writes,
-                                          * 3 two zero-area triangles, 4 a masked 1x1 2D rectangle, 5 end the stream at EVERY state change */
 #define RAGE_SPRITE_MAX_STATES 512u
 #define RAGE_SPRITE_MAX_BYTES  0x100000u
 typedef struct { uint32_t nstate, nsprite, flags, pad; } RageSpriteHdr;
@@ -171,6 +168,7 @@ struct rage_log_read_out {                       /* exactly 1024 bytes */
 #define RAGE_FBIT_FS_SCALE  0x80u
 #define RAGE_FBIT_CI8       0x100u   /* texture record 12 (palette seed) is understood: native colour-index textures work (not while an overlay is on) */
 #define RAGE_FBIT_TEXSTREAM 0x400u /* a batch may carry TEX_0_OFF..TEX_10_OFF writes: the kernel checks that the caller owns every one (status / refusal as for a texture record) and keeps the context's offsets current */
+#define RAGE_FBIT_SPRITES   0x800u   /* RAGE_GL_SPRITES is there */
 #define RAGE_FBIT_CIKEY     0x200u   /* the batch guard accepts CLR_CMP_CLR/MASK/CNTL: a colour-index texture's one transparent palette entry is removed by the chip's texel-source compare */
 
 /* RAGE_GL_OVL_ON_YUV argument (48 bytes).  Chroma planes are half the width and height of luma with a chroma pitch of exactly pitchY / 2 (what the scaler assumes: Win98 layout). */

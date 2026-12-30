@@ -134,6 +134,8 @@ typedef struct {
     uint32_t   triangles;          /* statistics */
     /* idle repaint (windowed only): WindowServer paints the window white when it is exposed; an app that is not drawing (Chess) never restores it, so a
      * small asynchronous thread re-presents the last frame once the context has been idle for ~300 ms.  `volatile` counters only: nothing on the hot path. */
+    void      *spr;                /* pending sprite list (gld_sprites.c) */
+    uint32_t   spr_n;
     void      *zs;                 /* stencil/depth emulation state (gld_stencil.c) */
     void      *accum;              /* CPU accumulation buffer (gld_pixels.c): 3 x int32 per pixel, Q8 of a colour byte */
     void      *query;              /* the active occlusion query (gld_entry.c): while set every triangle runs through the CPU rasteriser, which counts the passing samples */
@@ -182,6 +184,11 @@ typedef void (*gld_render_fn)(gld_context *ctx, const void *verts, uint32_t coun
 void     mach64_init_state(mach64_priv *p);
 int      mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2);
 void     mach64_flush_batch(gld_context *ctx);
+void     mach64_flush_pairs(gld_context *ctx);             /* submit the packet batch only; a pending sprite list stays (it names its palettes by their own blocks) */
+void     mach64_frame_start(gld_context *ctx);
+extern int mach64_spr_armed;                               /* gld_sprites.c */
+int      mach64_spr_take(gld_context *ctx, const m64_vertex *v0);
+void     mach64_spr_submit(gld_context *ctx);
 /* reclaim replay (gld_texture.c): another context took texture blocks this one's pending batch refers to */
 int      mach64_tex_replay_pending(const rgb_t *rb);                                  /* slots of rb that the pending batch uses were reclaimed */
 void     mach64_tex_note_batch_refs(rgb_t *rb);                                       /* the kernel refused the batch: refresh residency and record which batch textures were lost */

@@ -641,6 +641,7 @@ static uint32_t ci_pool_put(const unsigned char *pl, uint32_t be, const uint16_t
     if (g_cip[v].tick) {                                        /* reused entry: textures naming it for a changed palette look theirs up again at their next bind */
         int k; for (k = 0; k < MACH64_TEX_SLOTS; k++) if (g_slots[k].key && g_slots[k].seed_pgen == g_pool_gen && g_slots[k].seed_cur == base + v * CI_SEED_BYTES) { g_slots[k].ph1 = g_slots[k].ph2 = 0; g_slots[k].hlen = 0; }
     }
+    if (g_cip[v].tick && g_flush_ctx) mach64_flush_batch(g_flush_ctx);            /* a pending batch or sprite list may name the entry being replaced */
     if (pal565) memcpy(pal, pal565, sizeof pal); else ci_build_pal(pl, be, pal);
     if (!ci_seed_put(base + v * CI_SEED_BYTES, pal)) { g_cip[v].tick = 0; return 0; }
     g_cip[v].h1 = a1; g_cip[v].h2 = a2; g_cip[v].tick = ++g_tick;
@@ -763,7 +764,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 if (pal_same) { TEX_UNLOCK(); return 1; }
                 if (ex->hwfmt == 2u && ex->seed_off && ex->rsize && ex->owner == g_cur) {      /* the image is unchanged, only the palette: rewrite the seed texture, not the indices */
                     TEX_UNLOCK();
-                    if (ex->gen == mach64_batch_gen) mach64_flush_batch(ctx);                  /* the pending batch samples the old palette */
+                    if (ex->gen == mach64_batch_gen) mach64_flush_pairs(ctx);                  /* the pending batch samples the old palette */
                     ci_build_pal(ci_pl, ci_be, ex->pal);
                     if (ci_seed_write(ex)) { ex->seed_cur = ex->seed_off; ex->seed_pgen = 0; ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; ex->ckey = ci_ck; p->dirty |= MACH64_DIRTY_STATE; return 1; }
                     TEX_LOCK();                                                               /* the write failed: fall through to a full re-upload */
@@ -1536,7 +1537,7 @@ static int bind_texture_full(gld_context *ctx)
                         tex_hash(pl, 256u * be, &a1, &a2);
                         if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2 || (ub[u]->seed_pgen && !ci_pool_live(ub[u]->seed_pgen))) {
                             uint32_t so;
-                            mach64_flush_batch(ctx);                          /* the pending batch samples the old palette */
+                            mach64_flush_pairs(ctx);                          /* the pending batch samples the old palette */
                             so = ci_pool_seed(pl, be, a1, a2);
                             if (so) { ub[u]->seed_cur = so; ub[u]->seed_pgen = g_pool_gen; ub[u]->ph1 = a1; ub[u]->ph2 = a2; }
                             else { ci_build_pal(pl, be, ub[u]->pal); if (ci_seed_write(ub[u])) { ub[u]->seed_cur = ub[u]->seed_off; ub[u]->seed_pgen = 0; ub[u]->ph1 = a1; ub[u]->ph2 = a2; } }

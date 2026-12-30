@@ -106,6 +106,7 @@ int gldDestroyContext(gld_context *ctx)
     if (p) {
         mach64_repaint_stop(p);
         mach64_flush_batch(ctx);
+        { mach64_priv *sp = MACH64_PRIV(ctx); free(sp->spr); sp->spr = 0; }
         rgb_fence(&p->rb);
         mach64_tex_ctx_gone(&p->rb);
         mach64_surf_unregister(p);

@@ -211,6 +211,33 @@ static int submit_ex(rgb_t *b, uint32_t addr, uint32_t n, uint32_t *tex, uint32_
     (void)ntex; *st = 0;
     return (int)CALL(RAGE_GL_SUBMIT_EX, 5, 1, addr, n, (uint32_t)(uintptr_t)tex, fm, b->epoch, st);
 }
+int rgb_sprites(rgb_t *b, const void *blob, uint32_t len)
+{
+    int rc = (int)CALL(RAGE_GL_SPRITES, 2, 0, (uint32_t)(uintptr_t)blob, len);
+    if (!rc) b->fence++; else b->last_err = rc;
+    return rc;
+}
+uint32_t rgb_remapped(const rgb_t *b, uint32_t off) { return b->nremap ? remap_off(b, off) : off; }
+int rgb_state_pairs(rgb_t *b, const m64_cmdbuf *cb, uint32_t *pairs, uint32_t cap, uint32_t *npairs, uint32_t *seed)
+{
+    size_t i = 0; uint32_t np = 0;
+    (void)b; if (!rt_ready) rt_build();
+    *seed = 0;
+    while (i < cb->n) {
+        uint32_t h = cb->buf[i++], idx = h & 0x1ffu, cnt = ((h >> 16) & 0x3ffu) + 1u, k;
+        uint32_t reg = (idx & 0x100u) ? ((idx & 0xffu) << 2) : (0x400u + (idx << 2));
+        for (k = 0; k < cnt && i < cb->n; k++, reg += 4u) {
+            uint32_t v = cb->buf[i++];
+            unsigned cls = (reg >> 2) < RT_N ? rt_class[reg >> 2] : 0u;
+            if (cls == 5u) { if (v) *seed = v; continue; }
+            if (cls && cls != 2u) continue;                    /* DP_PIX_WIDTH, target, scissor: the kernel's */
+            if (np >= cap) return 0;
+            pairs[2u * np] = reg; pairs[2u * np + 1u] = v; np++;
+        }
+    }
+    *npairs = np;
+    return 1;
+}
 int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
 {
     static uint32_t *stage; static size_t stage_cap;                                    /* one growing staging buffer: no malloc/free per flush */
