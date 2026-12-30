@@ -51,6 +51,7 @@ typedef struct {
     uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
     uint32_t cpu_retry;                    /* binds left before the next attempt to get VRAM for a cpu_only slot */
     int32_t  ckey;                         /* colour-index texture: the index of its one transparent palette entry (-1 none) */
+    uint32_t ci_exp;                       /* a colour-index image stored expanded through its table (ph1 / ph2 = that table's hash): a table change means a re-upload */
     uint32_t seed_pgen;                    /* pool generation seed_cur belongs to (0 = the texture's own seed) */
     uint32_t seed_cur;                     /* the seed the batches name: seed_off, or a block of the shared seed pool (palette changed after the upload) */
     uint32_t seed_off, ph1, ph2;           /* colour-index (hwfmt 2) texture: VRAM offset of its 32x32 ARGB8888 palette seed texture (inside the same block, after the levels), and the hash of the palette it was built from */
@@ -509,23 +510,46 @@ static void tex_border_pixel(uint16_t fmt, uint16_t type, const float *c, unsign
     default: o[0] = (unsigned char)r; o[1] = (unsigned char)g; o[2] = (unsigned char)b; break;
     }
 }
-/* EXT_paletted_texture: GLEngine keeps the palette (glColorTableEXT) as the bytes the app gave, pointed to by state+0x98, its internal format in the low half of state+0x54
- * (0x8051 RGB8 -> 3 bytes per entry, 0x8058 RGBA8 -> 4).  Returns the entry size, 0 if unsupported. */
-/* The palette of a colour-index texture: its own (glColorTableEXT on the texture: pointer at state+0x98, entry format at +0x56) or, if it has none, the shared palette
- * (GL_SHARED_TEXTURE_PALETTE_EXT).  GLEngine keeps the shared palette in a texture-shaped object: the GL state block's share-group pointer (+0x789c) holds that object's
- * pointer at +0x25c, the object's +0x30 is its state, and the state has the same +0x56 format and +0x98 palette pointer as a texture's (found with RAGE_DEBUG_SCAN, Dec 18).
- * Returns bytes per entry (3 RGB8, 4 RGBA8) or 0 if there is no usable palette. */
+/* EXT_paletted_texture: the palette of a colour-index texture is its own (glColorTableEXT on the texture) or, if it has none, the shared one (GL_SHARED_TEXTURE_PALETTE_EXT).  GLEngine keeps
+ * the shared palette in a texture-shaped object: the GL state block's share-group pointer (+0x789c) holds that object's pointer at +0x25c, the object's +0x30 is its state.
+ *
+ * In a texture state the table is described by: +0x56 the internal format the app asked for, +0x90 the number of entries, +0x94 / +0x96 the format and type GLEngine STORES it in (it converts
+ * the app's data to the internal format: RGB8 3 bytes, RGBA8 4, RGB4 / RGBA4 4444, RGB5 565, RGB5_A1 5551, R3_G3_B2 332, RGB10 / RGB10_A2 10_10_10_2, the 12 / 16-bit ones 16-bit components,
+ * luminance / intensity / alpha one byte) and +0x98 the table, allocated for exactly that many entries (measured: tools/ragegl/ci_pal_fmt_test.c).
+ *
+ * pal_info converts it to 256 entries of RGB8 (returns 3) or RGBA8 (returns 4) in conv[1024]; entries the app did not give are black and OPAQUE (a short table must not count as translucent).  *raw / *raw_n (optional) = GLEngine's own bytes, for change
+ * detection.  Returns 0 if there is no table this driver understands. */
 #define UPTR_OK(v) ((v) >= 0x10000u && (v) <= M64_UADDR_MAX)
-static uint32_t pal_of_state(const unsigned char *s, const unsigned char **pal)
+static uint32_t pal_of_state(const unsigned char *s, unsigned char *conv, const unsigned char **raw, uint32_t *raw_n)
 {
-    uint32_t pp = *(const uint32_t *)(s + 0x98), f = *(const uint16_t *)(s + 0x56);
-    if (!UPTR_OK(pp)) return 0;
-    *pal = (const unsigned char *)(uintptr_t)pp;
-    return f == 0x8051u ? 3u : f == 0x8058u ? 4u : 0u;
+    uint32_t pp = *(const uint32_t *)(s + 0x98), ifmt = *(const uint16_t *)(s + 0x56), n = *(const uint16_t *)(s + 0x90), fmt = *(const uint16_t *)(s + 0x94), type = *(const uint16_t *)(s + 0x96);
+    uint32_t comps = fmt == 0x1907u ? 3u : fmt == 0x1908u ? 4u : fmt == 0x190Au ? 2u : 1u, size, be, i, k;
+    const unsigned char *t = (const unsigned char *)(uintptr_t)pp;
+    if (!UPTR_OK(pp) || !n) return 0;
+    if (fmt != 0x1907u && fmt != 0x1908u && fmt != 0x1906u && fmt != 0x1909u && fmt != 0x190Au && fmt != 0x8049u) return 0;
+    size = type == 0x1401u ? comps : type == 0x1403u ? comps * 2u : (type == 0x8033u || type == 0x8034u || type == 0x8363u) ? 2u : type == 0x8032u ? 1u : (type == 0x8036u || (type == 0x8035u && comps == 4u)) ? 4u : 0u;   /* 8_8_8_8 (RGBA8) on this big-endian machine = the bytes R G B A */
+    if (!size) return 0;
+    if (n > 256u) n = 256u;
+    be = (ifmt == 3u || ifmt == 1u || ifmt == 0x1907u || ifmt == 0x1909u || ifmt == 0x2A10u || (ifmt >= 0x804Fu && ifmt <= 0x8054u) || (ifmt >= 0x803Fu && ifmt <= 0x8042u)) ? 3u : 4u;   /* no alpha in the table's base format: RGB and LUMINANCE */
+    memset(conv, 0, 1024u);
+    if (be == 4u) for (i = n; i < 256u; i++) conv[i * 4u + 3u] = 0xffu;
+    if (size == be && fmt == (be == 3u ? 0x1907u : 0x1908u) && (type == 0x1401u || type == 0x8035u)) { memcpy(conv, t, n * be); i = n; }    /* RGB8 / RGBA8, the usual tables: already in the wanted layout */
+    else i = 0;
+    for (; i < n; i++) {
+        unsigned char *o = conv + i * be; uint32_t argb;
+        if (type == 0x1403u) { unsigned char hi[4] = { 0, 0, 0, 0 }; for (k = 0; k < comps; k++) hi[k] = t[i * size + k * 2u]; argb = tex_texel_argb(hi, 0, (uint16_t)fmt, 0x1401u); }
+        else if (type == 0x8036u) { uint32_t v = ((uint32_t)t[i * 4u] << 24) | ((uint32_t)t[i * 4u + 1u] << 16) | ((uint32_t)t[i * 4u + 2u] << 8) | t[i * 4u + 3u];
+            argb = (((v & 3u) * 85u) << 24) | ((v >> 24) << 16) | (((v >> 14) & 0xffu) << 8) | ((v >> 4) & 0xffu); }
+        else argb = tex_texel_argb(t, i, (uint16_t)fmt, (uint16_t)type);
+        o[0] = (unsigned char)(argb >> 16); o[1] = (unsigned char)(argb >> 8); o[2] = (unsigned char)argb;
+        if (be == 4u) o[3] = (ifmt == 0x8049u || (ifmt >= 0x804Au && ifmt <= 0x804Du)) ? o[0] : (unsigned char)(argb >> 24);    /* INTENSITY is stored as luminance: alpha = the value too */
+    }
+    if (raw) { *raw = t; *raw_n = n * size; }
+    return be;
 }
-static uint32_t pal_info(gld_context *ctx, const unsigned char *s, const unsigned char **pal)
+static uint32_t pal_info(gld_context *ctx, const unsigned char *s, unsigned char *conv, const unsigned char **raw, uint32_t *raw_n)
 {
-    uint32_t be = pal_of_state(s, pal), sh, to, st;
+    uint32_t be = pal_of_state(s, conv, raw, raw_n), sh, to, st;
     if (be) return be;
     sh = mach64_gli_u32(ctx, 0x789cu);
     if (!UPTR_OK(sh)) return 0;
@@ -533,7 +557,7 @@ static uint32_t pal_info(gld_context *ctx, const unsigned char *s, const unsigne
     if (!UPTR_OK(to)) return 0;
     st = *(const uint32_t *)(uintptr_t)(to + 0x30u);
     if (!UPTR_OK(st)) return 0;
-    return pal_of_state((const unsigned char *)(uintptr_t)st, pal);
+    return pal_of_state((const unsigned char *)(uintptr_t)st, conv, raw, raw_n);
 }
 /* Rows of a client-storage image with a row length larger than the width, packed tightly into a new buffer (caller frees). */
 static unsigned char *tex_tighten(uint32_t src, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp)
@@ -656,7 +680,9 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     mach64_tex_slot *slot;
     int nlevels = 0, L, pre_used = 0, cpu_only = 0, maxlim = 12, bclamp_s = 0, bclamp_t = 0; uint32_t bord = 0, bw0 = 0, bh0 = 0;
     uint32_t tex_new_h1 = 0, tex_new_h2 = 0, tex_new_hl = 0;
-    int ci_try = 0, ci_native = 0; int32_t ci_ck = -1; const unsigned char *ci_pl = 0; uint32_t ci_be = 0, ci_ph1 = 0, ci_ph2 = 0;   /* colour-index texture stored natively (hardware datatype 2) */   /* hash of the image being uploaded (stored in the slot on success) */
+    unsigned char ci_conv[1024];
+    uint32_t ci_exp = 0, ci_exp_h1 = 0, ci_exp_h2 = 0;
+    int ci_try = 0, ci_native = 0; int32_t ci_ck = -1; const unsigned char *ci_pl = ci_conv; uint32_t ci_be = 0, ci_ph1 = 0, ci_ph2 = 0;   /* colour-index texture stored natively (hardware datatype 2) */   /* hash of the image being uploaded (stored in the slot on success) */
     int rect = 0, wmode_s = 0, wmode_t = 0; float wscale_s = 1.0f, wscale_t = 1.0f, wbias_s = 0.0f, wbias_t = 0.0f; unsigned char *mir_bufs[12] = { 0 }, *dec_bufs[12] = { 0 };
 
     if (!t) return 0;
@@ -711,7 +737,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 fclose(f); ntl++; } } }
     for (L = 0; L < nlevels; L++) if (ypitch[L]) tex_invalidate_rows(lvl[L].src, lvl[L].w * 2u, ypitch[L] * 2u, lvl[L].h);   /* video frames: drop cached lines of the previous picture before the CPU reads them */
     if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && lvl[0].w >= 4u) {      /* colour index: stored as indices if the palette has no alpha, the wrap is not CLAMP_TO_BORDER (needs a colour) and the texture never shared the chip with a second unit */
-        uint32_t be = pal_info(ctx, s, &ci_pl), wp = *(const uint32_t *)(s + 0x10);
+        uint32_t be = pal_info(ctx, s, ci_conv, 0, 0), wp = *(const uint32_t *)(s + 0x10);
         static int native_ok = -1; if (native_ok < 0) native_ok = !(getenv("RAGE_NATIVE_CI8") && getenv("RAGE_NATIVE_CI8")[0] == '0');       /* native colour index is on unless RAGE_NATIVE_CI8=0; needs a kext that reports RAGE_FBIT_CI8 and no overlay (docs/re-notes/texture-formats.md, "CI8 in the driver") */
         if (native_ok && (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CI8) && !MACH64_PRIV(ctx)->rb.ovl_on && be && (wp >> 16) != 0x812du && (wp & 0xffffu) != 0x812du && !noci_has(tex_key(texobj)) && (be == 3u || (ci_keyinfo(ci_pl, &ci_ck) && (ci_ck < 0 || (MACH64_PRIV(ctx)->rb.features & RAGE_FBIT_CIKEY))))) {
             ci_try = ci_native = 1; ci_be = be; tex_hash(ci_pl, 256u * be, &ci_ph1, &ci_ph2);
@@ -727,7 +753,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 h1 = (h1 * 31u) ^ a1; h2 = (h2 * 31u) ^ a2; hl += nb;
             }
             if (ci_try) h2 ^= 0x0c18c18u;                    /* native colour index: the palette is NOT part of the image hash (a palette change only rewrites the 4 KB seed) */
-            else if (lvl[0].fmt == 0x1900u) { const unsigned char *pl; uint32_t be = pal_info(ctx, s, &pl), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
+            else if (lvl[0].fmt == 0x1900u) { unsigned char pl[1024]; uint32_t be = pal_info(ctx, s, pl, 0, 0), a1, a2; if (be) { tex_hash(pl, 256u * be, &a1, &a2); h1 ^= a1 * 31u; h2 ^= a2; } }
             h1 ^= *(const uint32_t *)(s + 0x10) * 0x9e3779b1u; h1 ^= (*(const uint32_t *)(s + 0x1c) ^ (*(const uint32_t *)(s + 0x20) << 3) ^ (*(const uint32_t *)(s + 0x24) << 6) ^ (*(const uint32_t *)(s + 0x28) << 9)) * 0x85ebca6bu;   /* the wrap modes and border colour shape the stored image */
             h2 ^= (((uint32_t)lvl[0].type << 16) | (uint16_t)lvl[0].fmt) * 0xc2b2ae35u;   /* the source layout picks the stored format: identical bytes uploaded as another type must not be skipped as 'unchanged' (a 16-bit slot would be read as 32-bit) */
             TEX_LOCK(); ex = slot_find(tex_key(texobj));
@@ -750,8 +776,10 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     }
 
     if (lvl[0].fmt == 0x1900u && lvl[0].type == 0x1401u && !ci_native) {            /* colour-index levels not stored natively: expand through the palette to RGB / RGBA bytes */
-        const unsigned char *pl; uint32_t be = pal_info(ctx, s, &pl);
-        if (be && !ci_expand_levels(lvl, nlevels, dec_bufs, pl, be)) { int q; for (q = 0; q < 12; q++) free(dec_bufs[q]); return 0; }
+        unsigned char pl[1024]; uint32_t be = pal_info(ctx, s, pl, 0, 0);
+        ci_exp = 1; if (be) tex_hash(pl, 256u * be, &ci_exp_h1, &ci_exp_h2);
+        if (!be) { memset(pl, 0xff, sizeof pl); be = 4u; }          /* no table (or one we do not understand): white, never the 1-byte indices read as colour texels */
+        if (!ci_expand_levels(lvl, nlevels, dec_bufs, pl, be)) { int q; for (q = 0; q < 12; q++) free(dec_bufs[q]); return 0; }
     }
     for (L = 0; L < nlevels; L++) {          /* compressed (S3TC) levels: decode to RGBA bytes; the rest of the upload sees an ordinary GL_RGBA image */
         if (lvl[L].fmt >= 0x83F0u && lvl[L].fmt <= 0x83F3u) {
@@ -937,7 +965,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     slot->cpu_only = (uint32_t)cpu_only; slot->cpu_retry = CPU_RETRY_BINDS;
     if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
-    slot->seed_off = 0; slot->seed_cur = 0; slot->seed_pgen = 0; slot->ph1 = ci_try ? ci_ph1 : 0u; slot->ph2 = ci_try ? ci_ph2 : 0u; slot->ckey = ci_try ? ci_ck : -1;
+    slot->seed_off = 0; slot->seed_cur = 0; slot->seed_pgen = 0; slot->ph1 = ci_try ? ci_ph1 : ci_exp_h1; slot->ph2 = ci_try ? ci_ph2 : ci_exp_h2; slot->ckey = ci_try ? ci_ck : -1; slot->ci_exp = ci_exp && !ci_native;
     {   uint16_t f0 = (uint16_t)lvl[0].fmt;      /* alpha-bearing: RGBA / ALPHA / LUM_ALPHA / INTENSITY (RGB565 has none, whatever the source) */
         slot->alpha_only = (f0 == 0x1906u);        /* GL_ALPHA: no colour of its own (see the two-unit swap in bind_texture_full) */
         slot->has_alpha = (f0 == 0x1908u || f0 == 0x1906u || f0 == 0x190Au || f0 == 0x8049u || f0 == 0x80E1u) && hwfmt != 4u;
@@ -1303,10 +1331,11 @@ void mach64_dbg_scan_pal(gld_context *ctx, const char *tag);
 /* The palette of the native colour-index texture the last full bind used (its address, size and a copy): the bind memo must not skip a bind whose palette changed (glColorTableEXT
  * rewrites the palette in place and is invisible to the gli words the memo compares). */
 static const unsigned char *g_ciw_ptr; static uint32_t g_ciw_n; static unsigned char g_ciw_copy[1024];
+static int g_ciw_many;          /* two different tables were looked at in one bind: only one is remembered, so that bind cannot be memoised */
 static int bind_texture_full(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
-    g_ciw_ptr = 0; g_flush_ctx = ctx;
+    g_ciw_ptr = 0; g_ciw_many = 0; g_flush_ctx = ctx;
 #ifdef RAGE_DEBUG_SCAN
     { static int sc = -1; if (sc < 0) sc = getenv("RAGE_SCANPAL") != 0; if (sc) mach64_dbg_scan_pal(ctx, "bind"); }
 #endif
@@ -1484,10 +1513,25 @@ static int bind_texture_full(gld_context *ctx)
                 }
                 if (ub[u] && !ub[u]->cpu_only && (!ub[u]->rsize || ub[u]->owner != g_cur)) ub[u] = 0;                   /* could not be made resident even host-side (video frame, no memory): draw untextured */
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; } g_bound_slot[u] = ub[u];
+                if (ub[u] && ub[u]->ci_exp && ub[u]->texobj && UPTR_OK(key)) {          /* colour index stored expanded: a changed table (partial alpha, intensity, two units) needs a new image */
+                    unsigned char pl[1024]; const unsigned char *raw = 0; uint32_t raw_n = 0, be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, pl, &raw, &raw_n), a1, a2;
+                    if (be) {
+                        if (g_ciw_ptr && g_ciw_ptr != raw) g_ciw_many = 1;
+                        g_ciw_ptr = raw; g_ciw_n = raw_n; memcpy(g_ciw_copy, raw, raw_n);
+                        tex_hash(pl, 256u * be, &a1, &a2);
+                        if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2) {
+                            void *to = ub[u]->texobj;
+                            mach64_flush_batch(ctx);                          /* the pending batch samples the old image */
+                            mach64_upload(ctx, to);
+                            TEX_LOCK(); ub[u] = slot_find(key); TEX_UNLOCK();
+                            if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; } g_bound_slot[u] = ub[u];
+                        }
+                    }
+                }
                 if (ub[u] && ub[u]->hwfmt == 2u && ub[u]->seed_off && ub[u]->rsize && ub[u]->owner == g_cur && UPTR_OK(key)) {          /* native colour index: a palette changed after the upload (glColorTableEXT, shared or own) only rewrites the 4 KB seed */
-                    const unsigned char *pl; uint32_t be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, &pl), a1, a2;
+                    unsigned char pl[1024]; const unsigned char *raw = 0; uint32_t raw_n = 0, be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, pl, &raw, &raw_n), a1, a2;
                     int32_t nk = -1;
-                    if (be) { g_ciw_ptr = pl; g_ciw_n = 256u * be; memcpy(g_ciw_copy, pl, g_ciw_n); }
+                    if (be) { if (g_ciw_ptr && g_ciw_ptr != raw) g_ciw_many = 1; g_ciw_ptr = raw; g_ciw_n = raw_n; memcpy(g_ciw_copy, raw, raw_n); }
                     if (be && (be == 3u || (ci_keyinfo(pl, &nk) && nk == ub[u]->ckey))) {          /* a palette that changes which entry is transparent cannot be applied to the stored indices */
                         tex_hash(pl, 256u * be, &a1, &a2);
                         if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2 || (ub[u]->seed_pgen && !ci_pool_live(ub[u]->seed_pgen))) {
@@ -1850,7 +1894,7 @@ int mach64_bind_texture(gld_context *ctx)
     g_memo_miss++;
     ret = bind_texture_full(ctx);
     g = g_gli_g;
-    if (g && g_gli_ctx == ctx && !*(volatile int *)&g_npending) {
+    if (g && g_gli_ctx == ctx && !*(volatile int *)&g_npending && !g_ciw_many) {
         g_memo.ctx = ctx; g_memo.rb = (void *)&p->rb; g_memo.epoch = g_tex_epoch; g_memo.bgen = mach64_batch_gen; g_memo.ret = ret; g_memo.valid = 1;
         memo_a_save(g); __builtin_memcpy(g_memo.b, (const void *)(uintptr_t)(g + MEMO_B_LO), sizeof g_memo.b);
     } else g_memo.valid = 0;
@@ -2039,8 +2083,25 @@ static void cpu_decode(const mach64_tex_slot *sl, const unsigned char *raw, uint
         out[i] = (a << 24) | (r << 16) | (g << 8) | b;
     }
 }
+/* A colour-index level of one of the CPU-shaded kinds (cube map, 3D) goes through its table: tab[] = the table as ARGB8888 (white if there is none), *hash = its contents, for the
+ * caches below.  Returns whether the table carries alpha. */
+static int ci_argb_table(gld_context *ctx, const unsigned char *s, uint32_t tab[256], uint32_t *hash)
+{
+    unsigned char pl[1024]; uint32_t be = pal_info(ctx, s, pl, 0, 0), i, h2;
+    if (!be) { memset(pl, 0xff, sizeof pl); be = 4u; }
+    for (i = 0; i < 256u; i++) tab[i] = ((uint32_t)(be == 4u ? pl[i * 4u + 3u] : 0xffu) << 24) | ((uint32_t)pl[i * be] << 16) | ((uint32_t)pl[i * be + 1u] << 8) | pl[i * be + 2u];
+    tex_hash((const unsigned char *)tab, 1024u, hash, &h2);
+    g_ciw_many = 1;                                 /* nothing else would notice a table change: this bind is not memoised */
+    return be == 4u;
+}
+static void tex_decode(uint32_t *out, uint32_t src, uint32_t n, uint32_t fmt, uint32_t type, const uint32_t *tab)
+{
+    const unsigned char *p = (const unsigned char *)(uintptr_t)src; uint32_t i;
+    if (fmt == 0x1900u) for (i = 0; i < n; i++) out[i] = tab[p[i]];
+    else for (i = 0; i < n; i++) out[i] = tex_texel_argb(p, i, (uint16_t)fmt, (uint16_t)type);
+}
 /* Cube map faces for the CPU shader: six ARGB images decoded from GLEngine's level records (state + 0x9c + face * 0x12c, level 0), cached until the texture is re-uploaded or deleted. */
-static struct { uint32_t state; uint32_t *img[6]; int w, h, has_a; } g_cube;
+static struct { uint32_t state; uint32_t *img[6]; int w, h, has_a; uint32_t pal_h; } g_cube;
 static void cube_cache_drop(uint32_t state)
 {
     int i;
@@ -2051,7 +2112,9 @@ static void cube_cache_drop(uint32_t state)
 static int cube_env(gld_context *ctx, m64_cpuenv *o)
 {
     int f; const unsigned char *s = (const unsigned char *)(uintptr_t)g_cube_state; uint32_t u = g_cpu_unit * GLI_UNIT_STRIDE, k; (void)ctx;
-    if (g_cube.state != g_cube_state) {
+    uint32_t tab[256], pal_h = 0; int tab_a = 0;
+    if (*(const uint16_t *)(s + 0x9c + 0x0c) == 0x1900u) tab_a = ci_argb_table(ctx, s, tab, &pal_h);
+    if (g_cube.state != g_cube_state || g_cube.pal_h != pal_h) {
         uint32_t w, h, fmt, type;
         cube_cache_drop(g_cube.state);
         w = *(const uint16_t *)(s + 0x9c); h = *(const uint16_t *)(s + 0x9e); fmt = *(const uint16_t *)(s + 0x9c + 0x0c); type = *(const uint16_t *)(s + 0x9c + 0x0e);
@@ -2061,9 +2124,9 @@ static int cube_env(gld_context *ctx, m64_cpuenv *o)
             if (src < 0x10000u || src > M64_UADDR_MAX) { cube_cache_drop(g_cube_state); g_cube.state = g_cube_state; for (i = 0; i < 6; i++) { free(g_cube.img[i]); g_cube.img[i] = 0; } g_cube.state = 0; return 0; }
             g_cube.img[f] = (uint32_t *)malloc((size_t)n * 4u);
             if (!g_cube.img[f]) { for (i = 0; i < 6; i++) { free(g_cube.img[i]); g_cube.img[i] = 0; } return 0; }
-            for (i = 0; i < n; i++) g_cube.img[f][i] = tex_texel_argb((const unsigned char *)(uintptr_t)src, i, (uint16_t)fmt, (uint16_t)type);
+            tex_decode(g_cube.img[f], src, n, fmt, type, tab);
         }
-        g_cube.state = g_cube_state; g_cube.w = (int)w; g_cube.h = (int)h; g_cube.has_a = (fmt == 0x1908u || fmt == 0x1906u || fmt == 0x190Au || fmt == 0x8049u);
+        g_cube.state = g_cube_state; g_cube.w = (int)w; g_cube.h = (int)h; g_cube.pal_h = pal_h; g_cube.has_a = tab_a || (fmt == 0x1908u || fmt == 0x1906u || fmt == 0x190Au || fmt == 0x8049u);
     }
     o->cube = 1; for (f = 0; f < 6; f++) o->face[f] = g_cube.img[f];
     o->img = g_cube.img[0]; o->w = g_cube.w; o->h = g_cube.h; o->wsh = (int)ilog2u((uint32_t)o->w); o->clamp_s = o->clamp_t = 1; o->has_a = g_cube.has_a;
@@ -2083,7 +2146,7 @@ static int cube_env(gld_context *ctx, m64_cpuenv *o)
 /* 3D texture for the CPU shader: GLEngine's level-0 volume image (state + 0x9c: w, h, depth u16 at +0, +2, +4; format/type at +0xc/+0xe; source pointer +0x10, slices of w*h texels
  * one after another) decoded to ARGB8888 and cached until the texture is re-uploaded or deleted.  Wrap S/T = the halves of the word at state+0x10, wrap R = the high half of the
  * word at state+0x14 (glTexParameter 0x8072 stores at texobj+0x38 = state+0x14, GLEngine 0x4922c); 0x2900 GL_CLAMP and 0x812f CLAMP_TO_EDGE clamp, anything else repeats. */
-static struct { uint32_t state; uint32_t *img; int w, h, d, has_a; } g_vol;
+static struct { uint32_t state; uint32_t *img; int w, h, d, has_a; uint32_t pal_h; } g_vol;
 static void vol_cache_drop(uint32_t state)
 {
     if (g_vol.state != state || !state) return;
@@ -2092,15 +2155,17 @@ static void vol_cache_drop(uint32_t state)
 static int vol_env(gld_context *ctx, m64_cpuenv *o)
 {
     const unsigned char *s = (const unsigned char *)(uintptr_t)g_vol_state; uint32_t u = g_cpu_unit * GLI_UNIT_STRIDE, k; uint32_t ws, wt, wr;
-    if (g_vol.state != g_vol_state) {
+    uint32_t tab[256], pal_h = 0; int tab_a = 0;
+    if (*(const uint16_t *)(s + 0x9c + 0x0c) == 0x1900u) tab_a = ci_argb_table(ctx, s, tab, &pal_h);
+    if (g_vol.state != g_vol_state || g_vol.pal_h != pal_h) {
         uint32_t w = *(const uint16_t *)(s + 0x9c), h = *(const uint16_t *)(s + 0x9e), d = *(const uint16_t *)(s + 0x9c + 4), fmt = *(const uint16_t *)(s + 0x9c + 0x0c), type = *(const uint16_t *)(s + 0x9c + 0x0e);
-        uint32_t src = *(const uint32_t *)(s + 0x9c + 0x10), i, n = w * h * d;
+        uint32_t src = *(const uint32_t *)(s + 0x9c + 0x10), n = w * h * d;
         vol_cache_drop(g_vol.state);
         if (!w || !h || !d || src < 0x10000u || src > M64_UADDR_MAX || n > (1u << 24)) return 0;
         g_vol.img = (uint32_t *)malloc((size_t)n * 4u);
         if (!g_vol.img) return 0;
-        for (i = 0; i < n; i++) g_vol.img[i] = tex_texel_argb((const unsigned char *)(uintptr_t)src, i, (uint16_t)fmt, (uint16_t)type);
-        g_vol.state = g_vol_state; g_vol.w = (int)w; g_vol.h = (int)h; g_vol.d = (int)d; g_vol.has_a = (fmt == 0x1908u || fmt == 0x1906u || fmt == 0x190Au || fmt == 0x8049u);
+        tex_decode(g_vol.img, src, n, fmt, type, tab);
+        g_vol.state = g_vol_state; g_vol.w = (int)w; g_vol.h = (int)h; g_vol.d = (int)d; g_vol.pal_h = pal_h; g_vol.has_a = tab_a || (fmt == 0x1908u || fmt == 0x1906u || fmt == 0x190Au || fmt == 0x8049u);
     }
     ws = *(const uint16_t *)(s + 0x10); wt = *(const uint16_t *)(s + 0x12); wr = *(const uint16_t *)(s + 0x14);
     o->vol = 1; o->vimg = g_vol.img; o->w = g_vol.w; o->h = g_vol.h; o->depth = g_vol.d; o->img = g_vol.img; o->has_a = g_vol.has_a;
