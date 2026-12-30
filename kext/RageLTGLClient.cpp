@@ -44,6 +44,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_SET_SCISSOR, selSetScissor, kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_SET_Z,       selSetZ,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_FILL,        selFill,       kIOUCScalarIScalarO, 5, 0);
+    M(RAGE_GL_SPRITES,     selSprites,    kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SUBMIT,      selSubmit,     kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SUBMIT_EX,   selSubmitEx,   kIOUCScalarIScalarO, 5, 1);
     M(RAGE_GL_TEX_BLOCKS,  selTexBlocks,  kIOUCScalarIScalarO, 2, 2);
@@ -171,6 +172,19 @@ IOReturn RageLTGLClient::selClearZ(uint32_t value)
 
 IOReturn RageLTGLClient::selClearZRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t value)
 { return fDev ? fDev->clearZRect(fOwner, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, value) : kIOReturnNotAttached; }
+
+IOReturn RageLTGLClient::selSprites(uint32_t addr, uint32_t len)
+{
+    uint8_t *buf; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    if (len < sizeof(RageSpriteHdr) || len > RAGE_SPRITE_MAX_BYTES || (len & 3u)) return kIOReturnBadArgument;
+    buf = (uint8_t *)IOMalloc(len);
+    if (!buf) return kIOReturnNoMemory;
+    rc = userIn(addr, buf, len);
+    if (rc == kIOReturnSuccess) rc = fDev->spriteSubmit(fOwner, buf, len);
+    IOFree(buf, len);
+    return rc;
+}
 
 IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
 {

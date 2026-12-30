@@ -221,6 +221,8 @@ public:
     bool         scatterOK(void) const { return fScatterUp && fXferOk && fEngineLive; }
     IOReturn     dmaWait(void);                      /* caller holds fLock */
     IOReturn     dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs);
+    IOReturn     spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_t len);   /* sprite-list experiment (RageLTSprite.cpp) */
+    IOReturn     spriteKick(uint32_t b, uint32_t ndw);
     IOReturn     setTextures(uint32_t owner, const uint32_t *rec, uint32_t n, uint32_t tfmt, uint32_t tfmt2);   /* n {index,offset} records + the two texel formats under one lock (SUBMIT_EX) */
     IOReturn     idleWait(void);                     /* drain DMA, then engine idle: before any CPU/PIO use of the engine or the aperture */
     uint32_t       dmaMinimalTest(uint32_t variant);   /* DEBUG ONLY */
