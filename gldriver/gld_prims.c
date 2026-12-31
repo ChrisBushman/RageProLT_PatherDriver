@@ -734,8 +734,9 @@ void mach64_render_elt_lines(gld_context *ctx, const void *v, uint32_t n)
                            (const void *)(uintptr_t)pa[i+1], fb_h, w);
 }
 
-/* ---- EXPERIMENT: private triangle path ------------------------------------------------------------------------------------------------------------------
- * The application gets the address from the environment variable RAGE_PRIV (set when a context installs its dispatch table; absent on any other renderer).
+/* ---- private triangle path (not OpenGL; docs/re-notes/submit-speed.md) ------------------------------------------------------------------------------------------------------------------
+ * The application gets the address from the environment variable RAGE_PRIV (set when a context installs its dispatch table; absent on any other renderer, and with RAGE_PRIVATE=0).
+ * One context per process: the draw goes to the context that installed its dispatch table last.
  * It passes a fan of screen-space vertices, the affine transform to GL window coordinates (X = xf[0]*x + xf[1], Y = xf[2]*y + xf[3]) and the clip rectangle
  * {x0, y0, x1, y1} in those coordinates (viewport intersected with scissor: GLEngine clips both in software, so this path must).  Depth z is window depth,
  * rhw = 1/w_clip.  All GL state is taken from the context as for any draw.  Returns 0 if the state needs something this path does not do: draw it with GL. */
@@ -799,7 +800,9 @@ static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, cons
 }
 void mach64_priv_publish(gld_context *ctx)
 {
-    char s[24]; g_priv_ctx = ctx;
+    char s[24]; const char *e = getenv("RAGE_PRIVATE");
+    if (e && e[0] == '0') return;
+    g_priv_ctx = ctx;
     snprintf(s, sizeof s, "%lu", (unsigned long)(uintptr_t)&rage_priv_fan); setenv("RAGE_PRIV", s, 1);
 }
 void mach64_priv_forget(gld_context *ctx) { if (g_priv_ctx == ctx) g_priv_ctx = 0; }

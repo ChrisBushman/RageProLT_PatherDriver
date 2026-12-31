@@ -16,7 +16,7 @@ B       = build
 
 all: hosttest
 
-hosttest: $(B)/test_triangle $(B)/guard_test $(B)/log_test $(B)/vram_span_test $(B)/cgl_attribs_test $(B)/vmath_test $(B)/rage2d_guard_test $(B)/gld_info_test $(B)/vram_reclaim_test
+hosttest: $(B)/test_triangle $(B)/guard_test $(B)/log_test $(B)/vram_span_test $(B)/cgl_attribs_test $(B)/vmath_test $(B)/rage2d_guard_test $(B)/gld_info_test $(B)/vram_reclaim_test $(B)/packets_test
 	./$(B)/test_triangle
 	./$(B)/guard_test
 	./$(B)/log_test
@@ -26,6 +26,11 @@ hosttest: $(B)/test_triangle $(B)/guard_test $(B)/log_test $(B)/vram_span_test $
 	./$(B)/rage2d_guard_test
 	./$(B)/gld_info_test
 	./$(B)/vram_reclaim_test
+	./$(B)/packets_test
+
+$(B)/packets_test: tests/packets_test.c $(COMMON)/mach64_emit.c $(COMMON)/mach64_emit.h $(COMMON)/rage_guard.h
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) -I$(COMMON) -o $@ tests/packets_test.c $(COMMON)/mach64_emit.c
 
 $(B)/test_triangle: hosttest/test_triangle.c $(COMMON)/mach64_emit.c $(COMMON)/mach64_emit.h $(COMMON)/mach64_regs.h
 	@mkdir -p $(B)

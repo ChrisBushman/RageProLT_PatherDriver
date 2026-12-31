@@ -70,12 +70,12 @@ int main(void)
             int n0 = 0, n1 = 0, n2 = 0;
             for (m = 0; m < 3; m++) {
                 int px; make(cells[m], 1);
-                if (!V2[vv].ci) { unsetenv("RAGE_JOIN"); unsetenv("RAGE_SLIM"); unsetenv("RAGE_SYNC"); draw(u[vv], ref[m]); }
-                else { unsetenv("RAGE_JOIN"); unsetenv("RAGE_SYNC"); draw(u[0], ref[m]); }          /* colour index always joins: the reference is the split rgb5 image, same colours */
+                if (!V2[vv].ci) { setenv("RAGE_JOIN", "0", 1); setenv("RAGE_SLIM", "0", 1); unsetenv("RAGE_SYNC"); draw(u[vv], ref[m]); }
+                else { setenv("RAGE_JOIN", "0", 1); unsetenv("RAGE_SYNC"); draw(u[0], ref[m]); }          /* colour index always joins: the reference is the split rgb5 image, same colours */
                 setenv("RAGE_JOIN", "1", 1); setenv("RAGE_SYNC", "0", 1); draw(u[vv], rb); for (px = 0; px < W * H; px++) if (memcmp(ref[m] + 4 * px, rb + 4 * px, 3)) n0++;
                 unsetenv("RAGE_SYNC"); draw(u[vv], rb); for (px = 0; px < W * H; px++) if (memcmp(ref[m] + 4 * px, rb + 4 * px, 3)) n1++;
                 setenv("RAGE_SLIM", "1", 1); draw(u[vv], rb); for (px = 0; px < W * H; px++) if (memcmp(ref[m] + 4 * px, rb + 4 * px, 3)) n2++;
-                unsetenv("RAGE_JOIN"); unsetenv("RAGE_SLIM");
+                setenv("RAGE_JOIN", "0", 1); setenv("RAGE_SLIM", "0", 1);
             }
             printf("  %-40s %9d %12d %12d\n", V2[vv].name, n0, n1, n2); fails += n1 + n2;
         }

@@ -474,12 +474,32 @@ static void prefog_vertex(m64_vertex *v)
     (sig)[7] = 0; for ((i) = 0; (i) < 11; (i)++) (sig)[7] = (sig)[7] * 31u + (s)->tex_mip_off[i]; (sig)[8] = (uint32_t)(s)->tex_mip; (sig)[9] = (s)->ci_seed; } while (0)
 /* With RAGE_FBIT_TEXSTREAM a colour-index batch may go on into another single-level texture of the same setup and palette: only the offset (and size) differ, and the state block writes
  * them in place (tools/ragegl/chipx.c: proven for colour-index textures only; other formats still start a new submit). */
-/* EXPERIMENT: RAGE_JOIN=1 lets every format join, to prove it on the chip */
+/* The submit-path features are on; NAME=0 turns one off (to isolate a fault): RAGE_JOIN any texture format may change inside a batch, RAGE_SLIM a short state block when only the
+ * texture address changed, RAGE_PACKETS the chip's packet stream goes to the kernel as built, RAGE_SHARED it is built in the kernel-mapped buffer.  The environment is read once;
+ * RAGE_AB=1 re-reads it every time, so one process can draw the same frame both ways.  RAGE_COUNTS=1 prints at exit how often each was used. */
+enum { M64_SW_JOIN, M64_SW_SLIM, M64_SW_PACKETS, M64_SW_SHARED, M64_SW_N };
 static unsigned long m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts, m64_shared;
-static void m64_join_report(void) { fprintf(stderr, "RAGE_JOIN: joined %lu split %lu, state blocks short %lu full %lu, packet batches %lu shared %lu\n", m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts, m64_shared); }
-/* RAGE_AB=1: re-read the switches every time, so one process can draw the same frame both ways */
-static int m64_join_any(void) { static int v = -1, ab; if (v < 0) { ab = getenv("RAGE_AB") != 0; v = getenv("RAGE_JOIN") != 0; if (v || ab) atexit(m64_join_report); } return ab ? getenv("RAGE_JOIN") != 0 : v; }
-static int m64_tsig_joins(const uint32_t *a, const uint32_t *b) { if (m64_join_any() && a[2] == b[2] && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]) { m64_joins++; return 1; } m64_splits++; return a[2] == 2u && b[2] == 2u && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]; }
+static void m64_count_report(void) { fprintf(stderr, "RAGE_COUNTS: joined %lu split %lu, state blocks short %lu full %lu, packet batches %lu shared %lu\n", m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts, m64_shared); }
+static int m64_on(int k)
+{
+    static const char *const name[M64_SW_N] = { "RAGE_JOIN", "RAGE_SLIM", "RAGE_PACKETS", "RAGE_SHARED" };
+    static int v[M64_SW_N], ab = -1; const char *e; int i;
+    if (ab < 0) {
+        for (i = 0; i < M64_SW_N; i++) { e = getenv(name[i]); v[i] = !e || e[0] != '0'; }
+        ab = getenv("RAGE_AB") != 0;
+        if (getenv("RAGE_COUNTS")) atexit(m64_count_report);
+    }
+    if (!ab) return v[k];
+    e = getenv(name[k]); return !e || e[0] != '0';
+}
+/* Another texture may join the batch when only its address and size differ: the state block writes them in place (tools/ragegl/chipx.c, tex_merge_test.c, tex_edge_test.c).
+ * With RAGE_JOIN=0 only colour-index textures join, as before 0.16. */
+static int m64_tsig_joins(const uint32_t *a, const uint32_t *b)
+{
+    int same = a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9];
+    if (same && a[2] == b[2] && (a[2] == 2u || m64_on(M64_SW_JOIN))) { m64_joins++; return 1; }
+    m64_splits++; return 0;
+}
 /* One triangle through the hardware (the batch, the sampler-change split, the state block). */
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
@@ -510,28 +530,25 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
     }
     if (p->hw.textured && p->hw.tex_fmt == 2u && p->batch.n == 0) p->dirty |= MACH64_DIRTY_STATE;   /* the kext's palette seed draw (before every colour-index batch) rewrites the draw registers: begin each such batch with the full state */
     if (p->batch.n == 0) {
-        static int pk = -1; if (pk < 0) pk = getenv("RAGE_PACKETS") != 0;                  /* EXPERIMENT */
+        uint32_t *sh;
         p->emitted_valid = 0; p->batch.tfmt = p->batch.tfmt2 = p->batch.have = 0;
-        p->batch.direct = (getenv("RAGE_AB") ? getenv("RAGE_PACKETS") != 0 : pk) && (p->rb.features & RAGE_FBIT_PACKETS);
+        p->batch.direct = (p->rb.features & RAGE_FBIT_PACKETS) && m64_on(M64_SW_PACKETS);
+        p->batch.buf = p->batchbuf; p->batch.cap = GLD_BATCH_DWORDS;
         if (p->batch.direct) {
-            static int sh = -1; uint32_t *s; if (sh < 0) sh = getenv("RAGE_SHARED") != 0;      /* EXPERIMENT */
             m64_pkts++;
-            if ((getenv("RAGE_AB") ? getenv("RAGE_SHARED") != 0 : sh) && (s = rgb_shared(&p->rb))) { p->batch.buf = s; p->batch.cap = p->rb.shared_dw; m64_shared++; }
-            else { p->batch.buf = p->batchbuf; p->batch.cap = GLD_BATCH_DWORDS; }
-        } else { p->batch.buf = p->batchbuf; p->batch.cap = GLD_BATCH_DWORDS; }
+            if (m64_on(M64_SW_SHARED) && (sh = rgb_shared(&p->rb))) { p->batch.buf = sh; p->batch.cap = p->rb.shared_dw; m64_shared++; }
+        }
     }
     if (p->dirty & MACH64_DIRTY_STATE) {
-        /* Only the texture's address differs from the block this batch already carries: write the address and flush the texture cache, not the whole block.  EXPERIMENT: RAGE_SLIM=1 */
-        static int slim = -1, ab; m64_state was;
-        if (slim < 0) { slim = getenv("RAGE_SLIM") != 0; ab = getenv("RAGE_AB") != 0; }
-        if (ab) slim = getenv("RAGE_SLIM") != 0;
+        /* Only the texture's address differs from the block this batch already carries: write the address and flush the texture cache, not the whole block. */
+        m64_state was;
         /* A new texture address reaches the triangles still being drawn: their last pixels sample the NEXT texture (tools/ragegl/tex_edge_test.c).  One register write ahead of it
          * stops that (measured; most registers work, SETUP_CNTL does not; the chip's rule is not documented).  RAGE_SYNC=0 leaves it out, for the test. */
         if (p->batch.n && p->emitted_valid && p->hw.textured && (p->hw.tex_0_off != p->emitted.tex_0_off || p->hw.tex_size_pitch != p->emitted.tex_size_pitch)) {
             const char *e = getenv("RAGE_AB") ? getenv("RAGE_SYNC") : 0;
             if (!e || atoi(e)) m64_reg(&p->batch, MACH64_SCALE_3D_CNTL, p->emitted.textured ? p->emitted.tex_scale_3d : p->emitted.scale_3d_cntl);
         }
-        if (slim && p->emitted_valid && p->hw.textured && !p->hw.multitex && !p->hw.tex_mip && p->hw.tex_fmt != 2u &&
+        if (m64_on(M64_SW_SLIM) && p->emitted_valid && p->hw.textured && !p->hw.multitex && !p->hw.tex_mip && p->hw.tex_fmt != 2u &&
             (__builtin_memcpy(&was, &p->emitted, sizeof was), was.tex_0_off = p->hw.tex_0_off, __builtin_memcmp(&was, &p->hw, sizeof was) == 0)) {
             m64_emit_texoff(&p->batch, &p->hw); m64_slims++;
         } else { m64_emit_state(&p->batch, &p->hw); m64_fulls++; }
