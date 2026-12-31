@@ -179,6 +179,10 @@ static __inline__ mach64_priv *MACH64_PRIV(gld_context *c) { return (mach64_priv
 #define M64_UADDR_MAX 0xFFFEFFFFu
 typedef void (*gld_render_fn)(gld_context *ctx, const void *verts, uint32_t count);
 
+/* gld_prims.c, EXPERIMENT: private triangle path */
+void     mach64_priv_publish(gld_context *ctx);
+void     mach64_priv_forget(gld_context *ctx);
+
 /* gld_core.c */
 void     mach64_init_state(mach64_priv *p);
 int      mach64_draw_triangle(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2);

@@ -309,6 +309,7 @@ void gldInitDispatch(gld_context *ctx, void *table, void *outinfo)
     *(void **)((unsigned char *)table + 0x10) = (void *)mach64_ctl10;
     *(void **)((unsigned char *)table + 0x14) = (void *)mach64_ctl14;
     gldUpdateDispatch(ctx, table, (uint32_t)(uintptr_t)outinfo);
+    mach64_priv_publish(ctx);
 }
 
 /* gldFlushBuffer: finish the frame and present it. */

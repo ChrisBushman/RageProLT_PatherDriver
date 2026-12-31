@@ -733,3 +733,32 @@ void mach64_render_elt_lines(gld_context *ctx, const void *v, uint32_t n)
             draw_line(ctx, (const void *)(uintptr_t)pa[i],
                            (const void *)(uintptr_t)pa[i+1], fb_h, w);
 }
+
+/* ---- EXPERIMENT: private triangle path, stage 1 (does the driver see GL state changes without a GL draw?) ----------------------------------------------
+ * The application gets the address from the environment variable RAGE_PRIV (set when a context installs its dispatch table; absent on any other renderer)
+ * and passes screen-space vertices: GL window x,y (y up), window depth 0..1, rhw = 1/w, packed ARGB, u,v.  They are turned into GLEngine-style records and go
+ * through the ordinary fan routine, so the drawing is the same code.  Returns 0 if nothing was drawn. */
+typedef struct { float x, y, z, rhw; uint32_t argb; uint32_t pad; float u, v; } rage_priv_vertex;
+gld_context *g_priv_ctx;
+static int rage_priv_fan(const rage_priv_vertex *v, int n)
+{
+    static unsigned char rec[32 * MACH64_GLIVERTEX_STRIDE] __attribute__((aligned(16))); int i;
+    if (!g_priv_ctx || n < 3 || n > 32) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char *r = rec + i * MACH64_GLIVERTEX_STRIDE; float w = v[i].rhw;
+#define F(off) (*(float *)(r + (off)))
+        F(GVOFF_X) = v[i].x; F(GVOFF_Y) = v[i].y; F(GVOFF_Z) = 0.0f; F(GVOFF_W) = w; F(0x18) = (2.0f * v[i].z - 1.0f) / w;
+        F(GVOFF_R) = (float)((v[i].argb >> 16) & 255u) / 255.0f; F(GVOFF_G) = (float)((v[i].argb >> 8) & 255u) / 255.0f;
+        F(GVOFF_B) = (float)(v[i].argb & 255u) / 255.0f; F(0x3c) = (float)(v[i].argb >> 24) / 255.0f;
+        F(0x80) = F(0x90) = v[i].u * w; F(0x84) = F(0x94) = v[i].v * w;
+#undef F
+    }
+    mach64_render_tri_fan(g_priv_ctx, rec, (uint32_t)n);
+    return 1;
+}
+void mach64_priv_publish(gld_context *ctx)
+{
+    char s[24]; g_priv_ctx = ctx;
+    snprintf(s, sizeof s, "%lu", (unsigned long)(uintptr_t)&rage_priv_fan); setenv("RAGE_PRIV", s, 1);
+}
+void mach64_priv_forget(gld_context *ctx) { if (g_priv_ctx == ctx) g_priv_ctx = 0; }

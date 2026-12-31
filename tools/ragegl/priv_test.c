@@ -1,0 +1,93 @@
+/* tools/ragegl/priv_test.c - the private triangle path against ordinary GL drawing, after each kind of state change made with no GL draw in between.  exit 0 = all identical */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <ApplicationServices/ApplicationServices.h>
+#include <OpenGL/OpenGL.h>
+#include <OpenGL/gl.h>
+static int W = 640, H = 480; static unsigned char *mem, *rb;
+typedef struct { float x, y, z, rhw; unsigned int argb, pad; float u, v; } V;
+typedef int (*fan_fn)(const V *, int);
+static fan_fn fan; static GLuint T1, T2, T3; static unsigned char img[64 * 64 * 4];
+static void image(int k, int n) { int x, y; for (y = 0; y < n; y++) for (x = 0; x < n; x++) { unsigned char *p = img + 4 * (y * n + x); int c = ((x / 8) ^ (y / 8)) & 1; p[0] = k == 0 ? 255 : (k == 1 ? 40 : x * 4); p[1] = c ? 220 : 30; p[2] = k == 1 ? 255 : y * 4; p[3] = c ? 255 : 60; } }
+static void quads(int gl, float dz)
+{
+    int q, i;
+    for (q = 0; q < 24; q++) {
+        V v[4]; float x = 20.125f + (q % 6) * 100, y = 20.125f + (q / 6) * 110   /* off the quarter-pixel boundaries: GLEngine's float transform returns 520 as 519.99 */, w = 90, h = 100;
+        for (i = 0; i < 4; i++) { int r = i == 1 || i == 2, t = i >= 2; v[i].x = x + r * w; v[i].y = y + t * h; v[i].z = 0.2f + 0.02f * q + dz; v[i].rhw = 1.0f / (1.0f + 0.3f * t);
+            v[i].argb = 0xc0000000u | ((r ? 255u : 90u) << 16) | ((t ? 255u : 90u) << 8) | (q * 10u); v[i].pad = 0; v[i].u = r * 1.6f; v[i].v = t * 1.6f; }
+        if (gl) { glBegin(GL_TRIANGLE_FAN); for (i = 0; i < 4; i++) { float wc = 1.0f / v[i].rhw; glColor4ub((v[i].argb >> 16) & 255, (v[i].argb >> 8) & 255, v[i].argb & 255, v[i].argb >> 24); glTexCoord2f(v[i].u, v[i].v); glVertex4f(v[i].x * wc, v[i].y * wc, v[i].z * wc, wc); } glEnd(); }
+        else (void)fan(v, 4);
+    }
+}
+static void base_state(void)
+{
+    glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, T1); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE); glDisable(GL_BLEND); glDisable(GL_ALPHA_TEST); glDisable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
+    glDisable(GL_SCISSOR_TEST); glColorMask(1, 1, 1, 1); glDisable(GL_CULL_FACE); glShadeModel(GL_SMOOTH); glBlendFunc(GL_ONE, GL_ZERO);
+}
+static void change(int c)
+{
+    switch (c) {
+    case 0: break;
+    case 1: glBindTexture(GL_TEXTURE_2D, T2); break;
+    case 2: image(2, 64); glBindTexture(GL_TEXTURE_2D, T3); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, img); break;
+    case 3: image(1, 64); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, img); break;
+    case 4: image(2, 32); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, img); break;
+    case 5: glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); break;
+    case 6: glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE); break;
+    case 7: glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP); break;
+    case 8: glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
+    case 9: glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER, 0.5f); break;
+    case 10: glEnable(GL_DEPTH_TEST); glDepthFunc(GL_GREATER); break;
+    case 11: glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE); break;
+    case 12: glEnable(GL_SCISSOR_TEST); glScissor(50, 40, 300, 250); break;
+    case 13: glColorMask(1, 0, 1, 1); break;
+    case 14: glDisable(GL_TEXTURE_2D); break;
+    case 15: glShadeModel(GL_FLAT); break;
+    }
+}
+static const char *NAME[] = { "none", "bind another texture", "create+upload new texture", "TexSubImage", "TexImage new size", "filter", "tex env", "wrap", "blend", "alpha test", "depth func", "depth mask", "scissor", "colour mask", "texture off", "flat shading" };
+static void textures(void)
+{
+    int k; GLuint *t[2]; t[0] = &T1; t[1] = &T2;
+    for (k = 0; k < 2; k++) { glGenTextures(1, t[k]); glBindTexture(GL_TEXTURE_2D, *t[k]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); image(k, 64); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, img); }
+    glGenTextures(1, &T3); glBindTexture(GL_TEXTURE_2D, T3); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+int main(void)
+{
+    CGDirectDisplayID ids[8]; CGDisplayCount nd = 0, di; CGLPixelFormatObj pf = 0; CGLContextObj ctx = 0; long npix = 0; int found = 0, i, c, poke, fails = 0; unsigned char *a; const char *e;
+    setvbuf(stdout, 0, _IONBF, 0);
+    mem = calloc((size_t)W * H, 4); rb = malloc((size_t)W * H * 4); a = malloc((size_t)W * H * 4);
+    CGGetActiveDisplayList(8, ids, &nd);
+    for (di = 0; di < nd && !found; di++) {
+        CGLPixelFormatAttribute at[] = { kCGLPFAOffScreen, kCGLPFAAccelerated, kCGLPFAColorSize, (CGLPixelFormatAttribute)32, kCGLPFADepthSize, (CGLPixelFormatAttribute)16, kCGLPFADisplayMask, (CGLPixelFormatAttribute)CGDisplayIDToOpenGLDisplayMask(ids[di]), (CGLPixelFormatAttribute)0 };
+        if (CGLChoosePixelFormat(at, &pf, &npix) || !pf) { pf = 0; continue; }
+        if (CGLCreateContext(pf, NULL, &ctx) || !ctx) continue;
+        CGLSetOffScreen(ctx, W, H, W * 4, mem); CGLSetCurrentContext(ctx);
+        if (strstr((const char *)glGetString(GL_RENDERER), "Rage")) found = 1; else { CGLSetCurrentContext(NULL); CGLDestroyContext(ctx); }
+    }
+    if (!found) { printf("no Rage context\n"); return 2; }
+    glViewport(0, 0, W, H); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, W, 0, H, 0, -1); glMatrixMode(GL_MODELVIEW); glLoadIdentity(); glDisable(GL_DITHER);
+    e = getenv("RAGE_PRIV"); if (!e) { printf("no private path offered\n"); return 2; }
+    fan = (fan_fn)(unsigned long)strtoul(e, 0, 10);
+    printf("%-28s %14s %22s\n", "state change", "wrong pixels", "after empty Begin/End");
+    for (c = 0; c < 16; c++) {
+        int n[2];
+        for (poke = 0; poke < 2; poke++) {
+            int px, bad = 0;
+            textures(); base_state(); glClearColor(0, 0, 0, 1); glClearDepth(0.5); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            quads(1, 0); if (c == 3 || c == 4) glBindTexture(GL_TEXTURE_2D, T1); glFinish();
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            change(c); if (poke) { glBegin(GL_TRIANGLES); glEnd(); }
+            quads(0, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, a);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); quads(1, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rb);
+            for (px = 0; px < W * H; px++) if (memcmp(a + 4 * px, rb + 4 * px, 3)) bad++;
+            n[poke] = bad; glDeleteTextures(1, &T1); glDeleteTextures(1, &T2); glDeleteTextures(1, &T3);
+        }
+        printf("%-28s %14d %22d\n", NAME[c], n[0], n[1]); fails += n[0] != 0;
+    }
+    printf("priv_test: %d of 16 changes differ, glError 0x%x\n", fails, glGetError());
+    return fails != 0;
+}
