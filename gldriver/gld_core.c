@@ -525,6 +525,12 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
         static int slim = -1, ab; m64_state was;
         if (slim < 0) { slim = getenv("RAGE_SLIM") != 0; ab = getenv("RAGE_AB") != 0; }
         if (ab) slim = getenv("RAGE_SLIM") != 0;
+        /* A new texture address reaches the triangles still being drawn: their last pixels sample the NEXT texture (tools/ragegl/tex_edge_test.c).  One register write ahead of it
+         * stops that (measured; most registers work, SETUP_CNTL does not; the chip's rule is not documented).  RAGE_SYNC=0 leaves it out, for the test. */
+        if (p->batch.n && p->emitted_valid && p->hw.textured && (p->hw.tex_0_off != p->emitted.tex_0_off || p->hw.tex_size_pitch != p->emitted.tex_size_pitch)) {
+            const char *e = getenv("RAGE_AB") ? getenv("RAGE_SYNC") : 0;
+            if (!e || atoi(e)) m64_reg(&p->batch, MACH64_SCALE_3D_CNTL, p->emitted.textured ? p->emitted.tex_scale_3d : p->emitted.scale_3d_cntl);
+        }
         if (slim && p->emitted_valid && p->hw.textured && !p->hw.multitex && !p->hw.tex_mip && p->hw.tex_fmt != 2u &&
             (__builtin_memcpy(&was, &p->emitted, sizeof was), was.tex_0_off = p->hw.tex_0_off, __builtin_memcmp(&was, &p->hw, sizeof was) == 0)) {
             m64_emit_texoff(&p->batch, &p->hw); m64_slims++;
