@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <stdlib.h>
 /*
  * gld_core.c - the bundle's draw path on the standalone kernel client (design section 4).
  *
@@ -472,7 +474,12 @@ static void prefog_vertex(m64_vertex *v)
     (sig)[7] = 0; for ((i) = 0; (i) < 11; (i)++) (sig)[7] = (sig)[7] * 31u + (s)->tex_mip_off[i]; (sig)[8] = (uint32_t)(s)->tex_mip; (sig)[9] = (s)->ci_seed; } while (0)
 /* With RAGE_FBIT_TEXSTREAM a colour-index batch may go on into another single-level texture of the same setup and palette: only the offset (and size) differ, and the state block writes
  * them in place (tools/ragegl/chipx.c: proven for colour-index textures only; other formats still start a new submit). */
-static int m64_tsig_joins(const uint32_t *a, const uint32_t *b) { return a[2] == 2u && b[2] == 2u && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]; }
+/* EXPERIMENT: RAGE_JOIN=1 lets every format join, to prove it on the chip */
+static unsigned long m64_joins, m64_splits, m64_slims, m64_fulls;
+static void m64_join_report(void) { fprintf(stderr, "RAGE_JOIN: joined %lu split %lu, state blocks short %lu full %lu\n", m64_joins, m64_splits, m64_slims, m64_fulls); }
+/* RAGE_AB=1: re-read the switches every time, so one process can draw the same frame both ways */
+static int m64_join_any(void) { static int v = -1, ab; if (v < 0) { ab = getenv("RAGE_AB") != 0; v = getenv("RAGE_JOIN") != 0; if (v || ab) atexit(m64_join_report); } return ab ? getenv("RAGE_JOIN") != 0 : v; }
+static int m64_tsig_joins(const uint32_t *a, const uint32_t *b) { if (m64_join_any() && a[2] == b[2] && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]) { m64_joins++; return 1; } m64_splits++; return a[2] == 2u && b[2] == 2u && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]; }
 /* One triangle through the hardware (the batch, the sampler-change split, the state block). */
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
@@ -501,7 +508,19 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
         __builtin_memcpy(p->tsig, sig, sizeof sig); p->tsig_valid = 1;
     }
     if (p->hw.textured && p->hw.tex_fmt == 2u && p->batch.n == 0) p->dirty |= MACH64_DIRTY_STATE;   /* the kext's palette seed draw (before every colour-index batch) rewrites the draw registers: begin each such batch with the full state */
-    if (p->dirty & MACH64_DIRTY_STATE) { m64_emit_state(&p->batch, &p->hw); p->dirty &= ~MACH64_DIRTY_STATE; }
+    if (p->batch.n == 0) p->emitted_valid = 0;
+    if (p->dirty & MACH64_DIRTY_STATE) {
+        /* Only the texture's address differs from the block this batch already carries: write the address and flush the texture cache, not the whole block.  EXPERIMENT: RAGE_SLIM=1 */
+        static int slim = -1, ab; m64_state was;
+        if (slim < 0) { slim = getenv("RAGE_SLIM") != 0; ab = getenv("RAGE_AB") != 0; }
+        if (ab) slim = getenv("RAGE_SLIM") != 0;
+        if (slim && p->emitted_valid && p->hw.textured && !p->hw.multitex && !p->hw.tex_mip && p->hw.tex_fmt != 2u &&
+            (__builtin_memcpy(&was, &p->emitted, sizeof was), was.tex_0_off = p->hw.tex_0_off, __builtin_memcmp(&was, &p->hw, sizeof was) == 0)) {
+            m64_emit_texoff(&p->batch, &p->hw); m64_slims++;
+        } else { m64_emit_state(&p->batch, &p->hw); m64_fulls++; }
+        __builtin_memcpy(&p->emitted, &p->hw, sizeof p->emitted); p->emitted_valid = 1;
+        p->dirty &= ~MACH64_DIRTY_STATE;
+    }
     p->batch.multitex = p->hw.textured && p->hw.multitex;
     /* Normalise the perspective W so the triangle's largest is 1.0: S,T are raw and the engine computes interp(S*W)/interp(W), so a common scale leaves
      * the result unchanged, but a tiny W (a far-plane 2D background: W = 1/3000) underflows the setup engine's fixed-point range -> black texture. */

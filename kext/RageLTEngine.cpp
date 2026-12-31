@@ -324,10 +324,10 @@ uint32_t g_rage_ci_dbg = 0;      /* debug knob (RAGE_GL_CONFIG key 30, RAGE_DEBU
 
 IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint32_t npairs, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status)
 {
-    uint32_t i, seq, k, bad = 0, stale = 0; IOReturn rc; struct rage_ctx c;
-    *status = 0;
+    uint32_t i, seq, k, bad = 0, stale = 0; IOReturn rc; struct rage_ctx c; struct rage_texuse use;
+    *status = 0; use.n = use.overflow = use.mask = 0;
     if (npairs) {
-        uint32_t t_v = tbl32(), t_v2; int ok_ = rage_batch_ok(pairs, npairs); t_v2 = tbl32(); pf_valid += (t_v2 - t_v) >> 2;
+        uint32_t t_v = tbl32(), t_v2; int ok_ = rage_batch_scan(pairs, npairs, &use); t_v2 = tbl32(); pf_valid += (t_v2 - t_v) >> 2;
         if (!ok_) {                                               /* whole batch dropped */
             fRefused++;
             logEvent(RAGE_EV_BATCH_REFUSED, owner, npairs, pairs ? pairs[0] : 0, pairs ? pairs[1] : 0, fRefused, 0);
@@ -344,7 +344,11 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             if (index > 12u || off == 0xfffffffeu || off == 0xffffffffu) continue;
             if ((off & 7u) || !rage_vram_owns(&fVram, off, index == 12u ? 4096u : 8u, owner)) bad |= 1u << index;
         }
-        for (k = 0; k < npairs; k++) {                             /* texture offsets carried in the stream (RAGE_FBIT_TEXSTREAM): each must be a block of the caller's */
+        for (k = 0; k < use.n; k++) {                              /* texture offsets carried in the stream (RAGE_FBIT_TEXSTREAM): each must be a block of the caller's */
+            uint32_t off = use.off[k];
+            if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << use.idx[k];
+        }
+        if (use.overflow) for (k = 0; k < npairs; k++) {           /* more distinct offsets than the table holds: every write */
             uint32_t reg = pairs[2 * k], off = pairs[2 * k + 1];
             if (reg < MACH64_TEX_0_OFF || reg > MACH64_TEX_0_OFF + 40u) continue;
             if ((off & 7u) || !rage_vram_owns(&fVram, off, 8u, owner)) bad |= 1u << ((reg - MACH64_TEX_0_OFF) >> 2);
@@ -362,7 +366,9 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
         if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) p->tex2_fmt = tfmt2;
         if (!npairs) { IOLockUnlock(fLock); return kIOReturnSuccess; }
         c = *p;                                                    /* the prologue of THIS batch; the stream then moves the offsets on, and a later chunk or batch starts from where it ends */
-        for (k = 0; k < npairs; k++) {
+        for (k = 0; k < use.n; k++) (void)rage_vram_touch(&fVram, use.off[k], owner, fBindClock);
+        for (k = 0; k < 11u; k++) if (use.mask & (1u << k)) { p->tex_off[k] = use.last[k]; p->tex_set |= 1u << k; }   /* the context ends where the stream does */
+        if (use.overflow) for (k = 0; k < npairs; k++) {
             uint32_t reg = pairs[2 * k], index, off = pairs[2 * k + 1];
             if (reg < MACH64_TEX_0_OFF || reg > MACH64_TEX_0_OFF + 40u) continue;
             index = (reg - MACH64_TEX_0_OFF) >> 2;

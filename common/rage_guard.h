@@ -101,4 +101,42 @@ static inline int rage_batch_ok(const uint32_t *pairs, uint32_t npairs)
     return 1;
 }
 
+/* rage_batch_ok plus, in the same pass, what the stream does to the texture offsets: each DISTINCT (register, offset) once (for the ownership check and the age stamp) and
+ * the value each register ends with.  overflow: more distinct ones than the table holds; the caller then walks the pairs itself. */
+#define RAGE_TEXUSE_MAX 128u
+struct rage_texuse {
+    uint32_t n, overflow, mask;              /* mask: bit k = TEX_k_OFF is written */
+    uint32_t last[11];
+    uint32_t off[RAGE_TEXUSE_MAX];
+    uint8_t  idx[RAGE_TEXUSE_MAX], slot[256];   /* slot: hash -> entry number + 1 */
+};
+
+static inline void rage_texuse_add(struct rage_texuse *u, uint32_t index, uint32_t off)
+{
+    uint32_t h;
+    u->last[index] = off; u->mask |= 1u << index;
+    for (h = ((off >> 3) ^ (off >> 11) ^ (index << 4)) & 255u; u->slot[h]; h = (h + 1u) & 255u) {
+        uint32_t e = u->slot[h] - 1u;
+        if (u->off[e] == off && u->idx[e] == index) return;
+    }
+    if (u->n >= RAGE_TEXUSE_MAX) { u->overflow = 1; return; }
+    u->off[u->n] = off; u->idx[u->n] = (uint8_t)index; u->slot[h] = (uint8_t)++u->n;
+}
+
+static inline int rage_batch_scan(const uint32_t *pairs, uint32_t npairs, struct rage_texuse *u)
+{
+    uint32_t i;
+    u->n = u->overflow = u->mask = 0;
+    for (i = 0; i < 256u; i++) u->slot[i] = 0;
+    if (!pairs || npairs == 0 || npairs > RAGE_BATCH_MAX_PAIRS) return 0;
+    if (!rage_plain_ready) rage_plain_build();
+    for (i = 0; i < npairs; i++) {
+        uint32_t reg = pairs[2 * i], val = pairs[2 * i + 1];
+        if (!(reg & 3u) && (reg >> 2) < RAGE_PLAIN_N && rage_plain[reg >> 2]) continue;
+        if (!rage_reg_ok(reg, val)) return 0;
+        if (reg >= MACH64_TEX_0_OFF && reg <= MACH64_TEX_0_OFF + 40u) rage_texuse_add(u, (reg - MACH64_TEX_0_OFF) >> 2, val);
+    }
+    return 1;
+}
+
 #endif

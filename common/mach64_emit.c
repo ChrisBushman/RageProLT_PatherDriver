@@ -31,6 +31,13 @@ void m64_regs(m64_cmdbuf *cb, uint32_t reg, const uint32_t *vals, int n)
     for (i = 0; i < n; i++) cb->buf[cb->n++] = vals[i];
 }
 
+void m64_emit_texoff(m64_cmdbuf *cb, const m64_state *st)
+{
+    m64_reg(cb, MACH64_TEX_0_OFF + ((st->tex_size_pitch & 0xf0) >> 2), st->tex_0_off);
+    m64_reg(cb, MACH64_TEX_CNTL, st->tex_cntl & ~(1u << 23));          /* the flush edge, as in m64_emit_state */
+    m64_reg(cb, MACH64_TEX_CNTL, st->tex_cntl |  (1u << 23));
+}
+
 void m64_emit_state(m64_cmdbuf *cb, const m64_state *st)
 {
     /* Single-register writes are fine for state (proven in mach64_ringtest).

@@ -105,6 +105,8 @@ void m64_regs(m64_cmdbuf *cb, uint32_t reg, const uint32_t *vals, int n);
 
 /* Emit the full state block (order per drm mach64_emit_state + our proven set). */
 void m64_emit_state(m64_cmdbuf *cb, const m64_state *st);
+/* A new texture address for a single-level, single-texture state the batch already carries. */
+void m64_emit_texoff(m64_cmdbuf *cb, const m64_state *st);
 
 /* Emit one vertex into slot n (0,1,2) as a single 7-register packet
  * {S,T,W,SPEC,Z,ARGB,X_Y}; X_Y is last so the setup engine latches the slot. */

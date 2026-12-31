@@ -126,9 +126,43 @@ static void t_vram(void)
     CHECK("vram: all of owner 9 released", rage_vram_alloc(&v, 8, 8, 9, &d) == 0);
 }
 
+static void t_scan(void)          /* rage_batch_scan: same verdict as rage_batch_ok, and the same texture writes as a walk over the pairs */
+{
+    static uint32_t pr[2 * 4096]; static struct rage_texuse u; uint32_t seed = 1, it, i, k, n, badv = 0, baduse = 0, badlast = 0, over = 0;
+    for (it = 0; it < 4000; it++) {
+        uint32_t range = (it & 1) ? 16u : 1000u, refuse = (it % 7) == 0; int ok, ok2;
+        seed = seed * 1103515245u + 12345u; n = 1 + (seed >> 8) % 4000u;
+        for (i = 0; i < n; i++) {
+            seed = seed * 1103515245u + 12345u;
+            if ((seed >> 4) % 5 == 0) { pr[2 * i] = MACH64_TEX_0_OFF + 4u * ((seed >> 9) % 11u); pr[2 * i + 1] = 8u * (1u + (seed >> 14) % range); }
+            else { pr[2 * i] = 0x0240u + 4u * ((seed >> 9) % 40u); pr[2 * i + 1] = seed; }
+        }
+        if (refuse) { k = (seed >> 3) % n; pr[2 * k] = 0x001cu; }
+        ok = rage_batch_ok(pr, n); ok2 = rage_batch_scan(pr, n, &u);
+        if (ok != ok2) badv++;
+        if (!ok2) continue;
+        if (u.overflow) { over++; continue; }
+        {   uint32_t last[11], mask = 0, j, found;
+            for (i = 0; i < n; i++) {
+                if (pr[2 * i] < MACH64_TEX_0_OFF || pr[2 * i] > MACH64_TEX_0_OFF + 40u) continue;
+                k = (pr[2 * i] - MACH64_TEX_0_OFF) >> 2; last[k] = pr[2 * i + 1]; mask |= 1u << k;
+                for (found = 0, j = 0; j < u.n; j++) if (u.off[j] == pr[2 * i + 1] && u.idx[j] == k) found++;
+                if (found != 1) baduse++;
+            }
+            if (mask != u.mask) badlast++;
+            for (k = 0; k < 11; k++) if ((mask & (1u << k)) && u.last[k] != last[k]) badlast++;
+        }
+    }
+    CHECK("scan: verdict equals rage_batch_ok", !badv);
+    CHECK("scan: every texture write listed exactly once", !baduse);
+    CHECK("scan: final offsets and mask", !badlast);
+    CHECK("scan: the table-overflow case was exercised", over > 0);
+}
+
 int main(void)
 {
     t_span(); t_regs(); t_fast_equiv(); t_batch(); t_vram();
+    t_scan();
     printf("guard_test: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
