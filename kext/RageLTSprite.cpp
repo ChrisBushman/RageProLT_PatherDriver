@@ -24,16 +24,9 @@ static void spr_flush(volatile uint8_t *p, uint32_t len)
 /* The stream in command buffer b (ndw dwords, terminator included): wait for the previous one, then start the engine.  As the tail of dmaSubmit. */
 IOReturn RageLTDevice::spriteKick(uint32_t b, uint32_t ndw)
 {
-    uint32_t bytes = 4u * ndw, off, nd = 0, cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus, ringBus = fDmaRingBus + b * 0x4000u; IOReturn rc;
+    uint32_t bytes = 4u * ndw, nd, ringBus = fDmaRingBus + b * 0x4000u; IOReturn rc;
     volatile uint8_t *tab = fDmaRingKva + b * 0x4000u, *w = b ? fDmaCmdKva2 : fDmaCmdKva;
-    for (off = 0; off < bytes; off += 4092u, nd++) {
-        uint32_t len = bytes - off > 4092u ? 4092u : bytes - off;
-        volatile uint8_t *d = tab + 16u * nd;
-        OSWriteLittleInt32((void *)d, 0, MACH64_APERTURE_OFFSET + MACH64_BM_ADDR);
-        OSWriteLittleInt32((void *)d, 4, cmdBus + off);
-        OSWriteLittleInt32((void *)d, 8, len | MACH64_DMA_HOLD_OFFSET | ((off + len >= bytes) ? MACH64_DMA_EOL : 0));
-        OSWriteLittleInt32((void *)d, 12, 0);
-    }
+    nd = cmdTable(tab, b, bytes);
     spr_flush(w, bytes);
     spr_flush(tab, 16u * nd);
     rc = dmaWait(); if (rc) return rc;

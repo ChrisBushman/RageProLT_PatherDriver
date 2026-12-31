@@ -22,6 +22,9 @@ uint32_t g_ch_dw, g_ch_allow, g_ch_starting;
 #define PEND_PAIRS_BIG      40000u       /* one whole P/B picture's MC + blit stream (about 3000-4000 blocks x 7 pairs + blits), so a picture is ONE ring stream and the CPU never waits between its parts */
 #define DMA_CMD_BYTES_BIG   0x50000u     /* 40000 pairs * 8 + prologue + terminator, rounded up to pages (each of the two buffers) */
 static uint32_t dmaCmdBytes = DMA_CMD_BYTES_SMALL, pendCap = PEND_PAIRS_SMALL, pendAlloc = 0;    /* the size actually obtained: big streams when two contiguous 320 KB blocks exist, else the old small ones */
+#define DMA_CMD_BYTES_PAGED 0x1e0000u    /* 480 pages per buffer, wired but NOT contiguous: each page costs two table entries, 960 of the table's 1024 */
+#define DMA_PAGES_MAX       (DMA_CMD_BYTES_PAGED >> 12)
+static uint32_t cmdPages[2][DMA_PAGES_MAX], cmdPaged;                                            /* bus address of every page of the paged buffers */
 #define DMA_RING_BYTES  0xc000u          /* two 16 KB-aligned tables picked inside (physical alignment of the request is not honoured, measured earlier: up to 16 KB lost to alignment) */
 #define DMA_TABLE_STRIDE 0x4000u         /* table b = ring base + b * stride */
 #define DMA_CHUNK       4092u
@@ -44,6 +47,46 @@ static bool cmdPair(IOOptionBits o, uint32_t bytes, IOBufferMemoryDescriptor **p
     return false;
 }
 
+/* two wired, pageable-nowhere command buffers of `bytes` each, any physical layout (all or nothing) */
+static bool cmdPagedPair(uint32_t bytes, IOBufferMemoryDescriptor **pa, IOBufferMemoryDescriptor **pb)
+{
+    IOBufferMemoryDescriptor *m[2] = { 0, 0 }; bool ok = true; uint32_t k, off; int prepared = 0;
+    for (k = 0; k < 2u && ok; k++) {
+        m[k] = IOBufferMemoryDescriptor::withOptions(kIODirectionOutIn, bytes, PAGE_SIZE);
+        ok = m[k] && m[k]->prepare(kIODirectionOutIn) == kIOReturnSuccess;
+        if (ok) prepared++;
+        for (off = 0; ok && off < bytes; off += 4096u) {
+            IOByteCount seg = 0; IOPhysicalAddress p = m[k]->getPhysicalSegment(off, &seg);
+            ok = p && !(p & 4095u) && p < 0x80000000u && seg >= 4096u;
+            cmdPages[k][off >> 12] = (uint32_t)p;
+        }
+        ok = ok && m[k]->getBytesNoCopy();
+    }
+    if (ok) { *pa = m[0]; *pb = m[1]; return true; }
+    for (k = 0; k < 2u; k++) if (m[k]) { if ((int)k < prepared) m[k]->complete(kIODirectionOutIn); m[k]->release(); }
+    return false;
+}
+
+/* The descriptor table of the stream of `bytes` in command buffer b.  No descriptor crosses a page of a paged buffer.  Returns the number of entries. */
+uint32_t RageLTDevice::cmdTable(volatile uint8_t *tab, uint32_t b, uint32_t bytes)
+{
+    uint32_t off = 0, nd = 0, bus = b ? fDmaCmdBus2 : fDmaCmdBus;
+    while (off < bytes) {
+        uint32_t len = bytes - off > DMA_CHUNK ? DMA_CHUNK : bytes - off, addr = bus + off;
+        if (cmdPaged) {
+            if (len > 4096u - (off & 4095u)) len = 4096u - (off & 4095u);
+            addr = cmdPages[b][off >> 12] + (off & 4095u);
+        }
+        volatile uint8_t *d = tab + 16u * nd++;
+        OSWriteLittleInt32((void *)d, 0, MACH64_APERTURE_OFFSET + MACH64_BM_ADDR);
+        OSWriteLittleInt32((void *)d, 4, addr);
+        off += len;
+        OSWriteLittleInt32((void *)d, 8, len | MACH64_DMA_HOLD_OFFSET | ((off >= bytes) ? MACH64_DMA_EOL : 0));
+        OSWriteLittleInt32((void *)d, 12, 0);
+    }
+    return nd;
+}
+
 /* write back + invalidate every cache line of [p, p+len), then order it before the register writes that start the engine */
 static void dmaFlush(volatile uint8_t *p, uint32_t len)
 {
@@ -60,7 +103,9 @@ bool RageLTDevice::dmaInit(void)
     fXferOk = false; fXferUse = false; fXferPending = false; fXferStage = 0; fXferTab = 0; fStageLock = 0;
     bool cmdsReady = false;
     fDmaCmd = fDmaCmd2 = 0; dmaCmdBytes = DMA_CMD_BYTES_SMALL; pendCap = PEND_PAIRS_SMALL;
-    if (cmdPair(o, DMA_CMD_BYTES_BIG, &fDmaCmd, &fDmaCmd2)) { dmaCmdBytes = DMA_CMD_BYTES_BIG; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("big DMA streams: 2 x %u KB, %u pairs\n", (unsigned)(dmaCmdBytes >> 10), (unsigned)pendCap); }
+    cmdPaged = 0;
+    if (cmdPagedPair(DMA_CMD_BYTES_PAGED, &fDmaCmd, &fDmaCmd2)) { cmdPaged = 1; dmaCmdBytes = DMA_CMD_BYTES_PAGED; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("paged DMA streams: 2 x %u KB\n", (unsigned)(dmaCmdBytes >> 10)); }
+    else if (cmdPair(o, DMA_CMD_BYTES_BIG, &fDmaCmd, &fDmaCmd2)) { dmaCmdBytes = DMA_CMD_BYTES_BIG; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("big DMA streams: 2 x %u KB, %u pairs\n", (unsigned)(dmaCmdBytes >> 10), (unsigned)pendCap); }
     else {
         LOG("big DMA streams not available: small streams (%u pairs)\n", (unsigned)pendCap);
         fDmaCmd = IOBufferMemoryDescriptor::withOptions(o, dmaCmdBytes, PAGE_SIZE);
@@ -71,7 +116,7 @@ bool RageLTDevice::dmaInit(void)
     if (!cmdsReady && fDmaCmd2 && fDmaCmd2->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fDmaCmd2->release(); fDmaCmd2 = 0; }
     if ((!cmdsReady && fDmaCmd->prepare(kIODirectionOutIn) != kIOReturnSuccess) || fDmaRing->prepare(kIODirectionOutIn) != kIOReturnSuccess) { dmaFree(); return false; }
     pc = fDmaCmd->getPhysicalSegment(0, &seg);
-    if (seg < dmaCmdBytes) { LOG("command buffer not contiguous\n"); dmaFree(); return false; }
+    if (!cmdPaged && seg < dmaCmdBytes) { LOG("command buffer not contiguous\n"); dmaFree(); return false; }
     pr = fDmaRing->getPhysicalSegment(0, &seg);
     if (seg < DMA_RING_BYTES) { LOG("ring not contiguous\n"); dmaFree(); return false; }
     if (!pc || !pr || pc >= 0x80000000u || pr >= 0x80000000u) { LOG("implausible bus addresses 0x%x 0x%x\n", (unsigned)pc, (unsigned)pr); dmaFree(); return false; }
@@ -83,7 +128,7 @@ bool RageLTDevice::dmaInit(void)
     if (fDmaCmd2) {
         IOPhysicalAddress p2 = fDmaCmd2->getPhysicalSegment(0, &seg);
         fDmaCmdKva2 = (volatile uint8_t *)fDmaCmd2->getBytesNoCopy();
-        if (seg < dmaCmdBytes || !p2 || p2 >= 0x80000000u || !fDmaCmdKva2) { fDmaCmd2->complete(kIODirectionOutIn); fDmaCmd2->release(); fDmaCmd2 = 0; }
+        if ((!cmdPaged && seg < dmaCmdBytes) || !p2 || p2 >= 0x80000000u || !fDmaCmdKva2) { fDmaCmd2->complete(kIODirectionOutIn); fDmaCmd2->release(); fDmaCmd2 = 0; }
         else fDmaCmdBus2 = (uint32_t)p2;
     }
     fDmaCmdBus = (uint32_t)pc;
@@ -330,7 +375,7 @@ IOReturn RageLTDevice::dmaWait(void)
 
 /* pairs already validated by the caller; c = the owner's context (copied under fLock).
  * Order (the established double-buffer engine): build into the buffer the engine is NOT reading -> wait for the stream in flight -> engine idle -> kick. */
-uint32_t RageLTDevice::chCap(void) { return (fDmaCmd2 && dmaCmdBytes == DMA_CMD_BYTES_BIG) ? dmaCmdBytes : 0u; }
+uint32_t RageLTDevice::chCap(void) { return (fDmaCmd2 && dmaCmdBytes >= DMA_CMD_BYTES_BIG) ? dmaCmdBytes : 0u; }
 
 IOReturn RageLTDevice::chStart(void) { IOReturn rc; IOLockLock(fLock); rc = chKick(); IOLockUnlock(fLock); return rc; }
 
@@ -346,14 +391,14 @@ IOReturn RageLTDevice::chKick(void)
 
 IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
 {
-    RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
+    RAGE_PHASE(9); uint32_t n = 0, i, bytes, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
     volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
     if (!chipOK()) return kIOReturnNotReady;
     const bool chain = g_ch_allow && chCap();
     if (!chain || 4u * g_ch_dw + 8u * npairs + 4096u > chCap()) { rc = chKick(); if (rc) return rc; }
     b = fDmaCmd2 ? fDmaCur : 0u; w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
     if (chain) n = g_ch_dw;
-    cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
+    ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
     if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
 #define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
     if (c) { uint32_t pp[64], np = prologuePairs(c, pp), k; for (k = 0; k < np; k++) PUT(pp[2 * k], pp[2 * k + 1]); }      /* c == 0: a kernel-built stream (MC / blit) that carries its own state */
@@ -374,14 +419,7 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
     PUT(MACH64_SRC_CNTL, 0);                                           /* terminator: leaves SRC_CNTL as the PIO path expects */
 #undef PUT
     bytes = 4u * n;
-    for (off = 0; off < bytes; off += DMA_CHUNK, nd++) {
-        uint32_t len = bytes - off > DMA_CHUNK ? DMA_CHUNK : bytes - off;
-        volatile uint8_t *d = tab + 16u * nd;
-        OSWriteLittleInt32((void *)d, 0, MACH64_APERTURE_OFFSET + MACH64_BM_ADDR);
-        OSWriteLittleInt32((void *)d, 4, cmdBus + off);
-        OSWriteLittleInt32((void *)d, 8, len | MACH64_DMA_HOLD_OFFSET | ((off + len >= bytes) ? MACH64_DMA_EOL : 0));
-        OSWriteLittleInt32((void *)d, 12, 0);
-    }
+    nd = cmdTable(tab, b, bytes);
     dmaFlush((volatile uint8_t *)w, bytes);
     dmaFlush(tab, 16u * nd);
     t_b = tbl32();
