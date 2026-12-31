@@ -340,8 +340,12 @@ IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
 IOReturn RageLTDevice::guiWait(bool restore)
 {
     RAGE_PHASE(3); uint32_t spins, idle = 0, end = fDmaEnd;                           /* table end of the stream in flight (set at its kick) */
-    for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
+    /* The bound is on time WITHOUT PROGRESS (the engine's table pointer not moving): a long stream of large draws may take longer than RAGE_WAIT_SPINS as a whole (a
+     * full repaint in one chained stream did, and was reset mid-frame).  `total` still bounds a pointer that keeps moving without ever ending. */
+    uint32_t last = 0xffffffffu, total = 0;
+    for (spins = 0; spins < RAGE_WAIT_SPINS && total < 20u * RAGE_WAIT_SPINS; spins++, total++) {
         uint32_t tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;
+        if (tbl != last) { last = tbl; spins = 0; }
         if (tbl == end && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) { if (++idle >= 8) break; } else idle = 0;
     }
     fGuiPending = false; fDmaPending = fXferPending;
