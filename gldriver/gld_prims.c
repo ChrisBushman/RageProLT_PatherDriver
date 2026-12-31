@@ -734,26 +734,67 @@ void mach64_render_elt_lines(gld_context *ctx, const void *v, uint32_t n)
                            (const void *)(uintptr_t)pa[i+1], fb_h, w);
 }
 
-/* ---- EXPERIMENT: private triangle path, stage 1 (does the driver see GL state changes without a GL draw?) ----------------------------------------------
- * The application gets the address from the environment variable RAGE_PRIV (set when a context installs its dispatch table; absent on any other renderer)
- * and passes screen-space vertices: GL window x,y (y up), window depth 0..1, rhw = 1/w, packed ARGB, u,v.  They are turned into GLEngine-style records and go
- * through the ordinary fan routine, so the drawing is the same code.  Returns 0 if nothing was drawn. */
+/* ---- EXPERIMENT: private triangle path ------------------------------------------------------------------------------------------------------------------
+ * The application gets the address from the environment variable RAGE_PRIV (set when a context installs its dispatch table; absent on any other renderer).
+ * It passes a fan of screen-space vertices, the affine transform to GL window coordinates (X = xf[0]*x + xf[1], Y = xf[2]*y + xf[3]) and the clip rectangle
+ * {x0, y0, x1, y1} in those coordinates (viewport intersected with scissor: GLEngine clips both in software, so this path must).  Depth z is window depth,
+ * rhw = 1/w_clip.  All GL state is taken from the context as for any draw.  Returns 0 if the state needs something this path does not do: draw it with GL. */
 typedef struct { float x, y, z, rhw; uint32_t argb; uint32_t pad; float u, v; } rage_priv_vertex;
+typedef struct { float x, y, z, w, u, v, c[4]; uint32_t argb; } pv_t;          /* window x,y; w = 1/w_clip; c[] only filled when the fan is clipped */
 gld_context *g_priv_ctx;
-static int rage_priv_fan(const rage_priv_vertex *v, int n)
+#define PV_MAXIN 16
+#define PV_MAX (PV_MAXIN + 4)
+
+/* One clip plane (Sutherland-Hodgman): keep sign * (coordinate - limit) >= 0.  Depth is linear on screen; texture coordinates and colour are linear in clip space. */
+static int pv_clip(const pv_t *in, int n, pv_t *out, int axis, float limit, float sign)
 {
-    static unsigned char rec[32 * MACH64_GLIVERTEX_STRIDE] __attribute__((aligned(16))); int i;
-    if (!g_priv_ctx || n < 3 || n > 32) return 0;
-    for (i = 0; i < n; i++) {
-        unsigned char *r = rec + i * MACH64_GLIVERTEX_STRIDE; float w = v[i].rhw;
-#define F(off) (*(float *)(r + (off)))
-        F(GVOFF_X) = v[i].x; F(GVOFF_Y) = v[i].y; F(GVOFF_Z) = 0.0f; F(GVOFF_W) = w; F(0x18) = (2.0f * v[i].z - 1.0f) / w;
-        F(GVOFF_R) = (float)((v[i].argb >> 16) & 255u) / 255.0f; F(GVOFF_G) = (float)((v[i].argb >> 8) & 255u) / 255.0f;
-        F(GVOFF_B) = (float)(v[i].argb & 255u) / 255.0f; F(0x3c) = (float)(v[i].argb >> 24) / 255.0f;
-        F(0x80) = F(0x90) = v[i].u * w; F(0x84) = F(0x94) = v[i].v * w;
-#undef F
+    int i, m = 0;
+    for (i = 0; i < n && m < PV_MAX - 1; i++) {
+        const pv_t *a = &in[i], *b = &in[(i + 1) % n];
+        float da = sign * ((axis ? a->y : a->x) - limit), db = sign * ((axis ? b->y : b->x) - limit);
+        if (da >= 0.0f) out[m++] = *a;
+        if ((da >= 0.0f) != (db >= 0.0f)) {
+            float t = da / (da - db), wa = a->w * (1.0f - t), wb = b->w * t, w = wa + wb, r = 1.0f / w; int k; pv_t *o = &out[m++];
+            o->x = a->x + (b->x - a->x) * t; o->y = a->y + (b->y - a->y) * t; o->z = a->z + (b->z - a->z) * t; o->w = w;
+            if (axis) o->y = limit; else o->x = limit;
+            o->u = (a->u * wa + b->u * wb) * r; o->v = (a->v * wa + b->v * wb) * r;
+            for (k = 0; k < 4; k++) o->c[k] = (a->c[k] * wa + b->c[k] * wb) * r;
+            o->argb = ((uint32_t)(o->c[0] + 0.5f) << 24) | ((uint32_t)(o->c[1] + 0.5f) << 16) | ((uint32_t)(o->c[2] + 0.5f) << 8) | (uint32_t)(o->c[3] + 0.5f);
+        }
     }
-    mach64_render_tri_fan(g_priv_ctx, rec, (uint32_t)n);
+    return m;
+}
+
+static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, const int *clip)
+{
+    gld_context *ctx = g_priv_ctx;
+    pv_t a[PV_MAX], b[PV_MAX], *p = a; m64_vertex mv[PV_MAX]; m64_org fb_h; int i, out = 0; float x0, y0, x1, y1;
+    if (!ctx || n < 3 || n > PV_MAXIN) return 0;
+    mach64_sync_depth_from_gli(ctx);
+    mach64_bind_texture(ctx);
+    if (mach64_fog_on || mach64_fog_cpu || mach64_spec_mode || mach64_env_add || mach64_tex_cube || mach64_flat_on || mach64_tex_vofs[0] != 0x80u || mach64_tex_vofs[1] || mach64_zforce >= 0.0f) return 0;
+    x0 = (float)clip[0]; y0 = (float)clip[1]; x1 = (float)clip[2]; y1 = (float)clip[3];
+    for (i = 0; i < n; i++) {
+        pv_t *o = &a[i];
+        o->x = xf[0] * v[i].x + xf[1]; o->y = xf[2] * v[i].y + xf[3]; o->z = v[i].z; o->w = v[i].rhw > 0.0f ? v[i].rhw : 1.0f; o->u = v[i].u; o->v = v[i].v; o->argb = v[i].argb;
+        out |= (o->x < x0) | (o->x > x1) << 1 | (o->y < y0) << 2 | (o->y > y1) << 3;
+    }
+    if (out) {
+        for (i = 0; i < n; i++) { a[i].c[0] = (float)(a[i].argb >> 24); a[i].c[1] = (float)((a[i].argb >> 16) & 255u); a[i].c[2] = (float)((a[i].argb >> 8) & 255u); a[i].c[3] = (float)(a[i].argb & 255u); }
+        if (out & 1) { n = pv_clip(p, n, p == a ? b : a, 0, x0, 1.0f); p = p == a ? b : a; }
+        if (out & 2) { n = pv_clip(p, n, p == a ? b : a, 0, x1, -1.0f); p = p == a ? b : a; }
+        if (out & 4) { n = pv_clip(p, n, p == a ? b : a, 1, y0, 1.0f); p = p == a ? b : a; }
+        if (out & 8) { n = pv_clip(p, n, p == a ? b : a, 1, y1, -1.0f); p = p == a ? b : a; }
+        if (n < 3) return 1;                                  /* wholly outside: drawn, as nothing */
+    }
+    fb_h = FBH_OF(ctx);
+    for (i = 0; i < n; i++) {
+        m64_vertex *o = &mv[i]; float s = p[i].u * mach64_tex_mscale[0] + mach64_tex_mbias[0], t = p[i].v * mach64_tex_mscale[1] + mach64_tex_mbias[1];
+        mach64_pack_vertex(o, p[i].x + fb_h.ox, fb_h.fh - p[i].y, p[i].z, p[i].w, mach64_black_rgb ? p[i].argb & 0xff000000u : p[i].argb);
+        __builtin_memcpy(&o->s, &s, 4); __builtin_memcpy(&o->t, &t, 4);
+    }
+    /* &p[i] stands in for the GLEngine vertex: emit_tri_rv reads only x, y from it (offsets 0 and 4) */
+    for (i = 2; i < n; i++) emit_tri_rv(ctx, &mv[0], &mv[i - 1], &mv[i], &p[0], &p[i - 1], &p[i]);
     return 1;
 }
 void mach64_priv_publish(gld_context *ctx)

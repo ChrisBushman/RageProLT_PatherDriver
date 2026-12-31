@@ -8,18 +8,20 @@
 #include <OpenGL/gl.h>
 static int W = 640, H = 480; static unsigned char *mem, *rb;
 typedef struct { float x, y, z, rhw; unsigned int argb, pad; float u, v; } V;
-typedef int (*fan_fn)(const V *, int);
-static fan_fn fan; static GLuint T1, T2, T3; static unsigned char img[64 * 64 * 4];
+typedef int (*fan_fn)(const V *, int, const float *, const int *);
+static const float XF[4] = { 1, 0, 1, 0 }; static int CLIP[4] = { 0, 0, 640, 480 }; static float OFF_X, OFF_Y;
+static int fell; static fan_fn fan; static GLuint T1, T2, T3; static unsigned char img[64 * 64 * 4];
 static void image(int k, int n) { int x, y; for (y = 0; y < n; y++) for (x = 0; x < n; x++) { unsigned char *p = img + 4 * (y * n + x); int c = ((x / 8) ^ (y / 8)) & 1; p[0] = k == 0 ? 255 : (k == 1 ? 40 : x * 4); p[1] = c ? 220 : 30; p[2] = k == 1 ? 255 : y * 4; p[3] = c ? 255 : 60; } }
 static void quads(int gl, float dz)
 {
     int q, i;
     for (q = 0; q < 24; q++) {
         V v[4]; float x = 20.125f + (q % 6) * 100, y = 20.125f + (q / 6) * 110   /* off the quarter-pixel boundaries: GLEngine's float transform returns 520 as 519.99 */, w = 90, h = 100;
+        x += OFF_X; y += OFF_Y; w += 0; 
         for (i = 0; i < 4; i++) { int r = i == 1 || i == 2, t = i >= 2; v[i].x = x + r * w; v[i].y = y + t * h; v[i].z = 0.2f + 0.02f * q + dz; v[i].rhw = 1.0f / (1.0f + 0.3f * t);
             v[i].argb = 0xc0000000u | ((r ? 255u : 90u) << 16) | ((t ? 255u : 90u) << 8) | (q * 10u); v[i].pad = 0; v[i].u = r * 1.6f; v[i].v = t * 1.6f; }
         if (gl) { glBegin(GL_TRIANGLE_FAN); for (i = 0; i < 4; i++) { float wc = 1.0f / v[i].rhw; glColor4ub((v[i].argb >> 16) & 255, (v[i].argb >> 8) & 255, v[i].argb & 255, v[i].argb >> 24); glTexCoord2f(v[i].u, v[i].v); glVertex4f(v[i].x * wc, v[i].y * wc, v[i].z * wc, wc); } glEnd(); }
-        else (void)fan(v, 4);
+        else if (!fan(v, 4, XF, CLIP)) fell++;
     }
 }
 static void base_state(void)
@@ -48,7 +50,7 @@ static void change(int c)
     case 15: glShadeModel(GL_FLAT); break;
     }
 }
-static const char *NAME[] = { "none", "bind another texture", "create+upload new texture", "TexSubImage", "TexImage new size", "filter", "tex env", "wrap", "blend", "alpha test", "depth func", "depth mask", "scissor", "colour mask", "texture off", "flat shading" };
+static const char *NAME[] = { "none", "bind another texture", "create+upload new texture", "TexSubImage", "TexImage new size", "filter", "tex env", "wrap", "blend", "alpha test", "depth func", "depth mask", "scissor", "colour mask", "texture off", "flat shading (falls back)", "over left+bottom edges", "over right+top edges" };
 static void textures(void)
 {
     int k; GLuint *t[2]; t[0] = &T1; t[1] = &T2;
@@ -73,21 +75,25 @@ int main(void)
     e = getenv("RAGE_PRIV"); if (!e) { printf("no private path offered\n"); return 2; }
     fan = (fan_fn)(unsigned long)strtoul(e, 0, 10);
     printf("%-28s %14s %22s\n", "state change", "wrong pixels", "after empty Begin/End");
-    for (c = 0; c < 16; c++) {
-        int n[2];
+    for (c = 0; c < 18; c++) {
+        int n[2], nb = 0, nf = 0, big;
         for (poke = 0; poke < 2; poke++) {
-            int px, bad = 0;
+            int px, bad = 0; big = 0; fell = 0;
             textures(); base_state(); glClearColor(0, 0, 0, 1); glClearDepth(0.5); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             quads(1, 0); if (c == 3 || c == 4) glBindTexture(GL_TEXTURE_2D, T1); glFinish();
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            change(c); if (poke) { glBegin(GL_TRIANGLES); glEnd(); }
+            CLIP[0] = CLIP[1] = 0; CLIP[2] = W; CLIP[3] = H; OFF_X = OFF_Y = 0; change(c < 16 ? c : 0);
+            if (c == 12) { CLIP[0] = 50; CLIP[1] = 40; CLIP[2] = 350; CLIP[3] = 290; }
+            if (c == 16) { OFF_X = -37; OFF_Y = -31; } if (c == 17) { OFF_X = 61; OFF_Y = 57; }        /* quads crossing the left/bottom and right/top edges */
+            if (poke) { glBegin(GL_TRIANGLES); glEnd(); }
             quads(0, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, a);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); quads(1, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rb);
-            for (px = 0; px < W * H; px++) if (memcmp(a + 4 * px, rb + 4 * px, 3)) bad++;
-            n[poke] = bad; glDeleteTextures(1, &T1); glDeleteTextures(1, &T2); glDeleteTextures(1, &T3);
+            for (px = 0; px < W * H; px++) if (memcmp(a + 4 * px, rb + 4 * px, 3)) { int k, m = 0; bad++; for (k = 0; k < 3; k++) { int d = abs((int)a[4*px+k] - (int)rb[4*px+k]); if (d > m) m = d; } if (m > 9) big++; }
+            if (!poke && c == 16) { FILE *f = fopen("a.rgba", "wb"); fwrite(a, 4, (size_t)W * H, f); fclose(f); f = fopen("b.rgba", "wb"); fwrite(rb, 4, (size_t)W * H, f); fclose(f); }
+            n[poke] = bad; nb = big; nf = fell; glDeleteTextures(1, &T1); glDeleteTextures(1, &T2); glDeleteTextures(1, &T3);
         }
-        printf("%-28s %14d %22d\n", NAME[c], n[0], n[1]); fails += n[0] != 0;
+        printf("%-28s %14d %22d   (beyond one colour step %d, fans handed back %d)\n", NAME[c], n[0], n[1], nb, nf); fails += n[0] != 0;
     }
-    printf("priv_test: %d of 16 changes differ, glError 0x%x\n", fails, glGetError());
+    printf("priv_test: %d of 18 cases differ, glError 0x%x\n", fails, glGetError());
     return fails != 0;
 }
