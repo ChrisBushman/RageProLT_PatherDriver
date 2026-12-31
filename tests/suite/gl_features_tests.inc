@@ -299,6 +299,11 @@ static void t_s3tc(void)
 }
 
 /* EXT_paletted_texture: colour-index texels expanded through GLEngine's palette (state+0x98 pointer, palette format in state+0x56) at upload */
+/* the rest of a 256-entry RGB8 table as GLEngine describes it (the driver reads all of these: gld_texture.c pal_of_state) */
+static void pal_fields(unsigned char *st)
+{
+    *(uint16_t *)(st + 0x56) = 0x8051; *(uint16_t *)(st + 0x90) = 256; *(uint16_t *)(st + 0x94) = 0x1907; *(uint16_t *)(st + 0x96) = 0x1401;
+}
 static void t_paletted(void)
 {
     static unsigned char idx[16], pal[256 * 3]; unsigned char *st; void *t; int i;
@@ -306,7 +311,7 @@ static void t_paletted(void)
     memset(pal, 0, sizeof pal); pal[0] = 255; pal[4] = 255;                           /* entry 0 red, entry 1 green */
     t = mktex(4, 4, 0x1900, idx, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t + 0x30);
-    *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; *(uint16_t *)(st + 0x56) = 0x8051;
+    *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; pal_fields(st);
     default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(0, 0, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("paletted: index 0 -> palette red, index 1 -> palette green", isclr(px(16, 16), 255, 0, 0) && isclr(px(48, 16), 0, 255, 0));
@@ -333,12 +338,12 @@ static void t_paletted_native(void)
     for (i = 0; i < 256; i++) { idx[i] = (unsigned char)i; pal[i * 3] = (unsigned char)i; pal[i * 3 + 1] = (unsigned char)(255 - i); pal[i * 3 + 2] = (unsigned char)((i * 7) & 255); }
     { unsigned wr = getenv("CI_CLAMP") ? GL_CLAMP_E : GL_REPEAT_; t = mktex(16, 16, 0x1900, idx, (wr << 16) | wr, 0x2600, 0x2600); }
     st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t + 0x30);
-    *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; *(uint16_t *)(st + 0x56) = 0x8051;
+    *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; pal_fields(st);
     if (getenv("CI_REV")) { static unsigned char rv[256]; void *t3; int r; for (i = 0; i < 256; i++) rv[i] = (unsigned char)(255 - i);
-        t3 = mktex(16, 16, 0x1900, rv, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t3 + 0x30); *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; *(uint16_t *)(st + 0x56) = 0x8051;
+        t3 = mktex(16, 16, 0x1900, rv, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t3 + 0x30); *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; pal_fields(st);
         for (r = 0; r < 3; r++) { void *tt = (r == 1) ? t3 : t; default_state(); bindtex(tt, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); printf("    rev draw %d (%s):\n", r, r == 1 ? "reversed" : "normal"); for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf("%c", px(x, y) ? '#' : '.'); printf("\n"); } } }
     if (getenv("CI_TWO")) { static unsigned char rv[256]; void *t3; for (i = 0; i < 256; i++) rv[i] = (unsigned char)(255 - i);
-        t3 = mktex(16, 16, 0x1900, rv, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t3 + 0x30); *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; *(uint16_t *)(st + 0x56) = 0x8051;
+        t3 = mktex(16, 16, 0x1900, rv, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t3 + 0x30); *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal; pal_fields(st);
         default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); bindtex(t3, GL_REPLACE_ENV); tquad(32, 0, 48, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); bindtex(t, GL_REPLACE_ENV); tquad(64, 0, 80, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf("%c", px(x, y) ? '#' : '.'); printf(" "); for (x = 32; x < 48; x++) printf("%c", px(x, y) ? '#' : '.'); printf(" "); for (x = 64; x < 80; x++) printf("%c", px(x, y) ? '#' : '.'); printf("\n"); } }
     if (getenv("CI_FIRST")) { int r, nz; for (r = 0; r < 4; r++) { default_state(); if (getenv("CI_DIRTY") && r) mach64_texture_dirtied(ctx, t); bindtex(t, GL_REPLACE_ENV); suite_sync(); if (!getenv("CI_NOCLEAR") || r == 0) clear_rt(0); tquad(0, 0, 16, 16, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); nz = 0; for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) if (px(x, y)) nz++; if (r == 0) { for (y = 0; y < 16; y++) { for (x = 0; x < 16; x++) printf("%c", px(x, y) ? '#' : '.'); printf("\n"); } } if (getenv("CI_SEEDOFF")) { uint32_t sb[16], k, off = (uint32_t)strtoul(getenv("CI_SEEDOFF"), 0, 0); rgb_readback2(&P->rb, off, sb, 64, 2u); printf("    seed after draw %d:", r); for (k = 0; k < 16; k++) printf(" %08x", sb[k]); printf("\n"); rgb_readback2(&P->rb, off + 2048, sb, 64, 2u); printf("    seed+2048 after draw %d:", r); for (k = 0; k < 16; k++) printf(" %08x", sb[k]); printf("\n"); } fprintf(stderr, "    redraw %d: nonzero %d of 256, (0,0)=%08x (15,15)=%08x\n", r, nz, px(0, 0), px(15, 15)); } }
@@ -378,7 +383,7 @@ static void t_paletted_native(void)
         memset(pal2, 0, sizeof pal2); pal2[0] = 255; pal2[4] = 255; for (k = 2; k < 256; k++) pal2[k * 3 + 2] = 255;     /* 0 red, 1 green, everything else blue */
         t = mktex(4, 4, 0x1900, ix2, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2601, 0x2601);
         st = (unsigned char *)(uintptr_t)*(uint32_t *)((unsigned char *)t + 0x30);
-        *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal2; *(uint16_t *)(st + 0x56) = 0x8051;
+        *(uint32_t *)(st + 0x98) = (uint32_t)(uintptr_t)pal2; pal_fields(st);
         default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
         tquad(0, 0, 128, 128, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         printf("    (CI8 linear: 0x%08x at the texel edge)\n", px(32, 16));
