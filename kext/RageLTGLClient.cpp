@@ -129,7 +129,7 @@ IOReturn RageLTGLClient::userOut(uint32_t addr, const uint8_t *src, uint32_t len
 IOReturn RageLTGLClient::selInfo(uint32_t *gen, uint32_t *features, uint32_t *usableEnd, uint32_t *flags)
 {
     if (!fDev) return kIOReturnNotAttached;
-    *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS | RAGE_FBIT_CI8 | RAGE_FBIT_CIKEY | RAGE_FBIT_TEXSTREAM; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
+    *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS | RAGE_FBIT_CI8 | RAGE_FBIT_CIKEY | RAGE_FBIT_TEXSTREAM | RAGE_FBIT_PACKETS; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
     return kIOReturnSuccess;
 }
 IOReturn RageLTGLClient::selAlloc(uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch)
@@ -188,17 +188,18 @@ IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
 
 IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t fmts, uint32_t epoch, uint32_t *status)
 {
-    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, ntex = (fmts >> 16) & 0xffu, *buf = 0, bytes = npairs * 8u; IOReturn rc = kIOReturnSuccess;
+    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, ntex = (fmts >> 16) & 0xffu, *buf = 0, packets = fmts & RAGE_SUBMIT_PACKETS, bytes = npairs * (packets ? 4u : 8u); IOReturn rc = kIOReturnSuccess;   /* packets: npairs counts dwords */
     *status = 0;
     if (!fDev) return kIOReturnNotAttached;
-    if (ntex > 12u || npairs > RAGE_BATCH_MAX_PAIRS) return kIOReturnBadArgument;
+    if (ntex > 12u || npairs > (packets ? RAGE_PACKET_MAX_DW : RAGE_BATCH_MAX_PAIRS)) return kIOReturnBadArgument;
     if (ntex) { rc = userIn(texAddr, (uint8_t *)tex, ntex * 8u); if (rc != kIOReturnSuccess) return rc; }
     if (npairs) {
         buf = (uint32_t *)IOMalloc(bytes);
         if (!buf) return kIOReturnNoMemory;
         { uint32_t t0 = tbl32(); rc = userIn(addr, (uint8_t *)buf, bytes); pf_user += (tbl32() - t0) >> 2; }
     }
-    if (rc == kIOReturnSuccess) rc = fDev->submitBatchEx(fOwner, buf, npairs, tex, ntex, tfmt, tfmt2, epoch, status);   /* validate + bind + submit under one lock; a refused texture binds and submits nothing */
+    if (rc == kIOReturnSuccess) rc = (packets && npairs) ? fDev->submitPackets(fOwner, buf, npairs, tex, ntex, tfmt, tfmt2, epoch, status)
+                                                          : fDev->submitBatchEx(fOwner, buf, npairs, tex, ntex, tfmt, tfmt2, epoch, status);   /* validate + bind + submit under one lock; a refused texture binds and submits nothing */
     if (buf) IOFree(buf, bytes);
     pf_tex += (tbl32() - t_t) >> 2;
     return rc;

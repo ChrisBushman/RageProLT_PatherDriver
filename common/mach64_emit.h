@@ -29,6 +29,8 @@ typedef struct {
     size_t    cap;    /* capacity in dwords                                */
     size_t    n;      /* dwords written so far                             */
     int       overflow;
+    int       direct;   /* 1 => the buffer is submitted as it is: kernel-owned registers are not written, what the kernel needs from them is noted below */
+    uint32_t  tfmt, tfmt2, have, rec[13]; /* texel formats; texture records (bit k of have: rec[k]; 0..10 TEX_k_OFF, 11 secondary, 12 palette seed) */
     int       multitex; /* 1 => m64_emit_vertex also writes SECONDARY_S/T/W (set by the draw path from m64_state.multitex) */
 } m64_cmdbuf;
 

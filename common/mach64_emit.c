@@ -13,10 +13,18 @@ void m64_cb_init(m64_cmdbuf *cb, uint32_t *storage, size_t cap_dwords)
     cb->n = 0;
     cb->overflow = 0;
     cb->multitex = 0;
+    cb->direct = 0; cb->tfmt = cb->tfmt2 = cb->have = 0;
 }
 
 void m64_reg(m64_cmdbuf *cb, uint32_t reg, uint32_t val)
 {
+    if (cb->direct) {
+        if (reg == MACH64_DP_PIX_WIDTH) { if (val >> 28) cb->tfmt = val >> 28; if ((val >> 4) & 0xfu) cb->tfmt2 = (val >> 4) & 0xfu; return; }
+        if (reg == MACH64_DST_OFF_PITCH || reg == MACH64_Z_OFF_PITCH || reg == MACH64_SC_LEFT_RIGHT || reg == MACH64_SC_TOP_BOTTOM || reg == MACH64_SRC_CNTL) return;
+        if (reg == MACH64_SECONDARY_TEX_OFF) { cb->rec[11] = val; cb->have |= 1u << 11; return; }
+        if (reg == MACH64_CI_SEED_PSEUDO) { if (val) { cb->rec[12] = val; cb->have |= 1u << 12; } return; }
+        if (reg >= MACH64_TEX_0_OFF && reg <= MACH64_TEX_0_OFF + 40u) { uint32_t ix = (reg - MACH64_TEX_0_OFF) >> 2; cb->rec[ix] = val; cb->have |= 1u << ix; if (val == 0xffffffffu) return; }
+    }
     if (cb->n + 2 > cb->cap) { cb->overflow = 1; return; }
     cb->buf[cb->n++] = MACH64_ADRINDEX(reg);   /* count 0 -> 1 register */
     cb->buf[cb->n++] = val;

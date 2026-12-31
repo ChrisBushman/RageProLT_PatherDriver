@@ -216,6 +216,33 @@ int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
     static uint32_t *stage; static size_t stage_cap;                                    /* one growing staging buffer: no malloc/free per flush */
     uint32_t *pairs, np = 0, tfmt = 0, tfmt2 = 0, tex[24], ntex = 0, st = 0, rec[13], have = 0; size_t i = 0; int rc = 0; uint32_t *base, *p; int first = 1;
     if (status) *status = 0;
+    if (cb->direct && b->tex_reclaim) {                                                  /* the stream goes as it is (RAGE_SUBMIT_PACKETS) */
+        const uint32_t *words = cb->buf; uint32_t n = (uint32_t)cb->n, ix, fm; uint64_t t0 = STAT_ON() ? st_now() : 0;
+        if (!n) return 0;
+        for (ix = 0; ix < 13u; ix++) rec[ix] = (cb->have & (1u << ix)) ? (b->nremap ? remap_off(b, cb->rec[ix]) : cb->rec[ix]) : 0u;
+        for (ix = 0; ix < 13u; ix++) if ((cb->have & (1u << ix)) && ntex < 12u) { tex[2 * ntex] = ix; tex[2 * ntex + 1] = rec[ix]; ntex++; }
+        if (b->nremap) {                                                                 /* a replay after a reclaim: a copy with the stream's texture offsets moved */
+            uint32_t j = 0;
+            if (stage_cap < n) { free(stage); stage_cap = n + 4096u; stage = (uint32_t *)malloc(sizeof(uint32_t) * stage_cap); if (!stage) { stage_cap = 0; return -1; } }
+            memcpy(stage, cb->buf, n * 4u);
+            while (j < n) {
+                uint32_t h = stage[j], idx = h & 0x1ffu, cnt = ((h >> 16) & 0x3ffu) + 1u, reg = (idx & 0x100u) ? ((idx & 0xffu) << 2) : (0x400u + (idx << 2));
+                if (cnt == 1u && reg >= MACH64_TEX_0_OFF && reg <= MACH64_TEX_0_OFF + 40u && j + 1u < n) {
+                    uint32_t o = remap_off(b, stage[j + 1u]);
+                    if (o == 0xffffffffu) { stage[j] = MACH64_ADRINDEX(MACH64_PAT_REG0); stage[j + 1u] = 0u; }      /* its texture is gone: a write that changes nothing drawn */
+                    else stage[j + 1u] = o;
+                }
+                j += cnt + 1u;
+            }
+            words = stage;
+        }
+        fm = cb->tfmt | (cb->tfmt2 << 8) | (ntex << 16) | RAGE_SUBMIT_PACKETS;
+        rc = submit_ex(b, (uint32_t)(uintptr_t)words, n, tex, ntex, fm, &st);
+        if (status) *status = st;
+        if (!st) { if (!rc) b->fence++; else b->last_err = rc; }
+        if (t0) { uint64_t n2 = st_now(); g_st_flush_ns += n2 - t0; g_st_nfl++; g_st_pairs += n / 2u; st_report(n2); }
+        return st ? 0 : rc;
+    }
     if (stage_cap < 2u * (cb->n + 1u)) { free(stage); stage_cap = 2u * (cb->n + 1u) + 4096u; stage = (uint32_t *)malloc(sizeof(uint32_t) * stage_cap); if (!stage) { stage_cap = 0; return -1; } }
     pairs = base = stage; if (!rt_ready) rt_build();
     while (i < cb->n) {

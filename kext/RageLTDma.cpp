@@ -327,28 +327,13 @@ IOReturn RageLTDevice::dmaWait(void)
 
 /* pairs already validated by the caller; c = the owner's context (copied under fLock).
  * Order (the established double-buffer engine): build into the buffer the engine is NOT reading -> wait for the stream in flight -> engine idle -> kick. */
-IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
+/* The second half of a submit: terminate the stream of n dwords in the free command buffer, wait for the one in flight and kick.  Caller holds fLock. */
+IOReturn RageLTDevice::dmaFinish(uint32_t n, uint32_t t_a, uint32_t npairs)
 {
-    RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
+    uint32_t bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_b, t_c; IOReturn rc;
     volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
-    if (!chipOK()) return kIOReturnNotReady;
     cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
-    if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
 #define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
-    if (c) { uint32_t pp[64], np = prologuePairs(c, pp), k; for (k = 0; k < np; k++) PUT(pp[2 * k], pp[2 * k + 1]); }      /* c == 0: a kernel-built stream (MC / blit) that carries its own state */
-    /* Consecutive registers (reg, reg+4, ...) leave as ONE packet: the burst form is what latches per-vertex colour into the interpolator (a vertex
-     * written as individual register packets gives flat colour, docs/re-notes/bus-master-ring.md), so a client's {S,T,W,SPEC,Z,ARGB,X_Y} run must stay a run. */
-    for (i = 0; i < npairs; ) {
-        uint32_t reg = pairs[2 * i], run = 1, k;
-        while (i + run < npairs && run < 32u && pairs[2 * (i + run)] == reg + 4u * run && (reg < 0x400u) == (reg + 4u * run < 0x400u)) run++;
-        OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg) | ((run - 1u) << 16)); n++;
-        for (k = 0; k < run; k++) {
-            uint32_t val = pairs[2 * (i + k) + 1];
-            if (c && pairs[2 * (i + k)] == MACH64_Z_CNTL && !c->z_set) val = 0;
-            OSWriteLittleInt32((void *)w, 4u * n, val); n++;
-        }
-        i += run;
-    }
     PUT(MACH64_SRC_CNTL, 0);                                           /* terminator: leaves SRC_CNTL as the PIO path expects */
 #undef PUT
     bytes = 4u * n;
@@ -380,6 +365,41 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
     if (fDmaCmd2) fDmaCur ^= 1u;                                       /* the next stream is built in the twin while this one draws */
     logEvent(RAGE_EV_MARK, 0, 0xd0030000u, bytes, nd, npairs, b);
     return kIOReturnSuccess;
+}
+/* A submit whose body the caller writes itself (packet streams): the kernel's state goes in first; returns the buffer and the dwords used.  Caller holds fLock and calls dmaFinish. */
+uint32_t *RageLTDevice::dmaBegin(const struct rage_ctx *c, uint32_t *used)
+{
+    uint32_t b = fDmaCmd2 ? fDmaCur : 0u, n = 0, pp[64], np, k; uint32_t *w = (uint32_t *)(uintptr_t)(b ? fDmaCmdKva2 : fDmaCmdKva);
+    if (!chipOK() || (!fDmaCmd2 && dmaWait())) return 0;
+    np = prologuePairs(c, pp);
+    for (k = 0; k < np; k++) { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(pp[2 * k])); OSWriteLittleInt32((void *)w, 4u * n + 4u, pp[2 * k + 1]); n += 2; }
+    *used = n;
+    return w;
+}
+IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
+{
+    RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
+    volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
+    if (!chipOK()) return kIOReturnNotReady;
+    cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
+    if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
+#define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
+    if (c) { uint32_t pp[64], np = prologuePairs(c, pp), k; for (k = 0; k < np; k++) PUT(pp[2 * k], pp[2 * k + 1]); }      /* c == 0: a kernel-built stream (MC / blit) that carries its own state */
+    /* Consecutive registers (reg, reg+4, ...) leave as ONE packet: the burst form is what latches per-vertex colour into the interpolator (a vertex
+     * written as individual register packets gives flat colour, docs/re-notes/bus-master-ring.md), so a client's {S,T,W,SPEC,Z,ARGB,X_Y} run must stay a run. */
+    for (i = 0; i < npairs; ) {
+        uint32_t reg = pairs[2 * i], run = 1, k;
+        while (i + run < npairs && run < 32u && pairs[2 * (i + run)] == reg + 4u * run && (reg < 0x400u) == (reg + 4u * run < 0x400u)) run++;
+        OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg) | ((run - 1u) << 16)); n++;
+        for (k = 0; k < run; k++) {
+            uint32_t val = pairs[2 * (i + k) + 1];
+            if (c && pairs[2 * (i + k)] == MACH64_Z_CNTL && !c->z_set) val = 0;
+            OSWriteLittleInt32((void *)w, 4u * n, val); n++;
+        }
+        i += run;
+    }
+#undef PUT
+    return dmaFinish(n, t_a, npairs);
 }
 
 #if RAGE_DEBUG_ENGTEST

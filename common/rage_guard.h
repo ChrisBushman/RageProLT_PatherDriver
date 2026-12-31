@@ -139,4 +139,55 @@ static inline int rage_batch_scan(const uint32_t *pairs, uint32_t npairs, struct
     return 1;
 }
 
+/* store little-endian (the chip's order) */
+static inline void rage_put_le32(uint32_t *p, uint32_t v)
+{
+#if defined(__BIG_ENDIAN__) && defined(__ppc__)
+    __asm__ volatile("stwbrx %1,0,%2" : "=m" (*p) : "r" (v), "r" (p));
+#else
+    *p = v;
+#endif
+}
+
+/* A client's packet stream: header = register index (9 bits) | (count-1) << 16, then the values, all host order.  Each header and value is read ONCE, checked, and written to `out`
+ * (if not null) exactly as checked, so `in` may be memory the client can still change.  Same rules per register as rage_batch_ok; anything else in a header, a run longer than 32,
+ * one that leaves its register block or the stream, refuses the whole stream.  z_ok 0: Z_CNTL is written as 0.  `out` holds ndw dwords. */
+static inline int rage_packets_build(const uint32_t *in, uint32_t ndw, uint32_t *out, int z_ok, struct rage_texuse *u)
+{
+    uint32_t i = 0;
+    u->n = u->overflow = u->mask = 0;
+    { uint32_t k; for (k = 0; k < 256u; k++) u->slot[k] = 0; }
+    if (!in || ndw == 0) return 0;
+    if (!rage_plain_ready) rage_plain_build();
+    while (i < ndw) {
+        uint32_t h = in[i], idx = h & 0x1ffu, cnt = ((h >> 16) & 0x3ffu) + 1u, reg, k;
+        if ((h & ~0x03ff01ffu) || cnt > 32u || (idx & 0xffu) + cnt > 256u || cnt > ndw - i - 1u) return 0;
+        reg = (idx & 0x100u) ? ((idx & 0xffu) << 2) : (0x400u + (idx << 2));
+        if (out) rage_put_le32(out + i, h);
+        i++;
+        for (k = 0; k < cnt; k++, reg += 4u, i++) {
+            uint32_t val = in[i];
+            if (!((reg >> 2) < RAGE_PLAIN_N && rage_plain[reg >> 2])) {
+                if (!rage_reg_ok(reg, val)) return 0;
+                if (reg >= MACH64_TEX_0_OFF && reg <= MACH64_TEX_0_OFF + 40u) rage_texuse_add(u, (reg - MACH64_TEX_0_OFF) >> 2, val);
+            }
+            if (reg == MACH64_Z_CNTL && !z_ok) val = 0;
+            if (out) rage_put_le32(out + i, val);
+        }
+    }
+    return 1;
+}
+
+/* The same stream as {reg,val} pairs, for the paths that need them.  Returns the pair count; 0 when a header runs past the end.  No checking: rage_batch_ok does that. */
+static inline uint32_t rage_packets_to_pairs(const uint32_t *in, uint32_t ndw, uint32_t *pairs, uint32_t cap)
+{
+    uint32_t i = 0, np = 0;
+    while (i < ndw) {
+        uint32_t h = in[i++], idx = h & 0x1ffu, cnt = ((h >> 16) & 0x3ffu) + 1u, k, reg = (idx & 0x100u) ? ((idx & 0xffu) << 2) : (0x400u + (idx << 2));
+        if ((h & ~0x03ff01ffu) || (idx & 0xffu) + cnt > 256u || cnt > ndw - i || cnt > cap - np) return 0;
+        for (k = 0; k < cnt; k++, reg += 4u) { pairs[2u * np] = reg; pairs[2u * np + 1u] = in[i++]; np++; }
+    }
+    return np;
+}
+
 #endif

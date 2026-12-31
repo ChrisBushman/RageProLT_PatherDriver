@@ -221,6 +221,9 @@ public:
     bool         scatterOK(void) const { return fScatterUp && fXferOk && fEngineLive; }
     IOReturn     dmaWait(void);                      /* caller holds fLock */
     IOReturn     dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs);
+    uint32_t    *dmaBegin(const struct rage_ctx *c, uint32_t *used);
+    IOReturn     dmaFinish(uint32_t ndwords, uint32_t t_start, uint32_t npairs);
+    IOReturn     submitPackets(uint32_t owner, const uint32_t *words, uint32_t ndw, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status);
     IOReturn     setTextures(uint32_t owner, const uint32_t *rec, uint32_t n, uint32_t tfmt, uint32_t tfmt2);   /* n {index,offset} records + the two texel formats under one lock (SUBMIT_EX) */
     IOReturn     idleWait(void);                     /* drain DMA, then engine idle: before any CPU/PIO use of the engine or the aperture */
     uint32_t       dmaMinimalTest(uint32_t variant);   /* DEBUG ONLY */

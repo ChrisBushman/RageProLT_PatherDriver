@@ -437,6 +437,65 @@ no_seed:
     return rc;
 }
 
+/* A packet-stream submit (RAGE_SUBMIT_PACKETS): the stream is checked and written to the chip's buffer in one pass, unchanged.  Colour-index batches (palette seeding) and a
+ * machine without bus mastering take the pair path instead. */
+IOReturn RageLTDevice::submitPackets(uint32_t owner, const uint32_t *words, uint32_t ndw, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status)
+{
+    uint32_t k, bad = 0, stale = 0, used = 0, *w, t_a; IOReturn rc; struct rage_ctx n; struct rage_texuse use; bool pairsPath = false;
+    *status = 0;
+    if (!ndw || ndw > RAGE_PACKET_MAX_DW) return kIOReturnBadArgument;
+    if (!fEngineLive || (fModeGen & 1u)) return kIOReturnNotReady;
+    IOLockLock(fLock);
+    {   struct rage_ctx *p = ctxFor(owner, false);
+        if (!p || !p->tgt_bpp) { fDiagNotReady++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnNotReady; }
+        if (epoch != RAGE_EPOCH_ANY && p->epoch != epoch) stale = 1;
+        n = *p;                                                    /* the context as it will be; committed only when the whole stream is accepted */
+        for (k = 0; k < ntex; k++) {
+            uint32_t index = tex[2 * k], off = tex[2 * k + 1];
+            if (index > 12u || off == 0xfffffffeu) continue;
+            if (off != 0xffffffffu && ((off & 7u) || !rage_vram_owns(&fVram, off, index == 12u ? 4096u : 8u, owner))) bad |= 1u << index;
+            if (index == 12u) n.ci_seed = off == 0xffffffffu ? 0u : off;
+            else if (off == 0xffffffffu) n.tex_set &= ~(1u << index);
+            else { n.tex_off[index] = off; n.tex_set |= 1u << index; }
+        }
+        if (tfmt && (tfmt == 3 || tfmt == 4 || tfmt == 2 || tfmt == 6 || tfmt == 7 || tfmt == 8 || tfmt == 9 || tfmt == 11 || tfmt == 12 || tfmt == 15)) n.tex_fmt = tfmt;
+        if (tfmt2 && (tfmt2 == 3 || tfmt2 == 4 || tfmt2 == 6 || tfmt2 == 8 || tfmt2 == 11 || tfmt2 == 12 || tfmt2 == 15)) n.tex2_fmt = tfmt2;
+        if (!dmaActive() || (n.tex_fmt == 2u && n.ci_seed)) pairsPath = true;
+        else {
+            t_a = tbl32();
+            if (!(w = dmaBegin(&n, &used))) { IOLockUnlock(fLock); return kIOReturnTimeout; }
+            if (!rage_packets_build(words, ndw, w + used, n.z_set, &use)) {     /* nothing kicked, nothing committed */
+                fRefused++; logEvent(RAGE_EV_BATCH_REFUSED, owner, ndw, words[0], words[1], fRefused, 0); IOLockUnlock(fLock); return kIOReturnBadArgument;
+            }
+            if (use.overflow) pairsPath = true;
+            else {
+                for (k = 0; k < use.n; k++) if ((use.off[k] & 7u) || !rage_vram_owns(&fVram, use.off[k], 8u, owner)) bad |= 1u << use.idx[k];
+                if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
+                ++fBindClock; { AbsoluteTime bt; clock_get_uptime(&bt); absolutetime_to_nanoseconds(bt, &fLastBindNs); }
+                for (k = 0; k < ntex; k++) if (tex[2 * k] <= 12u && tex[2 * k + 1] != 0xffffffffu && tex[2 * k + 1] != 0xfffffffeu) (void)rage_vram_touch(&fVram, tex[2 * k + 1], owner, fBindClock);
+                for (k = 0; k < use.n; k++) (void)rage_vram_touch(&fVram, use.off[k], owner, fBindClock);
+                for (k = 0; k < 11u; k++) if (use.mask & (1u << k)) { n.tex_off[k] = use.last[k]; n.tex_set |= 1u << k; }
+                *p = n;
+                rage_pal_invalidate();
+                rc = dmaFinish(used + ndw, t_a, ndw / 2u);
+                if (rc == kIOReturnSuccess) ++fFenceSubmitted;
+                IOLockUnlock(fLock);
+                return rc;
+            }
+        }
+    }
+    IOLockUnlock(fLock);
+    if (pairsPath) {
+        uint32_t *pairs = (uint32_t *)IOMalloc(ndw * 8u), np;
+        if (!pairs) return kIOReturnNoMemory;
+        np = rage_packets_to_pairs(words, ndw, pairs, ndw);
+        rc = (np && np <= RAGE_BATCH_MAX_PAIRS) ? submitBatchEx(owner, pairs, np, tex, ntex, tfmt, tfmt2, epoch, status) : kIOReturnBadArgument;
+        IOFree(pairs, ndw * 8u);
+        return rc;
+    }
+    return kIOReturnError;
+}
+
 /* Z clear: the Z buffer is 16 bits per pixel with the target's size and pitch, so it is an RGB565-width solid fill of the bound Z block. */
 IOReturn RageLTDevice::clearZ(uint32_t owner, uint32_t value)
 {
