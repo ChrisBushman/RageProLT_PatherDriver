@@ -71,7 +71,7 @@ static void clear_rt(unsigned argb) { mach64_flush_batch(ctx); rgb_fill(&P->rb, 
 static int g_clear_pending;
 static void default_state(void)
 {
-    g_clear_pending = 1;                     /* each test starts with the app's glClear: the next sync() delivers it through slot 0x04 */
+    g_clear_pending = 1;                     /* each test starts with the app's glClear: the next suite_sync() delivers it through slot 0x04 */
     memset(gli + 0x6200, 0, 0x700);
     memset(gli + 0x63b4, 1, 4);              /* glColorMask all on */
     g32(0x6708, 1);                          /* GL_SMOOTH */
@@ -95,7 +95,7 @@ static unsigned char *VB(int n) { unsigned char *b = calloc((size_t)n, MACH64_GL
 #define VX(b, i) ((b) + (i) * MACH64_GLIVERTEX_STRIDE)
 
 /* push the GL state to the plugin (the STATE flush slot 0x04 syncs depth; the rest is read in the draw path) */
-static void sync(void)
+static void suite_sync(void)
 {
     static uint32_t info[16];
     gldUpdateDispatch(ctx, table, (uint32_t)(uintptr_t)info);
@@ -137,7 +137,7 @@ static void vramdiff_report(const unsigned *before)
 static void t_gouraud(void)
 {
     unsigned *snap = NULL;
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     if (getenv("SUITE_VRAMDIFF")) { unsigned o; snap = malloc(0x7ff000u); for (o = 0; o < 0x7ff000u; o += 4) snap[o / 4] = vrd(o); }
     tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
     if (snap) { vramdiff_report(snap); free(snap); }
@@ -149,7 +149,7 @@ static void t_gouraud(void)
 }
 static void t_flat(void)
 {
-    default_state(); g32(0x6708, 0); sync(); clear_rt(0);
+    default_state(); g32(0x6708, 0); suite_sync(); clear_rt(0);
     tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
     { unsigned c = px(60, 59);
       CHECK("flat: interior is one solid colour (all vertices share a colour)", (ch(c, 16) > 200) + (ch(c, 8) > 200) + (ch(c, 0) > 200) == 1);
@@ -157,7 +157,7 @@ static void t_flat(void)
 }
 static void t_colormask(void)
 {
-    default_state(); memset(gli + 0x63b4, 1, 4); gli[0x63b4] = 0; sync(); clear_rt(0);   /* R masked off */
+    default_state(); memset(gli + 0x63b4, 1, 4); gli[0x63b4] = 0; suite_sync(); clear_rt(0);   /* R masked off */
     tri(20, 16, 0xffffffffu, 110, 44, 0xffffffffu, 50, 116, 0xffffffffu, 0.0f);
     CHECK("colormask: red channel untouched",  ch(px(60, 59), 16) == 0);
     CHECK("colormask: green+blue written",     ch(px(60, 59), 8) > 200 && ch(px(60, 59), 0) > 200);
@@ -166,7 +166,7 @@ static void t_depth(void)
 {
     unsigned c;
     /* glClear(COLOR|DEPTH) happens at each frame's first draw, so both triangles of a case must share ONE frame */
-    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); sync(); g_endframe = 0; clear_rt(0);
+    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); suite_sync(); g_endframe = 0; clear_rt(0);
     tri(20, 16, 0xffff0000u, 140, 16, 0xffff0000u, 80, 130, 0xffff0000u, -0.5f);        /* near red first */
     tri(20, 16, 0xff00ff00u, 140, 16, 0xff00ff00u, 80, 130, 0xff00ff00u,  0.5f);        /* far green, same footprint */
     endframe(); c = px(80, 50); CHECK("depth LESS: near drawn first stays in front", isclr(c, 255, 0, 0));
@@ -174,7 +174,7 @@ static void t_depth(void)
     tri(20, 16, 0xff00ff00u, 140, 16, 0xff00ff00u, 80, 130, 0xff00ff00u,  0.5f);        /* far green first */
     tri(20, 16, 0xffff0000u, 140, 16, 0xffff0000u, 80, 130, 0xffff0000u, -0.5f);        /* near red second */
     endframe(); c = px(80, 50); CHECK("depth LESS: near drawn second overwrites far", isclr(c, 255, 0, 0));
-    default_state(); sync(); clear_rt(0);                                                /* depth OFF, same frame */
+    default_state(); suite_sync(); clear_rt(0);                                                /* depth OFF, same frame */
     tri(20, 16, 0xffff0000u, 140, 16, 0xffff0000u, 80, 130, 0xffff0000u, -0.5f);
     tri(20, 16, 0xff00ff00u, 140, 16, 0xff00ff00u, 80, 130, 0xff00ff00u,  0.5f);
     endframe(); c = px(80, 50); printf("    (depth off pixel 0x%08x)\n", c); CHECK("depth off: last drawn wins", isclr(c, 0, 255, 0));
@@ -183,19 +183,19 @@ static void t_depth(void)
 static void t_blend(void)
 {
     unsigned c;
-    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f); sync();   /* glClearColor(0,0,1,1): blue background, applied by the frame's deferred glClear */
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f); suite_sync();   /* glClearColor(0,0,1,1): blue background, applied by the frame's deferred glClear */
     tri(20, 16, 0x8000ff00u, 140, 16, 0x8000ff00u, 80, 130, 0x8000ff00u, 0.0f);                                       /* green a=0.5 */
     c = px(80, 50); printf("    (blend pixel 0x%08x corner 0x%08x)\n", c, px(3, 3));
     { int gx, gy; for (gy = 8; gy < 140; gy += 20) { printf("    row %3d:", gy); for (gx = 8; gx < 160; gx += 20) printf(" %06x", px(gx, gy) & 0xffffff); printf("\n"); } printf("    batch n=%u tri=%u dirty=%u\n", (unsigned)P->batch.n, P->triangles, P->dirty); { int xx, yy; for (yy = 49; yy <= 51; yy++) { printf("    y%d:", yy); for (xx = 76; xx < 86; xx++) printf(" %04x", px(xx, yy) & 0xffffff); printf("\n"); } } }
     { unsigned al; for (al = 0; al <= 0xff; al += 0x40) { tri(20, 16, (al << 24) | 0xff00u, 140, 16, (al << 24) | 0xff00u, 80, 130, (al << 24) | 0xff00u, 0.0f); printf("    (alpha %02x -> 0x%08x)\n", al, px(80, 50)); } }
     CHECK("blend SRC_ALPHA/ONE_MINUS_SRC_ALPHA: green+blue mix", ch(c, 8) > 90 && ch(c, 8) < 170 && ch(c, 0) > 90 && ch(c, 0) < 170);
-    default_state(); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f); sync();
+    default_state(); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f); suite_sync();
     tri(20, 16, 0x8000ff00u, 140, 16, 0x8000ff00u, 80, 130, 0x8000ff00u, 0.0f);
     c = px(80, 50); CHECK("blend off: opaque green replaces", isclr(c, 0, 255, 0));
 }
 static void t_alphatest(void)
 {
-    default_state(); gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); sync(); clear_rt(0);   /* GL_GREATER 0.5, enabled */
+    default_state(); gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); suite_sync(); clear_rt(0);   /* GL_GREATER 0.5, enabled */
     tri(20, 16, 0x4000ff00u, 140, 16, 0x4000ff00u, 80, 130, 0x4000ff00u, 0.0f);                       /* alpha .25 -> rejected */
     CHECK("alpha test GREATER 0.5: alpha 0.25 rejected", px(80, 50) == 0);
     tri(20, 16, 0xc000ff00u, 140, 16, 0xc000ff00u, 80, 130, 0xc000ff00u, 0.0f);                       /* alpha .75 -> passes */
@@ -206,7 +206,7 @@ static void t_alphatest(void)
 static void t_pixelops(void)
 {
     unsigned char rd[4 * 4 * 4], img[4 * 4 * 4], bm[4]; float rp[3]; int i; unsigned short z2[2];
-    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); sync(); clear_rt(0);      /* depth test + write: the depth plane is only written then */
+    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); suite_sync(); clear_rt(0);      /* depth test + write: the depth plane is only written then */
     tri(20, 16, 0xffff0000u, 140, 16, 0xffff0000u, 80, 130, 0xffff0000u, 0.0f); mach64_flush_batch(ctx); rgb_fence(&P->rb);
     memset(rd, 0, sizeof rd);
     mach64_ctl08(ctx, 80, (int)P->rb.h - 1 - 50, 1, 1, 0x1908u, 0x1401u, rd);       /* GL y = H-1-fb row */
@@ -250,7 +250,7 @@ static int gb_edge(int ax, int ay, int bx, int by, int cx, int cy) { return (bx 
 static void gb_run(int x0, int y0, int x1, int y1, int x2, int y2, const char *nm)
 {
     int px_, py_, bad = 0, n = 0, worst = 0, area = gb_edge(x0, y0, x1, y1, x2, y2);
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     tri(x0, y0, 0xffff0000u, x1, y1, 0xff00ff00u, x2, y2, 0xff0000ffu, 0.0f); mach64_flush_batch(ctx); rgb_fence(&P->rb);
     for (py_ = 0; py_ < H; py_ += 5) for (px_ = 0; px_ < W; px_ += 5) {
         int w0 = gb_edge(x1, y1, x2, y2, px_, py_), w1 = gb_edge(x2, y2, x0, y0, px_, py_), w2 = gb_edge(x0, y0, x1, y1, px_, py_);
@@ -274,7 +274,7 @@ static void t_gourbig(void)
 static void t_prims(void)
 {
     unsigned char *vb; int n;
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     vb = VB(4); V(VX(vb, 0), 20, 20, 0, 0xffffffffu); V(VX(vb, 1), 100, 20, 0, 0xffffffffu); V(VX(vb, 2), 100, 100, 0, 0xffffffffu); V(VX(vb, 3), 20, 100, 0, 0xffffffffu);
     SLOT(0x38)(ctx, vb, 4); endframe();
     CHECK("GL_QUADS: quad interior filled", px(60, 60) != 0 && px(25, 25) != 0 && px(95, 95) != 0);
@@ -290,7 +290,7 @@ static void t_prims(void)
     CHECK("GL_LINES: horizontal line drawn (mid)", px(110, 127) != 0 || px(110, 128) != 0 || px(110, 129) != 0);
     CHECK("GL_LINES: nothing far from the line",   px(110, 60) == 0 && px(110, 200) == 0);
     free(vb);
-    clear_rt(0); gf(GLI_POINT_SIZE_OFF, 5.0f); sync(); vb = VB(1); V(VX(vb, 0), 128, 128, 0, 0xffffffffu);
+    clear_rt(0); gf(GLI_POINT_SIZE_OFF, 5.0f); suite_sync(); vb = VB(1); V(VX(vb, 0), 128, 128, 0, 0xffffffffu);
     SLOT(0x18)(ctx, vb, 1); endframe();
     CHECK("GL_POINTS: size-5 point covers centre", px(128, 128) != 0 || px(127, 127) != 0);
     CHECK("GL_POINTS: point is local", px(128, 140) == 0 && px(100, 128) == 0);
@@ -298,7 +298,7 @@ static void t_prims(void)
 }
 static void t_clear(void)
 {
-    default_state(); sync(); clear_rt(0x12345678u);
+    default_state(); suite_sync(); clear_rt(0x12345678u);
     gf(0x6320, 0.0f); gf(0x6324, 0.5f); gf(0x6328, 1.0f); gf(0x632c, 1.0f);       /* clear colour R,G,B,A */
     mach64_clear_color(ctx); endframe();
     { unsigned c = px(100, 100);
@@ -314,7 +314,7 @@ static void scissor_clear_case(int mode, const char *tag)
     const int bx = 60, by = 70, bw = 80, bh = 40, fh = (int)P->fb_h;
     char nm[128]; unsigned din, dout, sin_, sout; unsigned c;
     typedef int (*fl_fn)(gld_context *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
-    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); sync(); g_endframe = 0;
+    default_state(); g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); suite_sync(); g_endframe = 0;
     gf(0x6320, 0.0f); gf(0x6324, 1.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f);                     /* glClearColor(0, 1, 0, 1) */
     g32(0x6334, 33);                                                                            /* glClearStencil(33) */
     clear_rt(0xffff0000u);                                                                      /* the whole target red */
@@ -403,7 +403,7 @@ static void texreset(void) { g32(0x15748, 0); g32(0x6748, 0); }
 static void t_tex_replace(void)
 {
     unsigned char *d = quadtex(); void *t = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     printf("    (TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
     CHECK("texture REPLACE: top-left texel red",    isclr(px(36, 36), 255, 0, 0));
@@ -412,18 +412,18 @@ static void t_tex_replace(void)
     CHECK("texture REPLACE: bottom-right texel white", isclr(px(132, 132), 255, 255, 255));
     CHECK("texture REPLACE: outside the quad untouched", px(8, 8) == 0 && px(160, 160) == 0);
     /* MODULATE with a half-grey vertex colour: texel * 0.5 */
-    default_state(); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xff808080u);
     printf("    (modulate: red 0x%08x white 0x%08x)\n", px(36, 36), px(132, 132));
     CHECK("texture MODULATE x0.5: white texel -> mid grey", isclr(px(132, 132), 128, 128, 128));
     CHECK("texture MODULATE x0.5: red texel -> dark red",   isclr(px(36, 36), 128, 0, 0));
     /* re-upload: change a texel colour, dirty it, same texobj -> new colour appears */
     memset(d, 0, 4 * 3); { int x, y; for (y = 0; y < 4; y++) for (x = 0; x < 4; x++) { unsigned char *p = d + (y * 8 + x) * 3; p[0] = 255; p[1] = 255; p[2] = 0; } }
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("texture re-upload: modified texel (yellow) shows", isclr(px(36, 36), 255, 255, 0));
     texreset(); mach64_texture_deleted(0, t);
-    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+    default_state(); suite_sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
     CHECK("texture deleted + disabled: plain geometry still draws", ch(px(60, 59), 16) > 200);
 }
 
@@ -433,7 +433,7 @@ static void t_tex_many(void)
 {
     enum { N = 200 };
     static void *tx[N]; static unsigned char *dd[N]; int i, bad = 0, first_bad = -1;
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     for (i = 0; i < N; i++) {
         int x, k; dd[i] = malloc(8 * 8 * 3);
         for (k = 0; k < 64; k++) { dd[i][k * 3] = (unsigned char)(20 + (i * 7) % 200); dd[i][k * 3 + 1] = (unsigned char)(20 + (i * 13) % 200); dd[i][k * 3 + 2] = (unsigned char)(20 + (i * 29) % 200); }
@@ -442,7 +442,7 @@ static void t_tex_many(void)
     }
     for (i = 0; i < N; i++) {
         int cx = 8 + (i % 20) * 12, cy = 8 + (i / 20) * 12;
-        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); suite_sync();
         tquad(cx, cy, cx + 10, cy + 10, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         if (!isclr(px(cx + 5, cy + 5), dd[i][0], dd[i][1], dd[i][2])) { bad++; if (first_bad < 0) first_bad = i; }
     }
@@ -452,14 +452,14 @@ static void t_tex_many(void)
     bad = 0;
     for (i = N - 1; i >= 0; i--) {
         int cx = 8 + (i % 20) * 12, cy = 8 + (i / 20) * 12;
-        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); suite_sync();
         tquad(cx, cy, cx + 10, cy + 10, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         if (!isclr(px(cx + 5, cy + 5), dd[i][0], dd[i][1], dd[i][2])) bad++;
     }
     CHECK("200 live textures: second pass in reverse order", bad == 0);
     texreset();
     for (i = 0; i < N; i++) { mach64_texture_deleted(0, tx[i]); free(dd[i]); }
-    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+    default_state(); suite_sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
     CHECK("200 live textures: after deleting them all, geometry still draws", ch(px(60, 59), 16) > 200);
 }
 
@@ -471,7 +471,7 @@ static void t_tex_then_untextured_batch(void)
     unsigned char *dd = malloc(8 * 8 * 3); void *t; int k, ok = 1; static uint32_t info[16];
     for (k = 0; k < 64; k++) { dd[k * 3] = 200; dd[k * 3 + 1] = 60; dd[k * 3 + 2] = 100; }
     t = mktex(8, 8, 0x1907, dd, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); g_endframe = 0;                       /* no end-of-frame flush between the primitives */
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); g_endframe = 0;                       /* no end-of-frame flush between the primitives */
     tquad(10, 10, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     texreset(); gldUpdateDispatch(ctx, table, (uint32_t)(uintptr_t)info);                     /* untextured state, still the same batch */
     tri(80, 20, 0xff00ff00u, 120, 20, 0xff00ff00u, 100, 60, 0xff00ff00u, 0.0f);
@@ -490,14 +490,14 @@ static void t_tex_many512(void)
 {
     enum { N = 700 };
     static void *tx[N]; static unsigned char *dd[N]; int i, k, bad = 0, first_bad = -1; static const int ord3[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     for (i = 0; i < N; i++) {
         dd[i] = malloc(8 * 8 * 3);
         for (k = 0; k < 64; k++) { dd[i][k * 3] = (unsigned char)(20 + (i * 7) % 200); dd[i][k * 3 + 1] = (unsigned char)(20 + (i * 13) % 200); dd[i][k * 3 + 2] = (unsigned char)(20 + (i * 29) % 200); }
         tx[i] = mktex(8, 8, 0x1907, dd[i], (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     }
     for (i = 0; i < N; i++) {
-        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); suite_sync();
         tquad(20, 20, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         if (!isclr(px(40, 40), dd[i][0], dd[i][1], dd[i][2])) { bad++; if (first_bad < 0) first_bad = i; }
     }
@@ -505,21 +505,21 @@ static void t_tex_many512(void)
     CHECK("700 live textures: every one draws its own image (slot table is a cache)", bad == 0);
     bad = 0;
     for (i = N - 1; i >= 0; i--) {
-        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); suite_sync();
         tquad(20, 20, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         if (!isclr(px(40, 40), dd[i][0], dd[i][1], dd[i][2])) bad++;
     }
     CHECK("700 live textures: second pass in reverse order (every texture evicted at least once)", bad == 0);
     bad = 0;
     for (k = 0; k < 10; k++) { i = ord3[k];
-        default_state(); bindtex(tx[i], GL_REPLACE_ENV); sync();
+        default_state(); bindtex(tx[i], GL_REPLACE_ENV); suite_sync();
         tquad(20, 20, 60, 60, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         if (!isclr(px(40, 40), dd[i][0], dd[i][1], dd[i][2])) bad++;
     }
     CHECK("700 live textures: the oldest ten still draw their own image", bad == 0);
     texreset();
     for (i = 0; i < N; i++) { mach64_texture_deleted(0, tx[i]); free(dd[i]); }
-    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+    default_state(); suite_sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
     CHECK("700 live textures: after deleting them all, geometry still draws", ch(px(60, 59), 16) > 200);
 }
 
@@ -551,7 +551,7 @@ static void t_multitex(void)
     unsigned char *da = quadtex(), *db = halftex();
     void *ta = mktex(8, 8, 0x1907, da, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600), *tb = mktex(8, 8, 0x1907, db, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     /* 1. unit 0 = quadrant texture (REPLACE), unit 1 = half-grey texture (MODULATE): result = A * B; top quadrants unchanged, bottom halved */
-    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
     printf("    (TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
     CHECK("multitex: top-left = red x white", isclr_mt(px(36, 36), 255, 0, 0));
@@ -559,22 +559,22 @@ static void t_multitex(void)
     CHECK("multitex: bottom-left = blue x half grey", isclr_mt(px(36, 132), 0, 0, 128));
     CHECK("multitex: bottom-right = white x half grey", isclr_mt(px(132, 132), 128, 128, 128));
     /* 2. unit 1 coordinates are independent: flip t on unit 1 -> the grey half moves to the TOP */
-    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 1, 1, 0, 0xffffffffu);
     CHECK("multitex: unit-1 t flipped: top-left = red x half grey", isclr_mt(px(36, 36), 128, 0, 0));
     CHECK("multitex: unit-1 t flipped: bottom-left = blue x white", isclr_mt(px(36, 132), 0, 0, 255));
     /* 3. unit 1 disabled again: single-texture path, nothing halved */
-    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
     CHECK("multitex off: bottom-left stays full blue", isclr_mt(px(36, 132), 0, 0, 255));
     /* 4. only unit 1 enabled: it becomes the primary map, with ITS coordinates (the half-grey pattern, REPLACE) */
-    default_state(); texreset1(); texreset(); bindtex1(tb, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); texreset1(); texreset(); bindtex1(tb, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad2(20, 20, 148, 148, 0, 1, 1, 0, 0, 0, 1, 1, 0xffffffffu);
     CHECK("unit 1 only: top half = white (unit-1 coordinates used)", isclr_mt(px(36, 36), 255, 255, 255));
     CHECK("unit 1 only: bottom half = half grey", isclr_mt(px(36, 132), 128, 128, 128));
     /* 5. back to a clean single-texture state: plain geometry still draws, no stale composite */
     texreset1(); texreset(); mach64_texture_deleted(0, ta); mach64_texture_deleted(0, tb);
-    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+    default_state(); suite_sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
     CHECK("multitex deleted: plain geometry still draws", ch(px(60, 59), 16) > 200);
     free(da); free(db);
 }
@@ -588,7 +588,7 @@ static void t_multitex_mask(void)
     tc = mktex(8, 8, 0x1907, rgb, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     tm = mktex(8, 8, 0x1906, m, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     default_state(); texreset1(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
-    bindtex(tc, GL_REPLACE_ENV); bindtex1(tm, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+    bindtex(tc, GL_REPLACE_ENV); bindtex1(tm, GL_MODULATE_ENV); suite_sync(); clear_rt(0x000000ffu);
     tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
     l = px(36, 84); r = px(132, 84);
     printf("    (mask: left 0x%08x (expect blue), right 0x%08x (expect green))\n", l, r);
@@ -599,7 +599,7 @@ static void t_multitex_mask(void)
         static unsigned char rgb2[8 * 8 * 3]; void *t2;
         for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = rgb2 + (y * 8 + x) * 3; p[0] = 0; p[1] = 255; p[2] = 0; }
         t2 = mktex(8, 8, 0x1907, rgb2, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-        default_state(); texreset1(); bindtex(t2, GL_REPLACE_ENV); bindtex1(tm, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+        default_state(); texreset1(); bindtex(t2, GL_REPLACE_ENV); bindtex1(tm, GL_MODULATE_ENV); suite_sync(); clear_rt(0x000000ffu);
         tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
         l = px(36, 84); r = px(132, 84);
         printf("    (blend off, RGB + mask: left 0x%08x right 0x%08x)\n", l, r);
@@ -612,7 +612,7 @@ static void t_multitex_mask(void)
         tcl = mktex(128, 128, 0x1907, rgbL, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
         tml = mktex(128, 128, 0x1906, mL, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
         default_state(); texreset1(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
-        bindtex(tcl, GL_REPLACE_ENV); bindtex1(tml, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+        bindtex(tcl, GL_REPLACE_ENV); bindtex1(tml, GL_MODULATE_ENV); suite_sync(); clear_rt(0x000000ffu);
         tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
         l = px(30, 84); r = px(138, 84);
         printf("    (LINEAR 128x128: left 0x%08x (expect blue) right 0x%08x (expect 200,100,50))\n", l, r);
@@ -626,7 +626,7 @@ static void t_multitex_mask(void)
         tcp = mktex(128, 128, 0x1907, rgbP, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
         tmp2 = mktex(128, 128, 0x1906, mP, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
         default_state(); texreset1(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0001u << 16) | 0x0303u);
-        bindtex(tcp, 0x8570u); bindtex1(tmp2, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+        bindtex(tcp, 0x8570u); bindtex1(tmp2, GL_MODULATE_ENV); suite_sync(); clear_rt(0x000000ffu);
         tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
         l = px(30, 84); r = px(138, 84);
         printf("    (premultiplied COMBINE: left 0x%08x (expect blue) right 0x%08x (expect 200,100,50))\n", l, r);
@@ -644,7 +644,7 @@ static void t_multitex_min(void)
         unsigned filt = pass ? 0x2601u : 0x2600u; unsigned char *da = malloc(128 * 128 * 3), *db = malloc(128 * 128 * 3); int i; void *ta, *tb;
         for (i = 0; i < 128 * 128 * 3; i++) { da[i] = (unsigned char)(200 + (i % 3)); db[i] = (unsigned char)(255 - (i / 384)); }
         ta = mktex(128, 128, 0x1907, da, (GL_REPEAT_ << 16) | GL_REPEAT_, filt, filt); tb = mktex(128, 128, 0x1907, db, (GL_REPEAT_ << 16) | GL_REPEAT_, filt, filt);
-        default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); sync(); clear_rt(0);
+        default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
         tquad2(4, 4, 8, 8, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu); tquad2(4, 4, 8, 8, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
         tquad2(4, 4, 8, 8, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);            /* throwaway: the first draw after a large upload is dropped (also without multitexture) */
         tquad2(60, 40, 188, 168, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);      /* 1:1 */
@@ -673,21 +673,21 @@ static void t_specular(void)
     unsigned char *d = malloc(8 * 8 * 3); void *t;
     memset(d, 64, 8 * 8 * 3); t = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     /* textured, MODULATE with a white vertex colour: texel 64, specular 100/255 added after texturing -> ~164 */
-    default_state(); g32(0x6380, 1); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); g32(0x6380, 1); bindtex(t, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     tquad_spec(20, 20, 148, 148, 0xffffffffu, 100.0f / 255, 100.0f / 255, 100.0f / 255, 1);
     printf("    (textured+specular 0x%08x)\n", px(80, 80));
     CHECK("specular: textured pixel = texel + specular", isclr(px(80, 80), 164, 164, 164));
     /* same draw with the light-model flag off: no specular */
-    default_state(); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     tquad_spec(20, 20, 148, 148, 0xffffffffu, 100.0f / 255, 100.0f / 255, 100.0f / 255, 1);
     CHECK("specular off: textured pixel = texel only", isclr(px(80, 80), 64, 64, 64));
     /* untextured: the secondary colour is folded into the primary colour */
     texreset(); mach64_texture_deleted(0, t);
-    default_state(); g32(0x6380, 1); sync(); clear_rt(0);
+    default_state(); g32(0x6380, 1); suite_sync(); clear_rt(0);
     tquad_spec(20, 20, 148, 148, 0xff404040u, 32.0f / 255, 32.0f / 255, 32.0f / 255, 0);
     printf("    (untextured+specular 0x%08x)\n", px(80, 80));
     CHECK("specular: untextured pixel = colour + specular", isclr(px(80, 80), 96, 96, 96));
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     CHECK("specular: state cleared afterwards (no flag, plain draw)", 1);
     free(d);
 }
@@ -715,7 +715,7 @@ static void t_texfmt(void)
     unsigned short *d; void *t;
     /* RGB 5_6_5 native: red, green, blue, white */
     d = quad16(0xf800, 0x07e0, 0x001f, 0xffff); t = mktex_typed(8, 8, 0x1907, 0x8363, d);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
     printf("    (565: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
     CHECK("RGB565 texture: red",   isclr(px(36, 36), 255, 0, 0));
     CHECK("RGB565 texture: green", isclr(px(132, 36), 0, 255, 0));
@@ -724,7 +724,7 @@ static void t_texfmt(void)
     texreset(); mach64_texture_deleted(0, t); free(d);
     /* RGBA 4_4_4_4 native (R15..12 G B A3..0): opaque red, opaque green, opaque blue, 0x8 alpha white (blend off: alpha ignored -> white) */
     d = quad16(0xf00f, 0x0f0f, 0x00ff, 0xffff); t = mktex_typed(8, 8, 0x1908, 0x8033, d);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
     printf("    (4444: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
     CHECK("RGBA4444 texture: red",   isclr(px(36, 36), 255, 0, 0));
     CHECK("RGBA4444 texture: green", isclr(px(132, 36), 0, 255, 0));
@@ -732,7 +732,7 @@ static void t_texfmt(void)
     texreset(); mach64_texture_deleted(0, t); free(d);
     /* RGB 5_5_5_1 native (R15..11 G B A0) */
     d = quad16(0xf801, 0x07c1, 0x003f, 0xffff); t = mktex_typed(8, 8, 0x1908, 0x8034, d);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
     printf("    (5551: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
     CHECK("RGB5_A1 texture: red",   isclr(px(36, 36), 255, 0, 0));
     CHECK("RGB5_A1 texture: green", isclr(px(132, 36), 0, 255, 0));
@@ -741,7 +741,7 @@ static void t_texfmt(void)
     /* an 8-bit RGB source forced to 16-bit storage (what a heap-full fallback does): colours survive 565 truncation */
     setenv("MACH64_TEX16", "1", 1);
     { unsigned char *q = quadtex(); t = mktex(8, 8, 0x1907, q, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-      default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+      default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
       printf("    (RGB8->565: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
       CHECK("RGB8 stored as 16-bit: red", isclr(px(36, 36), 255, 0, 0));
       CHECK("RGB8 stored as 16-bit: green", isclr(px(132, 36), 0, 255, 0));
@@ -750,7 +750,7 @@ static void t_texfmt(void)
     unsetenv("MACH64_TEX16");
     /* back to ARGB8888: the datatype nibble must be restored */
     { unsigned char *q = quadtex(); t = mktex(8, 8, 0x1907, q, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-      default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+      default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
       CHECK("ARGB8888 texture after 16-bit ones: colours exact", isclr(px(36, 36), 255, 0, 0) && isclr(px(132, 36), 0, 255, 0));
       texreset(); mach64_texture_deleted(0, t); free(q); }
 }
@@ -765,7 +765,7 @@ static void t_texfmt_fallback(void)
     }
     for (k = 0; k < 24; k++) {
         unsigned c; int q = k % 12;
-        default_state(); bindtex(tx[q], GL_REPLACE_ENV); sync(); clear_rt(0);
+        default_state(); bindtex(tx[q], GL_REPLACE_ENV); suite_sync(); clear_rt(0);
         tquad(4, 4, 20, 20, 0, 0, 1, 1, 0xffffffffu); tquad(30, 30, 130, 130, 0, 0, 1, 1, 0xffffffffu);
         c = px(80, 80);
         if (isclr(c, 40 + q * 16, 200, 255 - q * 16)) ok++; else printf("    pass-draw %d (texture %d): got 0x%08x want rgb(%d,200,%d)\n", k, q, c, 40 + q * 16, 255 - q * 16);
@@ -778,7 +778,7 @@ static void t_texfmt_mt(void)
     unsigned char *da = quadtex(); unsigned short *d16 = malloc(8 * 8 * 2); int i; void *ta, *tb;
     for (i = 0; i < 64; i++) d16[i] = (i < 32) ? 0xffff : 0x8410;              /* white top half, mid grey bottom half (565 0x8410 = 132,130,132) */
     ta = mktex(8, 8, 0x1907, da, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); tb = mktex_typed(8, 8, 0x1907, 0x8363, d16);
-    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); texreset1(); bindtex(ta, GL_REPLACE_ENV); bindtex1(tb, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     tquad2(20, 20, 148, 148, 0, 0, 1, 1, 0, 0, 1, 1, 0xffffffffu);
     printf("    (TL 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(36, 132), px(132, 132));
     CHECK("multitex, 16-bit secondary: top = primary colour", isclr_mt(px(36, 36), 255, 0, 0));
@@ -801,7 +801,7 @@ static void t_texfmt8(void)
     for (k = 0; k < 2; k++) {
         if (k) setenv("MACH64_TEX_NOY8", "1", 1); else unsetenv("MACH64_TEX_NOY8");
         t = mktex_typed(8, 8, 0x1909, 0x1401, lum);
-        default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+        default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
         printf("    (%s luminance: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", k ? "ARGB8888" : "Y8", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
         CHECK(k ? "luminance (ARGB8888 path): quadrant greys" : "luminance Y8: quadrant greys 255/128/64/0",
               isclr(px(36, 36), 255, 255, 255) && isclr(px(132, 36), 128, 128, 128) && isclr(px(36, 132), 64, 64, 64) && isclr(px(132, 132), 0, 0, 0));
@@ -812,7 +812,7 @@ static void t_texfmt8(void)
         unsigned char c332[64]; static const unsigned char cv[4] = { 0xE0, 0x1C, 0x03, 0xFF };
         for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) c332[y * 8 + x] = cv[(y < 4 ? 0 : 2) + (x < 4 ? 0 : 1)];
         t = mktex_typed(8, 8, 0x1907, 0x8032, c332);
-        default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+        default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
         printf("    (RGB332: TL 0x%08x TR 0x%08x BL 0x%08x BR 0x%08x)\n", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
         CHECK("RGB332 texture: red",   isclr(px(36, 36), 255, 0, 0));
         CHECK("RGB332 texture: green", isclr(px(132, 36), 0, 255, 0));
@@ -832,7 +832,7 @@ static void t_texfmt8(void)
               else        { yuv[y * 8 + x] = (unsigned short)((cb << 8) | q); yuv[y * 8 + x + 1] = (unsigned short)((cr << 8) | q); } }       /* REV: Cb Y0 Cr Y1 */
         }
         t = mktex_typed(8, 8, 0x85B9, k ? 0x85BB : 0x85BA, yuv);
-        default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
+        default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0); tquad(20, 20, 148, 148, 0, 0, 1, 1, 0xffffffffu);
         printf("    (YCbCr %s: TL 0x%08x TR 0x%08x BL 0x%08x chroma-probe BR 0x%08x)\n", k ? "REV" : "8_8", px(36, 36), px(132, 36), px(36, 132), px(132, 132));
         CHECK(k ? "YCbCr 422 (REV): luma ordering bright > mid > dark" : "YCbCr 422 (8_8): luma ordering bright > mid > dark",
               ch(px(36, 36), 8) > ch(px(132, 36), 8) + 20 && ch(px(132, 36), 8) > ch(px(36, 132), 8) + 20);
@@ -850,7 +850,7 @@ static void t_dstalpha(void)
 {
     unsigned c;
     /* blue background with destination alpha 0x80; blend SRC=DST_ALPHA, DST=ONE_MINUS_DST_ALPHA of an opaque green triangle */
-    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0304u << 16) | 0x0305u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 0.5f); sync();
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0304u << 16) | 0x0305u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 0.5f); suite_sync();
     tri(20, 16, 0xff00ff00u, 140, 16, 0xff00ff00u, 80, 130, 0xff00ff00u, 0.0f);
     printf("    (background after glClear A=0.5: 0x%08x)\n", px(5, 5));
     if (P->rb.bpp == 4u) {                      /* 32 bpp: glReadPixels returns the stored destination alpha (not a constant 1.0) */
@@ -864,11 +864,11 @@ static void t_dstalpha(void)
      * blending has no Ad to use.  The Ad=0 case below still verifies the dst-kept behaviour. */
     (void)c;
     /* Ad = 0 background: SRC=DST_ALPHA gives nothing from the source, DST=ONE_MINUS_DST_ALPHA keeps dst*1 */
-    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0304u << 16) | 0x0305u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 0.0f); sync();
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0304u << 16) | 0x0305u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 0.0f); suite_sync();
     tri(20, 16, 0xff00ff00u, 140, 16, 0xff00ff00u, 80, 130, 0xff00ff00u, 0.0f);
     c = px(80, 50); CHECK("dst-alpha blend with Ad=0: source contributes nothing, dst kept", ch(c, 8) < 20 && ch(c, 0) > 230);
     /* alpha-only write: colour mask R,G,B off, A on -> the destination alpha changes, colour does not */
-    default_state(); memset(gli + 0x63b4, 0, 4); gli[0x63b7] = 1; gf(0x6320, 32.0f/255); gf(0x6324, 48.0f/255); gf(0x6328, 64.0f/255); gf(0x632c, 0.0f); sync();
+    default_state(); memset(gli + 0x63b4, 0, 4); gli[0x63b7] = 1; gf(0x6320, 32.0f/255); gf(0x6324, 48.0f/255); gf(0x6328, 64.0f/255); gf(0x632c, 0.0f); suite_sync();
     tri(20, 16, 0xffffffffu, 140, 16, 0xffffffffu, 80, 130, 0xffffffffu, 0.0f);
     c = px(80, 50); printf("    (alpha-only write: 0x%08x)\n", c);
     CHECK("alpha-only colour mask: alpha channel written, colour untouched", ch(c, 24) > 200 && isclr(c, 32, 48, 64));
@@ -881,7 +881,7 @@ static double cliff_run(int tw, float s1, const char *label, unsigned filt)
     unsigned char *d = calloc(1, (size_t)tw * 128 * 3); void *t; int k, n = 6; double t0, ms; int i;
     for (i = 0; i < tw * 128; i++) { d[i * 3] = (unsigned char)(i * 7); d[i * 3 + 1] = (unsigned char)(i * 3); d[i * 3 + 2] = (unsigned char)(i >> 3); }
     t = mktex(tw, 128, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, filt, filt);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(0, 0, 256, 192, 0.0f, 0.0f, s1, 0.75f, 0xffffffffu); (void)px(10, 10);                    /* warm up: upload at first bind */
     t0 = now_s(); for (k = 0; k < n; k++) tquad(0, 0, 256, 192, 0.0f, 0.0f, s1, 0.75f, 0xffffffffu); (void)px(10, 10);
     ms = (now_s() - t0) * 1000.0 / n;
@@ -901,7 +901,7 @@ static void t_cliff(void)
 static double texperf_run(void *t, unsigned minmag, int frames)
 {
     int n; double t0;
-    default_state(); bindtex(t, GL_REPLACE_ENV); (void)minmag; sync();
+    default_state(); bindtex(t, GL_REPLACE_ENV); (void)minmag; suite_sync();
     (void)0;
     tquad(20, 20, 220, 220, 0, 0, 1, 1, 0xffffffffu);                      /* warm up (upload happens at first bind) */
     g_endframe = 0; t0 = now_s();
@@ -927,7 +927,7 @@ static void upscale_ref(const unsigned char *src, int sw, int sh, int dw, int dh
 static void upscale_case(const char *label, void *tex, float s1, float t1, const unsigned char *src, int sw, int sh, int dw, int dh)
 {
     int x, y, n = 0, maxe = 0, big = 0, r, g, b, e; double sum = 0, t0, rate; int f, k;
-    default_state(); bindtex(tex, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tex, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     { unsigned char *vb = VB(1); free(vb); }
     /* texcoords 0..s1 / 0..t1 across the destination; LINEAR min+mag set by mktex caller */
     tquad(0, 0, dw, dh, 0.0f, 0.0f, s1, t1, 0xffffffffu);
@@ -960,18 +960,18 @@ static void t_tex_alpha(void)
     t = mktex(8, 8, 0x1908, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
     gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f);       /* blue background */
-    bindtex(t, GL_REPLACE_ENV); sync();
+    bindtex(t, GL_REPLACE_ENV); suite_sync();
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     l = px(36, 84); r = px(132, 84);
     printf("    (RGBA blend: transparent half 0x%08x opaque half 0x%08x)\n", l, r);
     { unsigned xx; printf("    (row y=84:"); for (xx = 24; xx < 148; xx += 12) printf(" %06x", px(xx, 84) & 0xffffff); printf(")\n"); }
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0x000000ffu);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0x000000ffu);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     printf("    (no blend over blue: left 0x%08x right 0x%08x)\n", px(36, 84), px(132, 84));
     CHECK("RGBA texture + blend: transparent texel shows the background", isclr(l, 0, 0, 255));
     CHECK("RGBA texture + blend: opaque texel shows the texture",        isclr(r, 0, 255, 0));
     /* alpha test instead of blend */
-    default_state(); gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("RGBA texture + alpha test: transparent texel rejected", px(36, 84) == 0);
     CHECK("RGBA texture + alpha test: opaque texel kept",         isclr(px(132, 84), 0, 255, 0));
@@ -981,14 +981,14 @@ static void t_tex_wrap(void)
 {
     unsigned char *d = quadtex(); void *tr, *tc;
     tr = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-    default_state(); bindtex(tr, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tr, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 2.0f, 1.0f, 0xffffffffu);                 /* s runs 0..2: the image repeats twice across the quad */
     printf("    (repeat: 0x%08x 0x%08x 0x%08x 0x%08x)\n", px(28, 36), px(60, 36), px(92, 36), px(124, 36));
     CHECK("wrap REPEAT: first copy red then green",   isclr(px(28, 36), 255, 0, 0) && isclr(px(60, 36), 0, 255, 0));
     CHECK("wrap REPEAT: second copy repeats red",     isclr(px(92, 36), 255, 0, 0) && isclr(px(124, 36), 0, 255, 0));
     texreset(); mach64_texture_deleted(0, tr);
     tc = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
-    default_state(); bindtex(tc, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tc, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 2.0f, 1.0f, 0xffffffffu);
     printf("    (clamp: 0x%08x 0x%08x 0x%08x 0x%08x)\n", px(28, 36), px(60, 36), px(92, 36), px(124, 36));
     CHECK("wrap CLAMP: first copy as normal",         isclr(px(28, 36), 255, 0, 0) && isclr(px(60, 36), 0, 255, 0));
@@ -1008,7 +1008,7 @@ static void t_tex_base_format(void)
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 4; p[0] = 0; p[1] = 255; p[2] = 0; p[3] = 0; }       /* RGBA green, alpha 0 everywhere */
     g_tex_base = 0x1907u; t = mktex(8, 8, 0x1908, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); g_tex_base = 0;
     default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
-    bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0x000000ffu);
+    bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0x000000ffu);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     l = px(84, 84);
     printf("    (RGB internal format, RGBA client data with alpha 0, blend on over blue: 0x%08x)\n", l);
@@ -1016,7 +1016,7 @@ static void t_tex_base_format(void)
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = h + (y * 8 + x) * 2; p[0] = 0x22; p[1] = 0x17; }           /* big-endian 0x2217: bit 15 clear, R 8 G 16 B 23 (1_5_5_5_REV) */
     g_tex_base = 0x1907u; g_tex_type = 0x8366u; t = mktex(8, 8, 0x80E1, h, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600); g_tex_base = 0; g_tex_type = 0;
     default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
-    bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0x00ff0000u);
+    bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0x00ff0000u);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     c = px(84, 84);
     printf("    (BGRA / UNSIGNED_SHORT_1_5_5_5_REV 0x2217, RGB base format, blend on over red: 0x%08x, expect about 42,86,bd)\n", c);
@@ -1029,7 +1029,7 @@ static void t_tex_alpha_only(void)
     static unsigned char d[8 * 8]; int x, y; void *t; unsigned c;
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) d[y * 8 + x] = 255;
     t = mktex(8, 8, 0x1906, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-    default_state(); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0x000000ffu);
+    default_state(); bindtex(t, GL_MODULATE_ENV); suite_sync(); clear_rt(0x000000ffu);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffff0000u);                          /* red fragment colour */
     c = px(84, 84);
     printf("    (GL_ALPHA 255 modulate, red fragment over blue: 0x%08x)\n", c);
@@ -1041,10 +1041,10 @@ static void t_tex_alpha_bilinear(void)
     static unsigned char d[8 * 8 * 4]; int x, y, m_plain, m_blend; void *t;
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 4; p[0] = x < 4 ? 255 : 0; p[1] = x < 4 ? 0 : 255; p[2] = 0; p[3] = 255; }   /* opaque red | green, RGBA format */
     t = mktex(8, 8, 0x1908, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2601);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     m_plain = edge_blended(36);
-    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     m_blend = edge_blended(36);
     printf("    (RGBA texture, LINEAR mag: %d blended edge pixels without blending, %d with GL_BLEND on)\n", m_plain, m_blend);
@@ -1061,7 +1061,7 @@ static int alpha_edge_mixed(unsigned magf)
     t = mktex(8, 8, 0x1908, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, magf);
     default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u);
     gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f);
-    bindtex(t, GL_REPLACE_ENV); sync();
+    bindtex(t, GL_REPLACE_ENV); suite_sync();
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (x = 40; x < 128; x++) { unsigned c = px(x, 84); if (!(isclr(c, 0, 0, 255) || isclr(c, 0, 255, 0))) mixed++; }
     texreset(); mach64_texture_deleted(0, t);
@@ -1075,7 +1075,7 @@ static void t_tex_alpha_decal_probe(void)
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 4; p[0] = 0; p[1] = 255; p[2] = 0; p[3] = x < 4 ? 0 : 255; }
     for (int pass = 0; pass < 2; pass++) {
         t = mktex(8, 8, 0x1908, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, pass ? 0x2601 : 0x2600);
-        default_state(); bindtex(t, 0x2101u /* GL_DECAL */); sync(); clear_rt(0);
+        default_state(); bindtex(t, 0x2101u /* GL_DECAL */); suite_sync(); clear_rt(0);
         tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xff0000ffu);
         { int m = 0; for (x = 40; x < 128; x++) { unsigned c = px(x, 84); if (!(isclr(c, 0, 0, 255) || isclr(c, 0, 255, 0))) m++; }
           printf("    (DECAL probe, %s mag: centre-left 0x%08x centre-right 0x%08x, %d mixed)\n", pass ? "LINEAR" : "NEAREST", px(36, 84), px(132, 84), m);
@@ -1097,14 +1097,14 @@ static void t_tex_filter(void)
 {
     unsigned char *d = quadtex(); void *tn, *tl; int x, mixed = 0, pure = 0;
     tn = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);           /* NEAREST mag */
-    default_state(); bindtex(tn, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tn, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (x = 40; x < 128; x++) { unsigned c = px(x, 36); if (isclr(c, 255, 0, 0) || isclr(c, 0, 255, 0)) pure++; else mixed++; }
     printf("    (nearest: %d pure / %d mixed pixels across the red|green edge)\n", pure, mixed);
     CHECK("filter NEAREST: hard edge (no blended pixels)", mixed <= 2);
     texreset(); mach64_texture_deleted(0, tn);
     tl = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2601);           /* LINEAR mag */
-    default_state(); bindtex(tl, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tl, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     mixed = pure = 0;
     for (x = 40; x < 128; x++) { unsigned c = px(x, 36); if (isclr(c, 255, 0, 0) || isclr(c, 0, 255, 0)) pure++; else mixed++; }
@@ -1160,7 +1160,7 @@ static void t_tex_mip_gouraud(void)
     static const int X[3] = { 20, 120, 20 }, Y[3] = { 20, 20, 120 };
     static const float S[3] = { 0.0f, 1.0f, 0.0f }, T[3] = { 0.0f, 0.0f, 1.0f };
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_MODULATE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     vb = VB(3);
     for (i = 0; i < 3; i++) { V(VX(vb, i), X[i], Y[i], 0, col[i]); memcpy(VX(vb, i) + 0x80, &S[i], 4); memcpy(VX(vb, i) + 0x84, &T[i], 4); }
     SLOT(0x2c)(ctx, vb, 3); endframe(); free(vb);
@@ -1168,7 +1168,7 @@ static void t_tex_mip_gouraud(void)
     printf("    (mip+gouraud: near-bright 0x%08x, near-dim 0x%08x)\n", a, b);
     CHECK("mip + MODULATE + gouraud: vertex-colour gradient present (SETUP_CNTL bit 6 set)", ch(a, 16) + ch(a, 8) + ch(a, 0) > ch(b, 16) + ch(b, 8) + ch(b, 0) + 60);
     texreset(); mach64_texture_deleted(0, tm);
-    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
+    default_state(); suite_sync(); clear_rt(0); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
     CHECK("untextured gouraud after a mip draw: still a colour gradient (bit 6 cleared again)", ch(px(36, 30), 16) > ch(px(36, 30), 8) || ch(px(80, 45), 8) > 80);
     for (k = 0; k < 7; k++) free(bufs[k]);
 }
@@ -1179,7 +1179,7 @@ static void t_tex_mip_fog(void)
     static const float S[4] = { 0, 1, 1, 0 }, T[4] = { 0, 0, 1, 1 }, F = 0.5f;
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);
     default_state(); g32(0x6380, 0x100u); gf(0x6358, 0.0f); gf(0x635c, 0.0f); gf(0x6360, 1.0f); gf(0x6364, 1.0f);   /* fog on, colour blue */
-    bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     vb = VB(4);
     for (i = 0; i < 4; i++) { V(VX(vb, i), X[i], Y[i], 0, 0xffffffffu); memcpy(VX(vb, i) + 0x80, &S[i], 4); memcpy(VX(vb, i) + 0x84, &T[i], 4); memcpy(VX(vb, i) + 0x4c, &F, 4); }
     SLOT(0x38)(ctx, vb, 4); endframe(); free(vb);
@@ -1195,7 +1195,7 @@ static void t_tex_mip_prims(void)
 {
     unsigned char *bufs[7], *vb; void *tm; int k; unsigned c1, c2;
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     /* triangle fan: apex = top-left corner, perimeter = top-right, bottom-right, bottom-left */
     vb = VB(4);
     V(VX(vb, 0), 20, 20, 0, 0xffffffffu); setst(VX(vb, 0), 0, 0);
@@ -1248,28 +1248,28 @@ static void t_tex_lodbias(void)
 {
     unsigned char *bufs[7]; void *tm; int k, a, b, c;
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync();
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync();
     /* hardware path: bias 0 switches L1->L0 between 54 and 58 px; the TEX_CNTL nibble n multiplies the threshold by (1 + n/16) */
-    gf(0x6774, 0.0f); sync();   a = mip_level_at(34); b = mip_level_at(46); c = mip_level_at(62);
+    gf(0x6774, 0.0f); suite_sync();   a = mip_level_at(34); b = mip_level_at(46); c = mip_level_at(62);
     printf("    (HW bias 0: 34px L%d, 46px L%d, 62px L%d)\n", a, b, c);
     CHECK("LOD bias 0 (hardware): 34px and 46px = level 1, 62px = level 0", a == 1 && b == 1 && c == 0);
-    gf(0x6774, -0.5f); sync();  a = mip_level_at(34); b = mip_level_at(46);
+    gf(0x6774, -0.5f); suite_sync();  a = mip_level_at(34); b = mip_level_at(46);
     printf("    (HW bias -0.5: 34px L%d, 46px L%d)\n", a, b);
     CHECK("LOD bias -0.5 (hardware): sharper, 46px moves to level 0 while 34px stays at level 1", a == 1 && b == 0);
-    gf(0x6774, -0.95f); sync(); a = mip_level_at(34);
+    gf(0x6774, -0.95f); suite_sync(); a = mip_level_at(34);
     printf("    (HW bias -0.95: 34px L%d)\n", a);
     CHECK("LOD bias -0.95 (hardware, nibble 15): 34px moves to level 0", a == 0);
-    gf(0x6774, 1.0f); sync();   a = mip_level_at(34); b = mip_level_at(62);
+    gf(0x6774, 1.0f); suite_sync();   a = mip_level_at(34); b = mip_level_at(62);
     printf("    (bias +1, hardware chain: 34px L%d, 62px L%d)\n", a, b);
     CHECK("LOD bias +1 (no blurrier hardware field -> software selector): 34px level 2, 62px level 1", a == 2 && b == 1);
-    gf(0x6774, -0.5f); sync();  a = mip_level_at(46);
-    gf(0x6774, 0.0f); sync();   b = mip_level_at(46);
+    gf(0x6774, -0.5f); suite_sync();  a = mip_level_at(46);
+    gf(0x6774, 0.0f); suite_sync();   b = mip_level_at(46);
     CHECK("LOD bias returns to neutral: 46px back at level 1", a == 0 && b == 1);
     /* software selector: whole-level shifts, both signs */
     setenv("MACH64_SW_MIP", "1", 1);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); gf(0x6774, 0.0f); sync(); a = mip_level_at(32);
-    gf(0x6774, 1.0f); sync();   b = mip_level_at(32);
-    gf(0x6774, -1.0f); sync();  c = mip_level_at(32);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); gf(0x6774, 0.0f); suite_sync(); a = mip_level_at(32);
+    gf(0x6774, 1.0f); suite_sync();   b = mip_level_at(32);
+    gf(0x6774, -1.0f); suite_sync();  c = mip_level_at(32);
     printf("    (SW selector, 32px quad: bias 0 -> L%d, +1 -> L%d, -1 -> L%d)\n", a, b, c);
     CHECK("LOD bias (software selector): 32px quad level 1; +1 -> level 2; -1 -> level 0", a == 1 && b == 2 && c == 0);
     unsetenv("MACH64_SW_MIP");
@@ -1301,9 +1301,9 @@ static void t_tex_bit8(void)
     for (i = 0; i < 8 * 8 * 3; i++) d[i] = 255;
     t = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
     unsetenv("MACH64_SC_BIT8");
-    default_state(); bindtex(t, GL_MODULATE_ENV); sync(); bit8_frame(&e0, &l0, &g0);
+    default_state(); bindtex(t, GL_MODULATE_ENV); suite_sync(); bit8_frame(&e0, &l0, &g0);
     setenv("MACH64_SC_BIT8", "1", 1);
-    default_state(); bindtex(t, GL_MODULATE_ENV); sync(); bit8_frame(&e1, &l1, &g1);
+    default_state(); bindtex(t, GL_MODULATE_ENV); suite_sync(); bit8_frame(&e1, &l1, &g1);
     unsetenv("MACH64_SC_BIT8");
     printf("    (bit8 off: %d partial-alpha px, %d grey levels, x=125 green 0x%02x;  bit8 on: %d, %d, 0x%02x)\n", e0, l0, g0, e1, l1, g1);
     CHECK("SCALE_3D_CNTL bit 8 off: gradient at full range, no partial-alpha pixels", g0 >= 0xc0 && e0 == 0);
@@ -1317,7 +1317,7 @@ static void t_tex_mip_nonsq(void)
     static const int qw[3] = { 64, 32, 16 }, qh[3] = { 16, 8, 4 };           /* 1:1, 2x, 4x minified in each axis -> level 0, 1, 2 */
     static const unsigned want[3][3] = { {255,0,0}, {0,255,0}, {0,0,255} };
     tm = mktex_mip_nonsq(0x2700, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     for (k = 0; k < 3; k++) {
         char nm[96]; unsigned got;
         tquad(10, 20, 10 + qw[k], 20 + qh[k], 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
@@ -1335,7 +1335,7 @@ static void t_tex_mip(void)
     static const int size[4] = { 64, 32, 16, 8 };            /* screen px: texel/pixel area ratio 1, 4, 16, 64 -> level 0..3 */
     static const unsigned want[4][3] = { {255,0,0}, {0,255,0}, {0,0,255}, {255,255,255} };
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);                  /* NEAREST_MIPMAP_NEAREST, complete chain -> hardware mips */
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     for (k = 0; k < 4; k++) {                                  /* each tquad ends a frame (deferred clear), so read right after its draw */
         int x0 = 10 + k * 80, y0 = 20; unsigned got; char nm[96];
         tquad(x0, y0, x0 + size[k], y0 + size[k], 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
@@ -1350,13 +1350,13 @@ static void t_tex_mip(void)
     /* NON-mipmapped MIN filter on the same data: a minified quad must keep using level 0 */
     texreset(); mach64_texture_deleted(0, tm);
     tn = mktex_mip(7, 0x2600, 0x2600, bufs);
-    default_state(); bindtex(tn, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tn, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(10, 20, 26, 36, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("mipmap: NEAREST min filter keeps level 0 when minified", isclr(px(18, 28), 255, 0, 0));
     /* same chain, next frame the level must reset: first a minified quad, then a full-size one */
     texreset(); mach64_texture_deleted(0, tn);
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     g_endframe = 0;
     tquad(10, 20, 26, 36, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     tquad(100, 20, 164, 84, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
@@ -1366,7 +1366,7 @@ static void t_tex_mip(void)
     for (k = 0; k < 7; k++) free(bufs[k]);
     /* tri-linear at a fractional LOD: a 45px quad is ~0.5 levels down, so the centre must blend level 0 (red) and level 1 (green) */
     tm = mktex_mip(7, 0x2703, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(10, 20, 55, 65, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     { unsigned c = px(32, 42); printf("    (trilinear 45px centre 0x%08x)\n", c);
       CHECK("mipmap: LINEAR_MIPMAP_LINEAR blends two levels at a fractional LOD", ch(c, 16) > 60 && ch(c, 8) > 60 && ch(c, 0) < 30); }
@@ -1374,7 +1374,7 @@ static void t_tex_mip(void)
     for (k = 0; k < 7; k++) free(bufs[k]);
     /* incomplete chain (no 1x1): must fall back to the software selector and still pick the right level */
     tm = mktex_mip(6, 0x2700, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(10, 20, 42, 52, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("mipmap: incomplete chain falls back to software level selection", isclr(px(26, 36), 0, 255, 0));
     texreset(); mach64_texture_deleted(0, tm);
@@ -1382,7 +1382,7 @@ static void t_tex_mip(void)
     /* MACH64_SW_MIP forces the software selector even for a complete chain */
     setenv("MACH64_SW_MIP", "1", 1);
     tm = mktex_mip(7, 0x2700, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(10, 20, 26, 36, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("mipmap: MACH64_SW_MIP=1 software selector picks level 2", isclr(px(18, 28), 0, 0, 255));
     unsetenv("MACH64_SW_MIP");
@@ -1396,7 +1396,7 @@ static void hwmip_run(const char *label, unsigned minf)
     unsigned char *bufs[7]; void *tm; int k;
     static const int size[4] = { 64, 32, 16, 8 };
     tm = mktex_mip(7, minf, 0x2600, bufs);
-    default_state(); bindtex(tm, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tm, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     for (k = 0; k < 4; k++) {
         int x0 = 10 + k * 80, y0 = 20; unsigned got;
         fflush(stdout);
@@ -1427,7 +1427,7 @@ static void minlin_run(int sz, unsigned minf, int *mixed_out, int *pure_out)
     int x, mixed = 0, pure = 0; unsigned char *d = malloc((size_t)sz * sz * 3); void *tl;
     for (x = 0; x < sz * sz; x++) { int c = (x % sz) & 1; d[x*3] = c ? 0 : 255; d[x*3+1] = c ? 255 : 0; d[x*3+2] = 0; }
     tl = mktex(sz, sz, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, minf, 0x2600);
-    default_state(); bindtex(tl, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tl, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(10, 20, 10 + sz / 2, 20 + sz / 2, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (x = 12; x < 8 + sz / 2; x++) { unsigned c = px(x, 20 + sz / 4); if (isclr(c, 255, 0, 0) || isclr(c, 0, 255, 0)) pure++; else mixed++; }
     printf("    (%dx%d minified 2:1, min filter 0x%x: %d pure / %d blended pixels)\n", sz, sz, minf, pure, mixed);
@@ -1449,7 +1449,7 @@ static void t_tex_highptr(void)
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 3; p[0] = 255; p[1] = 0; p[2] = 255; }
     t = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
     printf("    (texel data at %p)\n", (void *)d);
-    default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     CHECK("texture data above 1GB (stack buffer) uploads and samples", (uintptr_t)d > 0x40000000u && isclr(px(80, 80), 255, 0, 255));
     texreset(); mach64_texture_deleted(0, t);
@@ -1459,7 +1459,7 @@ static void t_tex_churn(void)
     int i, bad = 0; unsigned char *d = quadtex(); void *t;
     for (i = 0; i < 150; i++) {
         t = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
-        default_state(); bindtex(t, GL_REPLACE_ENV); sync(); clear_rt(0);
+        default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
         tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         if (!isclr(px(36, 36), 255, 0, 0) || !isclr(px(132, 132), 255, 255, 255)) bad++;
         texreset(); mach64_texture_deleted(0, t);
@@ -1474,7 +1474,7 @@ static void t_prims2(void)
 {
     unsigned char *vb; int i, n;
     /* GL_TRIANGLE_FAN: slot 0x30 is called (apex, perimeter, perimeter_count) */
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     vb = VB(5); V(VX(vb, 0), 100, 100, 0, 0xffffffffu); V(VX(vb, 1), 40, 40, 0, 0xffffffffu); V(VX(vb, 2), 160, 40, 0, 0xffffffffu);
     V(VX(vb, 3), 160, 160, 0, 0xffffffffu); V(VX(vb, 4), 40, 160, 0, 0xffffffffu);
     (*(fan_fn *)(table + 0x30))(ctx, vb, vb + MACH64_GLIVERTEX_STRIDE, 4); endframe();
@@ -1512,7 +1512,7 @@ static void ftri(int x0, int y0, int x1, int y1, int x2, int y2, float f)
 static void t_fog(void)
 {
     default_state(); g32(0x6380, 0x100u); gf(0x6358, 1.0f); gf(0x635c, 0.0f); gf(0x6360, 0.0f); gf(0x6364, 1.0f);   /* fog on, colour red */
-    sync(); clear_rt(0);
+    suite_sync(); clear_rt(0);
     ftri(10, 10, 70, 10, 10, 70, 1.0f);        /* fog factor 1 = fragment colour (no fog) */
     ftri(90, 10, 150, 10, 90, 70, 0.0f);       /* factor 0 = full fog colour */
     ftri(10, 90, 70, 90, 10, 150, 0.5f);       /* half */
@@ -1521,7 +1521,7 @@ static void t_fog(void)
     CHECK("fog factor 1.0: fragment colour unchanged (white)", isclr(px(20, 20), 255, 255, 255));
     CHECK("fog factor 0.0: full fog colour (red)",             isclr(px(100, 20), 255, 0, 0));
     CHECK("fog factor 0.5: half way (pink)",                   isclr(px(20, 100), 255, 128, 128));
-    default_state(); sync(); clear_rt(0); ftri(10, 10, 70, 10, 10, 70, 0.0f); endframe();
+    default_state(); suite_sync(); clear_rt(0); ftri(10, 10, 70, 10, 10, 70, 0.0f); endframe();
     CHECK("fog disabled: factor ignored, plain white", isclr(px(20, 20), 255, 255, 255));
 }
 
@@ -1546,7 +1546,7 @@ static void t_fog_blend(void)
     /* untextured, blended (alpha .5): fog first, then the blend over black */
     fog_blend_state(1, 0);
     { unsigned char a[MACH64_GLIVERTEX_STRIDE], b[MACH64_GLIVERTEX_STRIDE], c[MACH64_GLIVERTEX_STRIDE]; float f[3] = { 1.0f, 0.0f, 0.5f }; int k;
-      sync(); clear_rt(0);
+      suite_sync(); clear_rt(0);
       for (k = 0; k < 3; k++) {
           int ox = 10 + 80 * (k % 2), oy = 10 + 80 * (k / 2);
           V(a, ox, oy, 0, 0x80ffffffu); V(b, ox + 60, oy, 0, 0x80ffffffu); V(c, ox, oy + 60, 0, 0x80ffffffu);
@@ -1560,12 +1560,12 @@ static void t_fog_blend(void)
     CHECK("fog + blend, untextured, factor 0.0: fog colour at alpha .5 = 128 0 0",         near3(c1, 128, 0, 0, 5));
     CHECK("fog + blend, untextured, factor 0.5: 128 64 64",                              near3(c2, 128, 64, 64, 5));
     /* untextured, alpha test: the fog factor must not be taken as the alpha */
-    fog_blend_state(0, 1); sync(); clear_rt(0); ftri(10, 10, 70, 10, 10, 70, 0.0f); endframe();
+    fog_blend_state(0, 1); suite_sync(); clear_rt(0); ftri(10, 10, 70, 10, 10, 70, 0.0f); endframe();
     c0 = px(20, 20); printf("    (alpha test + fog f=0 untextured: 0x%08x)\n", c0);
     CHECK("fog + alpha test, untextured, factor 0.0: opaque vertex alpha passes, full fog colour", near3(c0, 255, 0, 0, 3));
     /* textured, blended: MODULATE and REPLACE give the same colours for an RGB texture (the vertex alpha .5 survives in both) */
     for (env = 0; env < 2; env++) {
-        fog_blend_state(1, 0); bindtex(t, env ? GL_REPLACE_ENV : GL_MODULATE_ENV); sync(); clear_rt(0);
+        fog_blend_state(1, 0); bindtex(t, env ? GL_REPLACE_ENV : GL_MODULATE_ENV); suite_sync(); clear_rt(0);
         ftquad(20, 20, 148, 148, 0x80ffffffu, 0.5f);
         c0 = px(36, 36); c1 = px(36, 132); c2 = px(132, 132);
         printf("    (%s + blend + fog .5: red texel 0x%08x blue 0x%08x white 0x%08x)\n", env ? "REPLACE" : "MODULATE", c0, c1, c2);
@@ -1574,11 +1574,11 @@ static void t_fog_blend(void)
         CHECK(env ? "fog + blend, REPLACE: white texel 128 64 64" : "fog + blend, MODULATE: white texel 128 64 64", near3(c2, 128, 64, 64, 4));
     }
     /* textured, fully fogged, blend and alpha test both on */
-    fog_blend_state(1, 1); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    fog_blend_state(1, 1); bindtex(t, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     ftquad(20, 20, 148, 148, 0xffffffffu, 0.0f);
     CHECK("fog + blend + alpha test, textured, factor 0: every texel is the fog colour", near3(px(36, 36), 255, 0, 0, 3) && near3(px(132, 132), 255, 0, 0, 3) && near3(px(36, 132), 255, 0, 0, 3));
     /* without blend and alpha test the chip's own fog path is still used and unchanged */
-    fog_blend_state(0, 0); bindtex(t, GL_MODULATE_ENV); sync(); clear_rt(0);
+    fog_blend_state(0, 0); bindtex(t, GL_MODULATE_ENV); suite_sync(); clear_rt(0);
     ftquad(20, 20, 148, 148, 0xffffffffu, 0.5f);
     CHECK("fog only (hardware path), MODULATE: white texel half way to red (255 128 128)", near3(px(132, 132), 255, 128, 128, 4));
     texreset(); mach64_texture_deleted(0, t); free(d);
@@ -1587,13 +1587,13 @@ static void t_stipple(void)
 {
     int x, lit = 0, alt = 0, k; unsigned prev = 0, cur;
     default_state(); g32(0x66ec, 0x01000000u); for (k = 0; k < 32; k++) g32(0x665c + k * 4, 0xaaaaaaaau);   /* alternate columns */
-    sync(); clear_rt(0);
+    suite_sync(); clear_rt(0);
     tri(10, 10, 0xffffffffu, 200, 10, 0xffffffffu, 10, 200, 0xffffffffu, 0.0f);
     for (x = 20; x < 100; x++) { cur = px(x, 40) != 0; lit += cur; if (x > 20 && cur != prev) alt++; prev = cur; }
     printf("    (stipple row y=40, x 20..99: %d lit, %d transitions)\n", lit, alt);
     CHECK("polygon stipple 0xaaaaaaaa: about half the pixels drawn", lit > 28 && lit < 52);
     CHECK("polygon stipple 0xaaaaaaaa: pixels alternate", alt > 60);
-    default_state(); sync(); clear_rt(0);
+    default_state(); suite_sync(); clear_rt(0);
     tri(10, 10, 0xffffffffu, 200, 10, 0xffffffffu, 10, 200, 0xffffffffu, 0.0f);
     for (lit = 0, x = 20; x < 100; x++) lit += px(x, 40) != 0;
     CHECK("stipple off again: row fully solid", lit == 80);
@@ -1602,22 +1602,22 @@ static void t_logicop(void)
 {
     unsigned c;
     /* destination = glClearColor red (1,0,0); source colour (1,1,0) yellow */
-    default_state(); g32(0x63a4, (0x1506u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); sync();
+    default_state(); g32(0x63a4, (0x1506u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); suite_sync();
     tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f);
     c = px(80, 50); printf("    (XOR yellow over red = 0x%08x)\n", c);
     CHECK("logic op XOR: yellow ^ red = green", isclr(c, 0, 255, 0));
-    default_state(); g32(0x63a4, (0x150au << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); sync();
+    default_state(); g32(0x63a4, (0x150au << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); suite_sync();
     tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f);
     c = px(80, 50); printf("    (INVERT over red = 0x%08x)\n", c);
     CHECK("logic op INVERT: red -> cyan", isclr(c, 0, 255, 255));
-    default_state(); g32(0x63a4, (0x1500u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); sync();
+    default_state(); g32(0x63a4, (0x1500u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); suite_sync();
     tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f);
     c = px(80, 50); printf("    (CLEAR = 0x%08x)\n", c);
     CHECK("logic op CLEAR: black", isclr(c, 0, 0, 0));
-    default_state(); g32(0x63a4, (0x1503u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); sync();
+    default_state(); g32(0x63a4, (0x1503u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); suite_sync();
     tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f);
     CHECK("logic op COPY: ordinary yellow", isclr(px(80, 50), 255, 255, 0));
-    default_state(); sync(); clear_rt(0); tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f);
+    default_state(); suite_sync(); clear_rt(0); tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f);
     CHECK("logic op off again: ordinary yellow", isclr(px(80, 50), 255, 255, 0));
 }
 
@@ -1651,16 +1651,16 @@ static void t_multictx(void)
           && !overlap(A.p->rb.z_off, W * 2u * H, A.toff, span) && !overlap(B.p->rb.z_off, W * 2u * H, B.toff, span));
     /* interleaved frames, different geometry and colour per context: each target must show only its own */
     for (i = 0; i < 20; i++) {
-        use(&A); default_state(); sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
-        use(&B); default_state(); sync(); tri(150, 150, 0xff00ff00u, 230, 170, 0xff00ff00u, 170, 235, 0xff00ff00u, 0.0f);
+        use(&A); default_state(); suite_sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xffff0000u, 50, 116, 0xffff0000u, 0.0f);
+        use(&B); default_state(); suite_sync(); tri(150, 150, 0xff00ff00u, 230, 170, 0xff00ff00u, 170, 235, 0xff00ff00u, 0.0f);
         use(&A); if (!(isclr(px(50, 60), 255, 0, 0) && px(180, 180) == 0)) bad++;
         use(&B); if (!(isclr(px(180, 185), 0, 255, 0) && px(50, 60) == 0)) bad++;
     }
     CHECK("interleaved frames on two contexts: each target holds only its own drawing (20 rounds)", bad == 0);
     /* per-context state: A masks the red channel, B does not; same white triangle drawn on both, alternating */
     for (i = 0; i < 10; i++) {
-        use(&A); default_state(); gli[0x63b4] = 0; sync(); tri(20, 16, 0xffffffffu, 140, 16, 0xffffffffu, 80, 130, 0xffffffffu, 0.0f);
-        use(&B); default_state(); sync(); tri(20, 16, 0xffffffffu, 140, 16, 0xffffffffu, 80, 130, 0xffffffffu, 0.0f);
+        use(&A); default_state(); gli[0x63b4] = 0; suite_sync(); tri(20, 16, 0xffffffffu, 140, 16, 0xffffffffu, 80, 130, 0xffffffffu, 0.0f);
+        use(&B); default_state(); suite_sync(); tri(20, 16, 0xffffffffu, 140, 16, 0xffffffffu, 80, 130, 0xffffffffu, 0.0f);
         use(&A); if (!(ch(px(80, 50), 16) == 0 && ch(px(80, 50), 8) > 200)) bad2++;
         use(&B); if (!isclr(px(80, 50), 255, 255, 255)) bad2++;
     }
@@ -1668,8 +1668,8 @@ static void t_multictx(void)
     /* a texture bound in A only */
     { unsigned char *d = quadtex(); void *t = mktex(8, 8, 0x1907, d, (GL_REPEAT_ << 16) | GL_REPEAT_, 0x2600, 0x2600);
       for (i = 0; i < 6; i++) {
-        use(&A); default_state(); bindtex(t, GL_REPLACE_ENV); sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
-        use(&B); default_state(); sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        use(&A); default_state(); bindtex(t, GL_REPLACE_ENV); suite_sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+        use(&B); default_state(); suite_sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         use(&A); if (!(isclr(px(36, 36), 255, 0, 0) && isclr(px(132, 36), 0, 255, 0))) bad3++;
         use(&B); if (!isclr(px(36, 36), 255, 255, 255) || !isclr(px(132, 36), 255, 255, 255)) bad3++;
       }
@@ -1677,7 +1677,7 @@ static void t_multictx(void)
     CHECK("per-context texture binding: textured on A, plain on B, interleaved (6 rounds)", bad3 == 0);
     /* destroy B, A must be unaffected */
     use(&B); gldDestroyContext(B.c); gldDestroyPixelFormat(pf2);
-    use(&A); default_state(); sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
+    use(&A); default_state(); suite_sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
     CHECK("after destroying the second context the first still renders correctly", ch(px(24, 22), 16) > 150 && ch(px(100, 44), 8) > 150 && ch(px(50, 108), 0) > 150);
     use(&A);
 }
@@ -1689,34 +1689,34 @@ static int soak_frame(int k, void *tex)
     unsigned c; int x, lit, alt, kk; unsigned prev;
     default_state();
     switch (k) {
-    case 0: sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
+    case 0: suite_sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
         return ch(px(24, 22), 16) > 150 && ch(px(100, 44), 8) > 150 && ch(px(50, 108), 0) > 150 && px(200, 200) == 0;
-    case 1: g32(0x6708, 0); sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
+    case 1: g32(0x6708, 0); suite_sync(); tri(20, 16, 0xffff0000u, 110, 44, 0xff00ff00u, 50, 116, 0xff0000ffu, 0.0f);
         c = px(60, 59); return (ch(c, 16) > 200) + (ch(c, 8) > 200) + (ch(c, 0) > 200) == 1;
-    case 2: g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); sync(); g_endframe = 0;
+    case 2: g32(0x6340, 0x01000000u); g32(0x63b8, 0x01000000u); suite_sync(); g_endframe = 0;
         tri(20, 16, 0xff00ff00u, 140, 16, 0xff00ff00u, 80, 130, 0xff00ff00u, 0.5f); tri(20, 16, 0xffff0000u, 140, 16, 0xffff0000u, 80, 130, 0xffff0000u, -0.5f);
         endframe(); g_endframe = 1; return isclr(px(80, 50), 255, 0, 0);
-    case 3: g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f); sync();
+    case 3: g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); gf(0x6320, 0.0f); gf(0x6324, 0.0f); gf(0x6328, 1.0f); gf(0x632c, 1.0f); suite_sync();
         tri(20, 16, 0x8000ff00u, 140, 16, 0x8000ff00u, 80, 130, 0x8000ff00u, 0.0f); c = px(80, 50);
         return ch(c, 8) > 90 && ch(c, 8) < 170 && ch(c, 0) > 90 && ch(c, 0) < 170;
-    case 4: gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); sync(); tri(20, 16, 0x4000ff00u, 140, 16, 0x4000ff00u, 80, 130, 0x4000ff00u, 0.0f);
+    case 4: gf(0x62e0, 0.5f); g32(0x62e4, (0x0204u << 16) | 0x100u); suite_sync(); tri(20, 16, 0x4000ff00u, 140, 16, 0x4000ff00u, 80, 130, 0x4000ff00u, 0.0f);
         return px(80, 50) == 0;
-    case 5: gli[0x63b4] = 0; sync(); tri(20, 16, 0xffffffffu, 110, 44, 0xffffffffu, 50, 116, 0xffffffffu, 0.0f);
+    case 5: gli[0x63b4] = 0; suite_sync(); tri(20, 16, 0xffffffffu, 110, 44, 0xffffffffu, 50, 116, 0xffffffffu, 0.0f);
         return ch(px(60, 59), 16) == 0 && ch(px(60, 59), 8) > 200;
-    case 6: bindtex(tex, GL_REPLACE_ENV); sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
+    case 6: bindtex(tex, GL_REPLACE_ENV); suite_sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
         return isclr(px(36, 36), 255, 0, 0) && isclr(px(132, 132), 255, 255, 255);
-    case 7: bindtex(tex, GL_MODULATE_ENV); sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xff808080u);
+    case 7: bindtex(tex, GL_MODULATE_ENV); suite_sync(); tquad(20, 20, 148, 148, 0.0f, 0.0f, 1.0f, 1.0f, 0xff808080u);
         return isclr(px(132, 132), 128, 128, 128);
-    case 8: g32(0x6380, 0x100u); gf(0x6358, 1.0f); gf(0x635c, 0.0f); gf(0x6360, 0.0f); gf(0x6364, 1.0f); sync(); ftri(10, 90, 70, 90, 10, 150, 0.5f); endframe();
+    case 8: g32(0x6380, 0x100u); gf(0x6358, 1.0f); gf(0x635c, 0.0f); gf(0x6360, 0.0f); gf(0x6364, 1.0f); suite_sync(); ftri(10, 90, 70, 90, 10, 150, 0.5f); endframe();
         return isclr(px(20, 100), 255, 128, 128);
     case 9: g32(0x66ec, 0x01000000u); for (kk = 0; kk < 32; kk++) g32(0x665c + kk * 4, 0xaaaaaaaau);
-        sync(); tri(10, 10, 0xffffffffu, 200, 10, 0xffffffffu, 10, 200, 0xffffffffu, 0.0f);
+        suite_sync(); tri(10, 10, 0xffffffffu, 200, 10, 0xffffffffu, 10, 200, 0xffffffffu, 0.0f);
         for (lit = alt = 0, prev = 0, x = 20; x < 100; x++) { c = px(x, 40) != 0; lit += (int)c; if (x > 20 && c != prev) alt++; prev = c; }
         return lit > 28 && lit < 52 && alt > 60;
-    case 10: g32(0x63a4, (0x1506u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); sync();
+    case 10: g32(0x63a4, (0x1506u << 16) | 1u); gf(0x6320, 1.0f); gf(0x6324, 0.0f); gf(0x6328, 0.0f); gf(0x632c, 1.0f); suite_sync();
         tri(20, 16, 0xffffff00u, 140, 16, 0xffffff00u, 80, 130, 0xffffff00u, 0.0f); return isclr(px(80, 50), 0, 255, 0);
     default: { unsigned char *vb = VB(4); int ok;
-        sync(); V(VX(vb, 0), 20, 20, 0, 0xffffffffu); V(VX(vb, 1), 100, 20, 0, 0xffffffffu); V(VX(vb, 2), 100, 100, 0, 0xffffffffu); V(VX(vb, 3), 20, 100, 0, 0xffffffffu);
+        suite_sync(); V(VX(vb, 0), 20, 20, 0, 0xffffffffu); V(VX(vb, 1), 100, 20, 0, 0xffffffffu); V(VX(vb, 2), 100, 100, 0, 0xffffffffu); V(VX(vb, 3), 20, 100, 0, 0xffffffffu);
         SLOT(0x38)(ctx, vb, 4); endframe(); ok = px(60, 60) != 0 && px(120, 60) == 0 && px(60, 120) == 0; free(vb); return ok; }
     }
 }
@@ -1748,7 +1748,7 @@ static void t_elt_matches_flat(void)
     unsigned char *d = malloc(8 * 8 * 3); void *tx; int x, y, bad = 0, checked = 0, first = -1;
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 3; p[0] = (unsigned char)(x * 32 + 16); p[1] = (unsigned char)(y * 32 + 16); p[2] = (unsigned char)((x ^ y) * 30 + 10); }
     tx = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
-    default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tx, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     telt_quad(20, 20, 84, 84, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) {
         float su = (x + 0.5f) / 64.0f, tv = (y + 0.5f) / 64.0f, fx = su * 8.0f, fy = tv * 8.0f;
@@ -1773,7 +1773,7 @@ static void t_cpufallback(void)
     mach64_force_cpu_tex = 1;
     /* 1:1 NEAREST: every pixel is its own texel (a one-texel error is >= 29 on some channel, far over the 565 tolerance) */
     tx = mktex(NN, NN, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
-    default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0); b0 = mach64_cpu_binds();
+    default_state(); bindtex(tx, GL_REPLACE_ENV); suite_sync(); clear_rt(0); b0 = mach64_cpu_binds();
     tquad(40, 40, 40 + NN, 40 + NN, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (bad = 0, y = 0; y < NN; y++) for (x = 0; x < NN; x++) if (!isclr(px(40 + x, 40 + y), (unsigned char)(x * 37), (unsigned char)(y * 61), (unsigned char)((x ^ y) * 29))) bad++;
     printf("    (1:1 NEAREST: %d of %d pixels wrong, cpu binds +%u)\n", bad, NN * NN, (unsigned)(mach64_cpu_binds() - b0));
@@ -1783,7 +1783,7 @@ static void t_cpufallback(void)
     /* RGBA with alpha ramping along x, MODULATE by white, SRC_ALPHA / ONE_MINUS_SRC_ALPHA over blue */
     for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) { unsigned char *p = a4 + (y * 16 + x) * 4; p[0] = 200; p[1] = 100; p[2] = 50; p[3] = (unsigned char)(x * 16 + 8); }
     tx = mktex(16, 16, 0x1908, a4, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
-    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(tx, GL_MODULATE_ENV); sync(); clear_rt(0xff0000ffu);
+    default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(tx, GL_MODULATE_ENV); suite_sync(); clear_rt(0xff0000ffu);
     tquad(40, 100, 56, 116, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     for (bad = 0, y = 0; y < 16; y += 5) for (x = 0; x < 16; x++) {
         int al = x * 16 + 8, r = (200 * al) / 255, g = (100 * al) / 255, b = (50 * al + 255 * (255 - al)) / 255; unsigned c = px(40 + x, 100 + y);
@@ -1794,7 +1794,7 @@ static void t_cpufallback(void)
     /* 2x LINEAR magnification of a two-colour texture: the seam blends, the interiors stay pure */
     for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { unsigned char *p = d + (y * 8 + x) * 3; p[0] = x < 4 ? 255 : 0; p[1] = 0; p[2] = x < 4 ? 0 : 255; }
     tx = mktex(8, 8, 0x1907, d, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2601, 0x2601);
-    default_state(); bindtex(tx, GL_REPLACE_ENV); sync(); clear_rt(0);
+    default_state(); bindtex(tx, GL_REPLACE_ENV); suite_sync(); clear_rt(0);
     tquad(40, 140, 56, 156, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
     { int mixed = 0; for (x = 0; x < 16; x++) { unsigned c = px(40 + x, 148); if (ch(c, 16) > 40 && ch(c, 0) > 40) mixed++; }
       printf("    (LINEAR 2x: left 0x%08x right 0x%08x, %d blended columns)\n", px(41, 148), px(54, 148), mixed);
@@ -1805,7 +1805,7 @@ static void t_cpufallback(void)
         for (pass = 0; pass < 2; pass++) {
             struct timeval t0, t1; void *bt; mach64_force_cpu_tex = pass;
             bt = mktex(256, 256, 0x1908, big, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
-            default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(bt, GL_MODULATE_ENV); sync(); clear_rt(0xff202020u);
+            default_state(); g32(0x6304, 0x01000000u); g32(0x62e8, (0x0302u << 16) | 0x0303u); bindtex(bt, GL_MODULATE_ENV); suite_sync(); clear_rt(0xff202020u);
             tquad(10, 10, 266, 266, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu); (void)px(20, 20);             /* warm up: upload + first draw */
             gettimeofday(&t0, 0);
             for (i = 0; i < 8; i++) tquad(10, 10, 266, 266, 0.0f, 0.0f, 1.0f, 1.0f, 0xffffffffu);
@@ -1824,7 +1824,7 @@ static void t_cpufallback(void)
         }
         for (i = 0; i < 1024 * 1024; i++) { big[i * 4] = (unsigned char)((i & 1023) * 37); big[i * 4 + 1] = (unsigned char)((i >> 10) * 61); big[i * 4 + 2] = 90; big[i * 4 + 3] = 255; }
         bt = mktex(1024, 1024, 0x1908, big, (GL_CLAMP_E << 16) | GL_CLAMP_E, 0x2600, 0x2600);
-        default_state(); bindtex(bt, GL_REPLACE_ENV); sync(); clear_rt(0); c0 = mach64_cpu_binds();
+        default_state(); bindtex(bt, GL_REPLACE_ENV); suite_sync(); clear_rt(0); c0 = mach64_cpu_binds();
         tquad(10, 10, 210, 210, 0.0f, 0.0f, 200.0f / 1024.0f, 200.0f / 1024.0f, 0xffffffffu);                  /* 1:1: pixel (x,y) shows texel (x,y) of a 1024x1024 texture (2 MB stored: more than anything evictable) */
         for (y = 0; y < 200; y += 9) for (x = 0; x < 200; x += 7) { nchk++; if (!isclr(px(10 + x, 10 + y), (unsigned char)(x * 37), (unsigned char)(y * 61), 90)) hbad++; }
         printf("    (VRAM exhausted by %u pinned blocks: cpu binds +%u, %d of %d sampled pixels wrong)\n", hn, (unsigned)(mach64_cpu_binds() - c0), hbad, nchk);

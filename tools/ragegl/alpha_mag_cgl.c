@@ -15,7 +15,8 @@ int main(int argc, char **argv)
     CGDirectDisplayID ids[8]; CGDisplayCount n = 0, i; CGOpenGLDisplayMask mask = 0; CGLPixelFormatObj pf = 0; CGLContextObj ctx = 0; long np = 0; GLuint tex; static unsigned int t32[32];
     char mode = argc > 1 ? argv[1][0] : 'l'; int x, seen[256] = {0}, d = 0, tr = 0, prev = -1, ok;
     CGGetActiveDisplayList(8, ids, &n);
-    for (i = 0; i < n; i++) if ((int)CGDisplayBounds(ids[i]).size.width == 640) mask = CGDisplayIDToOpenGLDisplayMask(ids[i]);
+    for (i = 0; i < n; i++) if ((int)CGDisplayBounds(ids[i]).size.width == 640 && (int)CGDisplayBounds(ids[i]).size.height == 480) mask = CGDisplayIDToOpenGLDisplayMask(ids[i]);
+    if (!mask) { printf("no 640x480 Rage display\n"); return 2; }
     { CGLPixelFormatAttribute at[] = { kCGLPFAOffScreen, kCGLPFAAccelerated, kCGLPFAColorSize, (CGLPixelFormatAttribute)32, kCGLPFADepthSize, (CGLPixelFormatAttribute)16, kCGLPFADisplayMask, (CGLPixelFormatAttribute)mask, (CGLPixelFormatAttribute)0 };
       if (CGLChoosePixelFormat(at, &pf, &np) || !pf || CGLCreateContext(pf, NULL, &ctx) || CGLSetOffScreen(ctx, W, H, W*4, mem)) { printf("FAIL setup\n"); return 1; } }
     CGLSetCurrentContext(ctx);

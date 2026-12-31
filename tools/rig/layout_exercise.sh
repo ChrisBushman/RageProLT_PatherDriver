@@ -12,6 +12,9 @@ snap() { /usr/sbin/screencapture -x $O/$1.pdf && sips -s format png $O/$1.pdf --
 check() { say "[$1] guard: `sudo $R/cursor_guard | tail -1`; overlay: `$R/ovl_gate status`; kext: `kextstat | grep -c ATIRageProLT` loaded"; }
 front() { osascript -e "tell application \"System Events\" to set frontmost of process \"$1\" to true" >/dev/null 2>&1 || osascript -e "tell application \"$1\" to activate" >/dev/null 2>&1; sleep 1; }   # the Terminal that runs this script must not cover the app (screenshots, visible-rect clipping)
 panic() { n=`ls /Library/Logs/CrashReporter 2>/dev/null | wc -l`; say "crash logs in /Library/Logs/CrashReporter: $n"; }
+# refuse to run on a machine that is not set up: without the kext or an app the run would "pass" having tested nothing
+[ "`kextstat | grep -c ATIRageProLT`" = 1 ] || { say "ABORT: ATIRageProLT.kext is not loaded"; exit 1; }
+for f in $HOME/atlantis-win/atlantis $SAVER /Applications/Chess.app $SONIC $R/cursor_guard $R/ovl_gate; do [ -e "$f" ] || { say "ABORT: missing $f"; exit 1; }; done
 osascript -e 'tell application "System Events" to set visible of process "Terminal" to false' >/dev/null 2>&1   # the Terminal running this script must not cover the apps (a bare process like atlantis cannot be raised, so hide Terminal instead)
 sudo $R/cursor_guard fill >/dev/null; check start; panic
 say "== Atlantis ${AS}s"

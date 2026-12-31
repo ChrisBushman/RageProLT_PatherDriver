@@ -39,7 +39,7 @@ static void ms_apply(const mstate *m)
     st_set(0, &m->f[0]); st_set(1, &m->f[1]);
     g32(0x6734, m->sten ? (1u | (m->two ? 6u : 0u)) : 0u);
     g32(0x6340, m->depth_en ? 0x01000000u : 0u); g32(0x63b8, m->dmask ? 0x01000000u : 0u); g32(0x633c, (unsigned)m->dfunc << 16);
-    sync();
+    suite_sync();
 }
 static int cmpm(unsigned f, unsigned a, unsigned b)
 {
@@ -84,7 +84,7 @@ static void zs_begin(void)
     mach64_zs_clear_stencil(ctx, 0); mach64_zs_clear_depth(ctx); model_clear(0);
     g32(0x63b4, 0x01010101u);
 }
-static void zs_end(void) { g32(0x6734, 0); g32(0x6340, 0); { unsigned short cw = 0; memcpy(gli + 0x66e8, &cw, 2); } g_front_ccw = 1; sync(); fl(); g_endframe = 1; }
+static void zs_end(void) { g32(0x6734, 0); g32(0x6340, 0); { unsigned short cw = 0; memcpy(gli + 0x66e8, &cw, 2); } g_front_ccw = 1; suite_sync(); fl(); g_endframe = 1; }
 /* a rectangle as two triangles: ccw = visually counter-clockwise on screen (front-facing under the default glFrontFace(GL_CCW)) */
 static void srect(int x0, int y0, int x1, int y1, float z, unsigned argb, int ccw)
 {
@@ -241,7 +241,7 @@ static void t_stencil_twoside(void)
     { mstate m; unsigned char *vb; memset(&m, 0, sizeof m); m.dfunc = (int)S_LESS; m.sten = 1; m.two = 1;
       m.f[0] = sf_(S_ALWAYS, 0, 0xff, 0xff, OPK, OPK, 0x1e02u); m.f[1] = sf_(S_ALWAYS, 0, 0xff, 0xff, OPK, OPK, 0x1e03u);
       zs_begin(); mach64_zs_clear_stencil(ctx, 5); ms_apply(&m);
-      gf(GLI_POINT_SIZE_OFF, 5.0f); sync(); vb = VB(1); V(VX(vb, 0), 128, 128, 0, 0xffffffffu); SLOT(0x18)(ctx, vb, 1); free(vb);
+      gf(GLI_POINT_SIZE_OFF, 5.0f); suite_sync(); vb = VB(1); V(VX(vb, 0), 128, 128, 0, 0xffffffffu); SLOT(0x18)(ctx, vb, 1); free(vb);
       vb = VB(2); V(VX(vb, 0), 20, 200, 0, 0xffffffffu); V(VX(vb, 1), 200, 200, 0, 0xffffffffu); SLOT(0x1c)(ctx, vb, 2); free(vb);
       printf("    (point centre %u, line %u, untouched %u)\n", mach64_zs_peek(ctx, 0, 128, 128), mach64_zs_peek(ctx, 0, 110, 199), mach64_zs_peek(ctx, 0, 60, 60));
       CHECK("two-sided stencil: points and lines use the front state", mach64_zs_peek(ctx, 0, 128, 128) == 6 && (mach64_zs_peek(ctx, 0, 110, 198) == 6 || mach64_zs_peek(ctx, 0, 110, 199) == 6 || mach64_zs_peek(ctx, 0, 110, 200) == 6 || mach64_zs_peek(ctx, 0, 110, 201) == 6) && mach64_zs_peek(ctx, 0, 60, 60) == 5);
@@ -342,7 +342,7 @@ static void t_stencil_clear(void)
         zs_end();
     }
     CHECK("stencil clear value reaches the plane from the chip, the CPU copy and the uniform state", bad == 0);
-    zs_begin(); g32(0x6334, 33); P->frame_new = 1; g_clear_pending = 1; sync();                                     /* a new frame whose glClear (slot 0x04, mask 0x4500) arrives */
+    zs_begin(); g32(0x6334, 33); P->frame_new = 1; g_clear_pending = 1; suite_sync();                                     /* a new frame whose glClear (slot 0x04, mask 0x4500) arrives */
     m.f[0].dp = m.f[1].dp = OPK; rect_m(&m, 5, 5, 6, 6, 0.0f, 0xffffffffu, 1); fl();
     CHECK("a glClear at frame start clears the stencil plane to glClearStencil", mach64_zs_peek(ctx, 0, 100, 100) == 33);
     g32(0x6334, 0); zs_end();
@@ -382,7 +382,7 @@ static void t_stencil_agree(void)
         tiecase = n < 30;                                                    /* the first half: integer corners (45-degree edges through pixel centres) */
         for (i = 0; i < 6; i++) v[i] = tiecase ? (float)(20 + (int)(rnd() % 40u)) : (float)(20 * 4 + (int)(rnd() % 160u)) * 0.25f;
         for (i = 0; i < 3; i++) { int xx = (int)v[2 * i], yy = (int)v[2 * i + 1]; if (xx < minx) minx = xx; if (xx > maxx) maxx = xx; if (yy < miny) miny = yy; if (yy > maxy) maxy = yy; }
-        zs_begin(); sync(); tri_f(v[0], v[1], v[2], v[3], v[4], v[5]); fl();                  /* chip, no stencil */
+        zs_begin(); suite_sync(); tri_f(v[0], v[1], v[2], v[3], v[4], v[5]); fl();                  /* chip, no stencil */
         { static unsigned char hw[H][W]; for (y = miny; y <= maxy + 1; y++) for (x = minx - 1; x <= maxx + 1; x++) hw[y][x] = (unsigned char)hw_covered(x, y);
           zs_end(); zs_begin(); g32(0x63b4, 0); ms_apply(&m); tri_f(v[0], v[1], v[2], v[3], v[4], v[5]);              /* CPU stencil, colour masked */
           for (y = miny; y <= maxy + 1; y++) for (x = minx - 1; x <= maxx + 1; x++) {
