@@ -14,6 +14,8 @@ class RageLTGLClient : public IOUserClient
     RageLTDevice    *fDev;
     task_t           fTask;
     uint32_t         fOwner;
+    uint32_t         fPace, fPendOn, fPend[6];   /* frame pacing (config key 40): a present is held until the client next draws, so the CPU does not wait for the chip at the swap */
+    void             runPending(void);
     IOExternalMethod fMethods[RAGE_GL_SEL_COUNT];
 
     IOReturn         userIn(uint32_t addr, uint8_t *dst, uint32_t len);       /* copy from the calling task */

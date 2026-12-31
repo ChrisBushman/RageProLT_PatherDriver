@@ -225,6 +225,7 @@ public:
     IOReturn     spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_t len);   /* sprite-list experiment (RageLTSprite.cpp) */
     IOReturn     spriteKick(uint32_t b, uint32_t ndw);
     IOReturn     chKick(void);
+    IOReturn     chStart(void);                 /* start a held chain now, without waiting for it */
     uint32_t     chCap(void);
     IOReturn     setTextures(uint32_t owner, const uint32_t *rec, uint32_t n, uint32_t tfmt, uint32_t tfmt2);   /* n {index,offset} records + the two texel formats under one lock (SUBMIT_EX) */
     IOReturn     idleWait(void);                     /* drain DMA, then engine idle: before any CPU/PIO use of the engine or the aperture */

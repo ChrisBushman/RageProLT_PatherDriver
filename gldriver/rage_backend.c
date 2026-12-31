@@ -307,7 +307,8 @@ int rgb_clear_z(rgb_t *b, uint32_t v) { uint64_t t0 = STAT_ON() ? st_now() : 0; 
 int rgb_fence(rgb_t *b) { uint32_t done; return (int)CALL(RAGE_GL_FENCE, 1, 1, b->fence, &done); }
 int rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear)
 { return (int)CALL(RAGE_GL_PRESENT_SCALED, 5, 0, (uint32_t)sx | ((uint32_t)sy << 16), (uint32_t)sw | ((uint32_t)sh << 16), (uint32_t)dx | ((uint32_t)dy << 16), (uint32_t)dw | ((uint32_t)dh << 16), (uint32_t)bilinear); }
-int rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { uint64_t t0 = STAT_ON() ? st_now() : 0; g_st_frames++; return st_other((int)CALL(RAGE_GL_PRESENT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy), t0, 2); }
+extern int mach64_frame_pace;
+int rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { static int pace; if (pace != mach64_frame_pace) { pace = mach64_frame_pace; (void)CALL(RAGE_GL_CONFIG, 2, 0, 40u, (uint32_t)pace); } uint64_t t0 = STAT_ON() ? st_now() : 0; g_st_frames++; return st_other((int)CALL(RAGE_GL_PRESENT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy), t0, 2); }
 int rgb_copy_target(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { return (int)CALL(RAGE_GL_COPY_TARGET, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy); }
 int rgb_copy_from_scanout(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { return (int)CALL(RAGE_GL_COPY_FROM_SCANOUT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy); }
 int rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off) { return rgb_alloc_raw(b, bytes, b->tex_reclaim ? RAGE_ALLOC_TEXTURE : 0u, off); }   /* b->epoch_seen != b->epoch afterwards: refresh (rgb_tex_blocks) before trusting any slot */

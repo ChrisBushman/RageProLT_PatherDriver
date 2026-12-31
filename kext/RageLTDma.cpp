@@ -332,6 +332,8 @@ IOReturn RageLTDevice::dmaWait(void)
  * Order (the established double-buffer engine): build into the buffer the engine is NOT reading -> wait for the stream in flight -> engine idle -> kick. */
 uint32_t RageLTDevice::chCap(void) { return (fDmaCmd2 && dmaCmdBytes == DMA_CMD_BYTES_BIG) ? dmaCmdBytes : 0u; }
 
+IOReturn RageLTDevice::chStart(void) { IOReturn rc; IOLockLock(fLock); rc = chKick(); IOLockUnlock(fLock); return rc; }
+
 IOReturn RageLTDevice::chKick(void)
 {
     uint32_t n = g_ch_dw, b = fDmaCur; volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva);
