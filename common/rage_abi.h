@@ -162,6 +162,9 @@ struct rage_log_read_out {                       /* exactly 1024 bytes */
 #define RAGE_FBIT_PACKETS   0x800u   /* SUBMIT_EX takes the chip's packet stream itself (RAGE_SUBMIT_PACKETS in fmts; the count is then in dwords, host order) */
 #define RAGE_SUBMIT_PACKETS (1u << 24)     /* in SUBMIT_EX's fmts word */
 #define RAGE_PACKET_MAX_DW  16384u         /* per submit */
+#define RAGE_FBIT_SHARED    0x1000u        /* the connection has a packet buffer the client maps (IOConnectMapMemory type RAGE_MEM_PACKETS); RAGE_SUBMIT_SHARED submits from it without a copy-in */
+#define RAGE_SUBMIT_SHARED  (1u << 25)     /* in SUBMIT_EX's fmts word, with RAGE_SUBMIT_PACKETS; the address argument is ignored */
+#define RAGE_MEM_PACKETS    1u
 #define RAGE_FBIT_CIKEY     0x200u   /* the batch guard accepts CLR_CMP_CLR/MASK/CNTL: a colour-index texture's one transparent palette entry is removed by the chip's texel-source compare */
 
 /* RAGE_GL_OVL_ON_YUV argument (48 bytes).  Chroma planes are half the width and height of luma with a chroma pitch of exactly pitchY / 2 (what the scaler assumes: Win98 layout). */

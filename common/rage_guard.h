@@ -152,7 +152,7 @@ static inline void rage_put_le32(uint32_t *p, uint32_t v)
 /* A client's packet stream: header = register index (9 bits) | (count-1) << 16, then the values, all host order.  Each header and value is read ONCE, checked, and written to `out`
  * (if not null) exactly as checked, so `in` may be memory the client can still change.  Same rules per register as rage_batch_ok; anything else in a header, a run longer than 32,
  * one that leaves its register block or the stream, refuses the whole stream.  z_ok 0: Z_CNTL is written as 0.  `out` holds ndw dwords. */
-static inline int rage_packets_build(const uint32_t *in, uint32_t ndw, uint32_t *out, int z_ok, struct rage_texuse *u)
+static inline int rage_packets_build(const volatile uint32_t *in, uint32_t ndw, uint32_t *out, int z_ok, struct rage_texuse *u)
 {
     uint32_t i = 0;
     u->n = u->overflow = u->mask = 0;
@@ -179,7 +179,7 @@ static inline int rage_packets_build(const uint32_t *in, uint32_t ndw, uint32_t 
 }
 
 /* The same stream as {reg,val} pairs, for the paths that need them.  Returns the pair count; 0 when a header runs past the end.  No checking: rage_batch_ok does that. */
-static inline uint32_t rage_packets_to_pairs(const uint32_t *in, uint32_t ndw, uint32_t *pairs, uint32_t cap)
+static inline uint32_t rage_packets_to_pairs(const volatile uint32_t *in, uint32_t ndw, uint32_t *pairs, uint32_t cap)
 {
     uint32_t i = 0, np = 0;
     while (i < ndw) {

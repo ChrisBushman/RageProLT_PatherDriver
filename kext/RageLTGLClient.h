@@ -6,6 +6,7 @@
 #include "rage_abi.h"
 
 class RageLTDevice;
+class IOBufferMemoryDescriptor;
 
 class RageLTGLClient : public IOUserClient
 {
@@ -15,6 +16,7 @@ class RageLTGLClient : public IOUserClient
     task_t           fTask;
     uint32_t         fOwner;
     IOExternalMethod fMethods[RAGE_GL_SEL_COUNT];
+    IOBufferMemoryDescriptor *fPackets;      /* the client-mapped packet buffer (RAGE_FBIT_SHARED), made on first map */
 
     IOReturn         userIn(uint32_t addr, uint8_t *dst, uint32_t len);       /* copy from the calling task */
     IOReturn         userOut(uint32_t addr, const uint8_t *src, uint32_t len);
@@ -22,6 +24,7 @@ class RageLTGLClient : public IOUserClient
 public:
     virtual bool initWithTask(task_t owningTask, void *securityID, UInt32 type);
     virtual bool start(IOService *provider);
+    virtual void free(void);
     virtual IOReturn clientClose(void);
     virtual IOReturn clientDied(void);
     virtual IOExternalMethod *getTargetAndMethodForIndex(IOService **target, UInt32 index);

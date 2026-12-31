@@ -475,8 +475,8 @@ static void prefog_vertex(m64_vertex *v)
 /* With RAGE_FBIT_TEXSTREAM a colour-index batch may go on into another single-level texture of the same setup and palette: only the offset (and size) differ, and the state block writes
  * them in place (tools/ragegl/chipx.c: proven for colour-index textures only; other formats still start a new submit). */
 /* EXPERIMENT: RAGE_JOIN=1 lets every format join, to prove it on the chip */
-static unsigned long m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts;
-static void m64_join_report(void) { fprintf(stderr, "RAGE_JOIN: joined %lu split %lu, state blocks short %lu full %lu, packet batches %lu\n", m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts); }
+static unsigned long m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts, m64_shared;
+static void m64_join_report(void) { fprintf(stderr, "RAGE_JOIN: joined %lu split %lu, state blocks short %lu full %lu, packet batches %lu shared %lu\n", m64_joins, m64_splits, m64_slims, m64_fulls, m64_pkts, m64_shared); }
 /* RAGE_AB=1: re-read the switches every time, so one process can draw the same frame both ways */
 static int m64_join_any(void) { static int v = -1, ab; if (v < 0) { ab = getenv("RAGE_AB") != 0; v = getenv("RAGE_JOIN") != 0; if (v || ab) atexit(m64_join_report); } return ab ? getenv("RAGE_JOIN") != 0 : v; }
 static int m64_tsig_joins(const uint32_t *a, const uint32_t *b) { if (m64_join_any() && a[2] == b[2] && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]) { m64_joins++; return 1; } m64_splits++; return a[2] == 2u && b[2] == 2u && a[3] == b[3] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && !a[8] && !b[8] && a[9] == b[9]; }
@@ -513,7 +513,12 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
         static int pk = -1; if (pk < 0) pk = getenv("RAGE_PACKETS") != 0;                  /* EXPERIMENT */
         p->emitted_valid = 0; p->batch.tfmt = p->batch.tfmt2 = p->batch.have = 0;
         p->batch.direct = (getenv("RAGE_AB") ? getenv("RAGE_PACKETS") != 0 : pk) && (p->rb.features & RAGE_FBIT_PACKETS);
-        if (p->batch.direct) m64_pkts++;
+        if (p->batch.direct) {
+            static int sh = -1; uint32_t *s; if (sh < 0) sh = getenv("RAGE_SHARED") != 0;      /* EXPERIMENT */
+            m64_pkts++;
+            if ((getenv("RAGE_AB") ? getenv("RAGE_SHARED") != 0 : sh) && (s = rgb_shared(&p->rb))) { p->batch.buf = s; p->batch.cap = p->rb.shared_dw; m64_shared++; }
+            else { p->batch.buf = p->batchbuf; p->batch.cap = GLD_BATCH_DWORDS; }
+        } else { p->batch.buf = p->batchbuf; p->batch.cap = GLD_BATCH_DWORDS; }
     }
     if (p->dirty & MACH64_DIRTY_STATE) {
         /* Only the texture's address differs from the block this batch already carries: write the address and flush the texture cache, not the whole block.  EXPERIMENT: RAGE_SLIM=1 */

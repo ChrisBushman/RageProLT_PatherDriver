@@ -34,6 +34,14 @@ static int rgb_alloc_raw(rgb_t *b, uint32_t bytes, uint32_t extra, uint32_t *off
     return (int)CALL(RAGE_GL_ALLOC, 2, 1, (bytes + 4095u) & ~4095u, 4096u, off);
 }
 
+uint32_t *rgb_shared(rgb_t *b)
+{
+    vm_address_t at = 0; vm_size_t size = 0;
+    if (b->shared || b->shared_failed || !(b->features & RAGE_FBIT_SHARED)) return b->shared;
+    if (IOConnectMapMemory(b->conn, RAGE_MEM_PACKETS, mach_task_self(), &at, &size, kIOMapAnywhere) || size < RAGE_PACKET_MAX_DW * 4u) { b->shared_failed = 1; return 0; }
+    b->shared = (uint32_t *)at; b->shared_dw = RAGE_PACKET_MAX_DW;
+    return b->shared;
+}
 int rgb_open(rgb_t *b)
 {
     mach_port_t m; io_service_t svc; kern_return_t kr; uint32_t end;
@@ -237,6 +245,7 @@ int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
             words = stage;
         }
         fm = cb->tfmt | (cb->tfmt2 << 8) | (ntex << 16) | RAGE_SUBMIT_PACKETS;
+        if (words == b->shared) fm |= RAGE_SUBMIT_SHARED;                                /* built in the kernel-mapped buffer: nothing to copy in */
         rc = submit_ex(b, (uint32_t)(uintptr_t)words, n, tex, ntex, fm, &st);
         if (status) *status = st;
         if (!st) { if (!rc) b->fence++; else b->last_err = rc; }

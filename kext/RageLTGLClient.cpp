@@ -1,3 +1,4 @@
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include "RageLTGLClient.h"
 #include "RageLTDevice.h"
 #include "rage_guard.h"
@@ -16,7 +17,7 @@ bool RageLTGLClient::initWithTask(task_t owningTask, void *securityID, UInt32 ty
 {
     if (type != RAGE_CLIENT_GL) return false;
     if (!super::initWithTask(owningTask, securityID, type)) return false;
-    fTask = owningTask; fDev = 0; fOwner = 0;
+    fTask = owningTask; fDev = 0; fOwner = 0; fPackets = 0;
     return true;
 }
 
@@ -94,6 +95,12 @@ IOExternalMethod *RageLTGLClient::getTargetAndMethodForIndex(IOService **target,
     return &fMethods[index];
 }
 
+void RageLTGLClient::free(void)
+{
+    if (fPackets) { fPackets->release(); fPackets = 0; }        /* a mapping still in place holds its own reference */
+    super::free();
+}
+
 IOReturn RageLTGLClient::clientClose(void)
 {
     if (fDev) { fDev->logEvent(RAGE_EV_CLIENT_CLOSE, fOwner, RAGE_CLIENT_GL, 0, 0, 0, 0); fDev->releaseOwner(fOwner); fDev = 0; }
@@ -129,7 +136,7 @@ IOReturn RageLTGLClient::userOut(uint32_t addr, const uint8_t *src, uint32_t len
 IOReturn RageLTGLClient::selInfo(uint32_t *gen, uint32_t *features, uint32_t *usableEnd, uint32_t *flags)
 {
     if (!fDev) return kIOReturnNotAttached;
-    *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS | RAGE_FBIT_CI8 | RAGE_FBIT_CIKEY | RAGE_FBIT_TEXSTREAM | RAGE_FBIT_PACKETS; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
+    *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS | RAGE_FBIT_CI8 | RAGE_FBIT_CIKEY | RAGE_FBIT_TEXSTREAM | RAGE_FBIT_PACKETS | RAGE_FBIT_SHARED; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
     return kIOReturnSuccess;
 }
 IOReturn RageLTGLClient::selAlloc(uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch)
@@ -188,11 +195,17 @@ IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
 
 IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t fmts, uint32_t epoch, uint32_t *status)
 {
-    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, ntex = (fmts >> 16) & 0xffu, *buf = 0, packets = fmts & RAGE_SUBMIT_PACKETS, bytes = npairs * (packets ? 4u : 8u); IOReturn rc = kIOReturnSuccess;   /* packets: npairs counts dwords */
+    uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, ntex = (fmts >> 16) & 0xffu, *buf = 0, packets = fmts & RAGE_SUBMIT_PACKETS, shared = fmts & RAGE_SUBMIT_SHARED, bytes = npairs * (packets ? 4u : 8u); IOReturn rc = kIOReturnSuccess;   /* packets: npairs counts dwords */
     *status = 0;
     if (!fDev) return kIOReturnNotAttached;
     if (ntex > 12u || npairs > (packets ? RAGE_PACKET_MAX_DW : RAGE_BATCH_MAX_PAIRS)) return kIOReturnBadArgument;
     if (ntex) { rc = userIn(texAddr, (uint8_t *)tex, ntex * 8u); if (rc != kIOReturnSuccess) return rc; }
+    if (shared) {                                              /* the stream is already in this connection's buffer; the client can still write it, so each word is read once (rage_packets_build) */
+        if (!packets || !fPackets || !npairs) return kIOReturnBadArgument;
+        rc = fDev->submitPackets(fOwner, (const uint32_t *)fPackets->getBytesNoCopy(), npairs, tex, ntex, tfmt, tfmt2, epoch, status);
+        pf_tex += (tbl32() - t_t) >> 2;
+        return rc;
+    }
     if (npairs) {
         buf = (uint32_t *)IOMalloc(bytes);
         if (!buf) return kIOReturnNoMemory;
@@ -373,7 +386,14 @@ IOReturn RageLTGLClient::clientMemoryForType(UInt32 type, IOOptionBits *options,
 #if RAGE_DEBUG_ENGTEST
     if (type == 200 && fDev && fBenchLen) { *options = 0; *memory = fDev->apertureMemory(fOwner, fBenchOff, fBenchLen); return *memory ? kIOReturnSuccess : kIOReturnBadArgument; }
 #endif
-    (void)options; (void)memory; return kIOReturnUnsupported;
+    if (type == RAGE_MEM_PACKETS && fDev) {
+        if (!fPackets) fPackets = IOBufferMemoryDescriptor::withOptions(kIODirectionOutIn | kIOMemoryKernelUserShared, RAGE_PACKET_MAX_DW * 4u, page_size);
+        if (!fPackets) return kIOReturnNoMemory;
+        fPackets->retain();                                     /* the caller releases one */
+        *options = 0; *memory = fPackets;
+        return kIOReturnSuccess;
+    }
+    return kIOReturnUnsupported;
 }
 #if RAGE_FEAT_DVD
 IOReturn RageLTGLClient::selMcBatch(uint32_t addr, uint32_t n)

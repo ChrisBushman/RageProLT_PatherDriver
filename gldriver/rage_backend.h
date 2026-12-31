@@ -28,12 +28,15 @@ typedef struct {
     uint32_t epoch_seen;          /* the kernel's reclaim epoch at the last allocation; != epoch means blocks were reclaimed since the last refresh */
     uint32_t epoch;               /* the kernel reclaim epoch this client last validated its texture slots against (rgb_tex_blocks sets it) */
     int      tex_reclaim;         /* the kext has texture reclaim: RAGE_GL_TEX_BLOCKS, 2-input FREE, SUBMIT_EX status */
+    uint32_t *shared; uint32_t shared_dw, shared_failed;   /* the kernel-mapped packet buffer (rgb_shared) */
     uint32_t nremap; struct rgb_remap_s { uint32_t lo, len, delta; int unbind; } remap[512];   /* replay remap (rgb_set_remap) */
     int      direct;              /* the colour target is the LIVE DISPLAY BLOCK (rgb_surface_scanout): col_off is the scanout base, NOT an allocation, and is never freed */
     uint32_t col_real, z_real;    /* band target (rgb_surface_band): the REAL blocks; col_off/z_off are then the virtual bases (real - band_y0 rows) the engine and the CPU row arithmetic use.  0 = not a band */
     uint32_t band_y0, band_y1;    /* band target: rows [y0, y1) have memory; 0/0 otherwise */
     int      ovl_fail;            /* the kernel refused the overlay (busy, unsupported ...): stay on the quad present */
 } rgb_t;
+/* The connection's shared packet buffer, mapped on first use; 0 if the kernel has none. */
+uint32_t *rgb_shared(rgb_t *b);
 typedef struct rgb_remap_s rgb_remap;
 #define RGB_REMAP_MAX 512u
 #define RGB_STALE (-1000)    /* rgb_tex_free: the client's reclaim epoch moved, refresh first */
