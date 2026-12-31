@@ -113,6 +113,16 @@ static void t_vram(void)
     CHECK("vram: reservation cannot be freed", rage_vram_free(&v, 0, 1) < 0 && rage_vram_free(&v, 0, 0) < 0);
     CHECK("vram: owns() inside", rage_vram_owns(&v, a + 16, 0x1000, 1) && !rage_vram_owns(&v, a + 16, 0x1000, 2));
     CHECK("vram: owns() overrun refused", !rage_vram_owns(&v, a, 0x100001, 1));
+    {   static struct rage_vram d; uint32_t x = 0, y = 0;
+        rage_vram_init(&d);
+        CHECK("dead: alloc", rage_vram_alloc(&d, 4096, 8, 1, &x) == 0);
+        CHECK("dead: wrong owner cannot kill", rage_vram_kill(&d, x, 2) < 0);
+        CHECK("dead: kill once ok, twice refused", rage_vram_kill(&d, x, 1) == 0 && rage_vram_kill(&d, x, 1) < 0 && rage_vram_free(&d, x, 1) < 0);
+        CHECK("dead: no longer owned", !rage_vram_owns(&d, x, 8, 1));
+        CHECK("dead: not reused before reap", rage_vram_alloc(&d, 4096, 8, 1, &y) == 0 && y != x);
+        CHECK("dead: client close leaves it", rage_vram_free_owner(&d, 1) == 1 && d.n == 1);
+        CHECK("dead: reap releases it", rage_vram_reap(&d) == 1 && d.n == 0);
+    }
     CHECK("vram: free once ok, twice refused", rage_vram_free(&v, a, 1) == 0 && rage_vram_free(&v, a, 1) < 0);
     CHECK("vram: freed hole reused (best fit)", rage_vram_alloc(&v, 0x80000, 8, 3, &c) == 0 && c == a);
     CHECK("vram: free_owner releases all of one client", rage_vram_alloc(&v, 0x1000, 8, 4, &d) == 0 && rage_vram_alloc(&v, 0x1000, 8, 4, &d) == 0 && rage_vram_free_owner(&v, 4) == 2);

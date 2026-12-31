@@ -71,6 +71,7 @@ class RageLTDevice : public ATIRagePro
     IOMemoryMap         *fWCMap;            /* RAGE_VRAM_WC (default 1, config/features.h): second, write-combined mapping of VRAM used only for vramCopyIn's data stores; registers stay in fMap */
     volatile uint8_t      *fRegs;        /* BAR0 + 0x7FF800: real register byte offsets 0..0x7FC */
     IOLock              *fLock;
+    uint32_t     fDeadN;           /* extents of fVram waiting for the chip to go idle (rage_vram_kill) */
     struct rage_vram     fVram;        /* the only VRAM allocator (design 3.1) */
     uint32_t               fNextOwner;
     bool                 fEngineLive;  /* false until a later phase turns the engine on; the validated write path is dormant until then */

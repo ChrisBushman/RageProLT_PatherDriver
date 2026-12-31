@@ -55,7 +55,7 @@ bool RageLTDevice::start(IOService *provider)
     if (!fLog || !fLogLock) { LOG("no memory for the event ring\n"); return false; }
     rage_log_init(fLog);
 #endif
-    rage_vram_init(&fVram); fBindClock = 0; fLastBindNs = 0;
+    rage_vram_init(&fVram); fDeadN = 0; fBindClock = 0; fLastBindNs = 0;
     fScratch = 0x770000u;          /* first word of the reserved top block (never engine-written): rewritten with its own value to flush the engine cache */
     fNextOwner = 1;
     { uint32_t k; for (k = 0; k < RAGE_MAX_SURF; k++) fSurf[k].used = 0; }
@@ -166,6 +166,8 @@ IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align
     IOLockLock(fLock);
     if (flags && !ctxFor(owner, true)) flags = 0;                /* no context slot (all 16 in use): the block is simply not reclaimable */
     rc = rage_vram_alloc_ex(&fVram, length, align, owner, flags, fBindClock, offset);
+    if (rc && fDeadN && fEngineLive && chipLive() && !idleWait())        /* room may be held by freed blocks: release them before evicting anybody */
+        rc = rage_vram_alloc_ex(&fVram, length, align, owner, flags, fBindClock, offset);
     nv = 0;
     if (rc && rage_vram_plan_reclaim_ex(&fVram, length, align, owner, reclaimClock(), RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0) != 0) nv = 0;
     if (rc && !nv && flags == 0 && rage_vram_plan_reclaim_ex3(&fVram, length, align, owner, reclaimClock(), RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, 1, 0) != 0) nv = 0;     /* second pass for a target: own textures of any age */
@@ -204,9 +206,17 @@ IOReturn RageLTDevice::vramFree(uint32_t owner, uint32_t offset, uint32_t epoch)
     int rc;
     IOLockLock(fLock);
     if (epoch != RAGE_EPOCH_ANY) { struct rage_ctx *c = ctxFor(owner, false); if (c && c->epoch != epoch) { IOLockUnlock(fLock); return kIOReturnNotReady; } }   /* stale: the offset may now belong to another of this owner's blocks */
-    if (fEngineLive && chipLive()) (void)idleWait();            /* a present/fill/draw still in flight (they return before the engine finishes) may be reading or writing this block: drain before it can be reused (dmaWait alone covered DMA streams only) */
-    if (fOvlOwner && fOvlOwner == owner && (fOvlOff == offset || (fOvlYuv && (fOvlU == offset || fOvlV == offset)))) { (void)ovlDisableLocked(); fOvlOwner = 0; }   /* the scaler must stop reading a block before it is freed */
-    rc = rage_vram_free(&fVram, offset, owner);
+    /* A held or running stream, a present, fill or draw may still be reading or writing this block, so it cannot be reused yet.  Waiting here for that
+     * made every texture delete drain the chip: the block is only marked dead, and idleWait() releases it once everything queued has finished. */
+    if (fOvlOwner && fOvlOwner == owner && (fOvlOff == offset || (fOvlYuv && (fOvlU == offset || fOvlV == offset)))) {   /* the scaler must stop reading a block before it is freed */
+        if (fEngineLive && chipLive()) (void)idleWait();
+        (void)ovlDisableLocked(); fOvlOwner = 0;
+        rc = rage_vram_free(&fVram, offset, owner);
+    } else if (fEngineLive && chipLive()) {
+        rc = rage_vram_kill(&fVram, offset, owner);
+        if (!rc) fDeadN++;
+    } else
+        rc = rage_vram_free(&fVram, offset, owner);
     IOLockUnlock(fLock);
     logEvent(RAGE_EV_VRAM_FREE, owner, offset, rc ? 1u : 0u, 0, 0, 0);
     return rc ? kIOReturnBadArgument : kIOReturnSuccess;

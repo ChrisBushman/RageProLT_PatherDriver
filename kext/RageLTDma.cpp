@@ -13,7 +13,7 @@
 #include "RageLTEngine.h"
 #include "RageLTPhase.h"
 #include "RageLTChain.h"
-uint32_t g_ch_dw, g_ch_allow;
+uint32_t g_ch_dw, g_ch_allow, g_ch_starting;
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -338,7 +338,8 @@ IOReturn RageLTDevice::chKick(void)
     if (!n) return kIOReturnSuccess;
     g_ch_dw = 0;                                                       /* before spriteKick: it calls dmaWait */
     OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(MACH64_SRC_CNTL)); OSWriteLittleInt32((void *)w, 4u * n + 4u, 0u);
-    return spriteKick(b, n + 2u);
+    g_ch_starting = 1;
+    { IOReturn rc_ = spriteKick(b, n + 2u); g_ch_starting = 0; return rc_; }
 }
 
 IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
@@ -466,6 +467,7 @@ IOReturn RageLTDevice::idleWait(void)
     if (rc) return rc;
     { RAGE_PHASE(2); rc = eng_wait_idle(fRegs) ? kIOReturnTimeout : kIOReturnSuccess; }
     pf_oth_idle += (tbl32() - t1) >> 2;
+    if (!rc && fDeadN && !g_ch_dw && !g_ch_starting) { (void)rage_vram_reap(&fVram); fDeadN = 0; }     /* everything queued has finished */
     return rc;
 }
 
