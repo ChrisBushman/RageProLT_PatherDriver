@@ -12,6 +12,8 @@
 #include "rage_guard.h"
 #include "RageLTEngine.h"
 #include "RageLTPhase.h"
+#include "RageLTChain.h"
+uint32_t g_ch_dw, g_ch_allow;
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -317,6 +319,7 @@ IOReturn RageLTDevice::guiWait(bool restore)
 IOReturn RageLTDevice::dmaWait(void)
 {
     if (fPendN) { IOReturn pr_ = pendKick(); if (pr_) return pr_; }      /* a held MC / blit stream goes out before anything waits for the engine */
+    if (g_ch_dw) { IOReturn cr = chKick(); if (cr) return cr; }
     if (!fDmaPending) return kIOReturnSuccess;
     if (!chipLive()) return kIOReturnNotReady;
     if (fGuiPending) { IOReturn gr = guiWait(!fXferPending); if (gr) return gr; }       /* the GUI stream first: the transfer's read-back below must never touch the aperture under a running engine */
@@ -327,11 +330,26 @@ IOReturn RageLTDevice::dmaWait(void)
 
 /* pairs already validated by the caller; c = the owner's context (copied under fLock).
  * Order (the established double-buffer engine): build into the buffer the engine is NOT reading -> wait for the stream in flight -> engine idle -> kick. */
+uint32_t RageLTDevice::chCap(void) { return (fDmaCmd2 && dmaCmdBytes == DMA_CMD_BYTES_BIG) ? dmaCmdBytes : 0u; }
+
+IOReturn RageLTDevice::chKick(void)
+{
+    uint32_t n = g_ch_dw, b = fDmaCur; volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva);
+    if (!n) return kIOReturnSuccess;
+    g_ch_dw = 0;                                                       /* before spriteKick: it calls dmaWait */
+    OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(MACH64_SRC_CNTL)); OSWriteLittleInt32((void *)w, 4u * n + 4u, 0u);
+    return spriteKick(b, n + 2u);
+}
+
 IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
 {
     RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
     volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
     if (!chipOK()) return kIOReturnNotReady;
+    const bool chain = g_ch_allow && chCap();
+    if (!chain || 4u * g_ch_dw + 8u * npairs + 4096u > chCap()) { rc = chKick(); if (rc) return rc; }
+    b = fDmaCmd2 ? fDmaCur : 0u; w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
+    if (chain) n = g_ch_dw;
     cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
     if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
 #define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
@@ -349,6 +367,7 @@ IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs
         }
         i += run;
     }
+    if (chain) { g_ch_dw = n; return kIOReturnSuccess; }
     PUT(MACH64_SRC_CNTL, 0);                                           /* terminator: leaves SRC_CNTL as the PIO path expects */
 #undef PUT
     bytes = 4u * n;

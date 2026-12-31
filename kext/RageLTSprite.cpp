@@ -9,6 +9,7 @@
 #include "rage_guard.h"
 #include "rage_abi.h"
 #include "RageLTEngine.h"
+#include "RageLTChain.h"
 
 #define SPR_STREAM_BYTES 0x11000u        /* fits both the small (0x12000) and big command buffers */
 #define SPR_SEED_PAIRS   80u
@@ -56,6 +57,7 @@ IOReturn RageLTDevice::spriteKick(uint32_t b, uint32_t ndw)
 IOReturn RageLTDevice::spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_t len)
 {
     const RageSpriteHdr *h = (const RageSpriteHdr *)blob; const RageSpriteState *st; const RageSprite *sp;
+    uint32_t cap = 0, limit = 0;
     uint32_t i, k, n = 0, cur = 0xffffffffu, b = 0, dpw, *seed; struct rage_ctx c; IOReturn rc = kIOReturnSuccess; volatile uint32_t *w = 0;
     if (h->nstate == 0 || h->nstate > RAGE_SPRITE_MAX_STATES || h->nsprite > RAGE_SPRITE_MAX_BYTES / sizeof(RageSprite)
         || len != sizeof *h + h->nstate * sizeof(RageSpriteState) + h->nsprite * sizeof(RageSprite)) return kIOReturnBadArgument;
@@ -74,17 +76,21 @@ IOReturn RageLTDevice::spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_
     }
     c.tex_fmt = 2u; c.tex2_fmt = 0; c.tex_set = 0;      /* every sprite texture is colour index; offsets come from the states */
     dpw = c.tgt_bpp == 2 ? (c.tgt_555 ? RAGE_PIXW_555 : RAGE_PIXW_565) : RAGE_PIXW_8888;
+    cap = chCap(); limit = cap ? cap : SPR_STREAM_BYTES;
+    if (!cap) { rc = chKick(); if (rc) goto out; }
     for (i = 0; i < h->nsprite; i++) {
         const RageSprite *s = &sp[i]; uint32_t xy10, xy01;
         /* room for a full state change + this sprite + the terminator; a new stream starts with its state again */
-        if (w && 4u * (n + 2u * (SPR_SEED_PAIRS + 32u + RAGE_SPRITE_PAIRS) + 64u) > SPR_STREAM_BYTES) {
-            SPUT(MACH64_SRC_CNTL, 0); rc = spriteKick(b, n); if (rc) goto out;
+        if (w && 4u * (n + 2u * (SPR_SEED_PAIRS + 32u + RAGE_SPRITE_PAIRS) + 64u) > limit) {
+            if (cap) { g_ch_dw = n; rc = chKick(); if (rc) goto out; }
+            else { SPUT(MACH64_SRC_CNTL, 0); rc = spriteKick(b, n); if (rc) goto out; }
             w = 0;
         }
         if (!w) {
+            if (cap && 4u * (g_ch_dw + 2u * (SPR_SEED_PAIRS + 32u + RAGE_SPRITE_PAIRS) + 2048u) > cap) { rc = chKick(); if (rc) goto out; }
             b = fDmaCmd2 ? fDmaCur : 0u;
             if (!fDmaCmd2) { rc = dmaWait(); if (rc) goto out; }
-            w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); n = 0; cur = 0xffffffffu;
+            w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); n = cap ? g_ch_dw : 0; cur = 0xffffffffu;
         }
         if (s->state != cur) {
             const RageSpriteState *ss = &st[s->state]; uint32_t pp[64], np, restore = cur == 0xffffffffu;
@@ -112,7 +118,7 @@ IOReturn RageLTDevice::spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_
         if (h->flags & RAGE_SPRITE_SHARED) { SVTX(1u, s->s0, s->t1, xy01); SPUT(MACH64_ONE_OVER_AREA_UC, s->ooa ^ 0x80000000u); }   /* slot order TL, BL, BR: the opposite winding */
         else { SVTX(0u, s->s0, s->t0, s->xy0); SVTX(1u, s->s1, s->t1, s->xy1); SVTX(2u, s->s0, s->t1, xy01); SPUT(MACH64_ONE_OVER_AREA_UC, s->ooa); }
     }
-    if (w) { SPUT(MACH64_SRC_CNTL, 0); rc = spriteKick(b, n); }
+    if (w) { if (cap) { g_ch_dw = n; } else { SPUT(MACH64_SRC_CNTL, 0); rc = spriteKick(b, n); } }
     if (rc == kIOReturnSuccess) ++fFenceSubmitted;
 out:
     if (rc) rage_pal_invalidate();

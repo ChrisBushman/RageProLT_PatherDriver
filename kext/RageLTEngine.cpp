@@ -5,6 +5,7 @@
 #include <IOKit/IOLib.h>
 #include "rage_guard.h"
 #include "RageLTEngine.h"
+#include "RageLTChain.h"
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -279,6 +280,7 @@ IOReturn RageLTDevice::fenceWait(uint32_t seq)
 
 IOReturn RageLTDevice::waitFence(uint32_t seq)
 {
+    if ((g_ch_dw || fGuiPending) && chipLive() && dmaWait()) return kIOReturnTimeout;   /* a held or running chain may carry work already counted as done */
     if ((int32_t)(fFenceCompleted - seq) >= 0) return kIOReturnSuccess;
     if (!chipLive()) return kIOReturnNotReady;
     if (fDmaPending && dmaWait()) return kIOReturnTimeout;
@@ -382,13 +384,13 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             np2 = prologuePairs(&c, sb + 2u * ns);
             ns += np2;
             for (k = 0; k < npairs; k++) { sb[2u * (ns + k)] = pairs[2u * k]; sb[2u * (ns + k) + 1u] = (pairs[2u * k] == MACH64_Z_CNTL && !c.z_set) ? 0u : pairs[2u * k + 1u]; }
-            rc = dmaSubmit(0, sb, ns + npairs);
+            g_ch_allow = 1; rc = dmaSubmit(0, sb, ns + npairs); g_ch_allow = 0;
             if (rc == kIOReturnSuccess) { g_rage_pal_at = c.ci_seed; ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }
             rage_pal_invalidate(); IOLockUnlock(fLock); return rc;
         }
     }
     if (!seed && dmaActive() && npairs + 8u <= 8192u + 8u) {       /* everything that needs no palette load, including colour-index batches whose palette is still in the cache */
-        rc = dmaSubmit(&c, pairs, npairs);
+        g_ch_allow = 1; rc = dmaSubmit(&c, pairs, npairs); g_ch_allow = 0;
         if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }   /* returns without waiting: the next engine operation drains */
         IOLockUnlock(fLock); return rc;
     }

@@ -3,6 +3,7 @@
  * a PPC read of an un-initialised chip blocks the CPU forever (docs/memory-map.md 6), so the chip is only touched once a later phase
  * establishes that the boot init (RageStubFB on the G4, Apple's ATY,264LTPro on the Lombard) has run.  No floating point anywhere. */
 #include "RageLTDevice.h"
+#include "RageLTChain.h"
 #include "RageLTSurfaceClient.h"
 #include <IOKit/IOLib.h>
 #include <libkern/OSByteOrder.h>
@@ -142,7 +143,7 @@ void RageLTDevice::releaseOwner(uint32_t owner)
 {
     uint32_t n;
     IOLockLock(fLock);
-    if (fEngineLive && fDmaPending) (void)dmaWait();            /* the engine may still be drawing into memory that is about to be reused */
+    if (fEngineLive && (fDmaPending || g_ch_dw)) (void)dmaWait();            /* the engine may still be drawing into memory that is about to be reused */
     { struct rage_ctx *c = ctxFor(owner, false); if (c) c->owner = 0; }
     if (fOvlOwner && fOvlOwner == owner) { (void)ovlDisableLocked(); fOvlOwner = 0; }          /* the scaler must stop reading this client's VRAM before it is freed */
     if (fEngineLive) (void)idleWait();                          /* stock drains the engine before the client's memory is released */
