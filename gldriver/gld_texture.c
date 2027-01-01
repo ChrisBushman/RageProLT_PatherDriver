@@ -50,6 +50,7 @@ typedef struct {
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
     uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
     uint32_t cpu_retry;                    /* binds left before the next attempt to get VRAM for a cpu_only slot */
+    uint32_t cpu_wait;                     /* the interval that countdown started from: 1 after the first refusal, doubled after each further one */
     int32_t  ckey;                         /* colour-index texture: the index of its one transparent palette entry (-1 none) */
     uint32_t ci_exp;                       /* a colour-index image stored expanded through its table (ph1 / ph2 = that table's hash): a table change means a re-upload */
     uint32_t seed_pgen;                    /* pool generation seed_cur belongs to (0 = the texture's own seed) */
@@ -974,7 +975,10 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
     }
     if (!slot) { int k; for (k = 0; k < 12; k++) { free(mir_bufs[k]); free(dec_bufs[k]); } return 0; }
     cpu_free(slot);
-    slot->cpu_only = (uint32_t)cpu_only; slot->cpu_retry = CPU_RETRY_BINDS;
+    slot->cpu_only = (uint32_t)cpu_only;
+    /* A refusal is usually momentary (the blocks belong to other clients and age out), and the CPU path is far too slow to wait many binds for: retry at the next bind, then back off. */
+    slot->cpu_wait = !cpu_only ? 0u : !slot->cpu_wait ? 1u : slot->cpu_wait >= CPU_RETRY_BINDS / 2u ? CPU_RETRY_BINDS : slot->cpu_wait * 2u;
+    slot->cpu_retry = slot->cpu_wait;
     if (cpu_only) { slot->off = 0; slot->rsize = 0; slot->owner = 0; slot->w = lvl[0].w; slot->h = lvl[0].h; }
     slot->hwfmt = hwfmt; slot->bpt = bpt; slot->texobj = texobj; slot->tick = ++g_tick;
     slot->seed_off = 0; slot->seed_cur = 0; slot->seed_pgen = 0; slot->ph1 = ci_try ? ci_ph1 : ci_exp_h1; slot->ph2 = ci_try ? ci_ph2 : ci_exp_h2; slot->ckey = ci_try ? ci_ck : -1; slot->ci_exp = ci_exp && !ci_native;
@@ -2301,6 +2305,29 @@ void mach64_tex_replay_drop(const rgb_t *rb)
     g_replay_n = w;
 }
 void mach64_tex_note_batch_refs(rgb_t *rb) { tex_refresh(rb, 0); }
+/* The texture block holding `off` for this context. */
+int mach64_tex_at(const rgb_t *rb, uint32_t off, uint32_t *key, uint32_t *start, uint32_t *len)
+{
+    int i;
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) {
+        const mach64_tex_slot *s = &g_slots[i];
+        if (s->key && s->owner == rb && s->rsize && off >= s->off && off - s->off < s->rsize) { *key = s->key; *start = s->off; *len = s->rsize; return 1; }
+    }
+    return 0;
+}
+/* Split submit: make one segment's texture resident (it is the only one this submit needs) and describe where it is now.  0 = done. */
+int mach64_tex_seg_restore(gld_context *ctx, rgb_t *rb, uint32_t key, uint32_t off, uint32_t len, rgb_remap *map)
+{
+    mach64_tex_slot *s = slot_find(key);
+    if (s && (!s->rsize || s->owner != rb) && s->texobj) { if (s->cpu_only) s->hlen = 0;      /* an earlier refusal: defeat the unchanged-upload shortcut */
+        mach64_upload_core(ctx, s->texobj); s = slot_find(key); }
+    if (!s || s->rsize != len || s->owner != rb) return -1;
+    slot_stamp(s);                                 /* a loss before the submit is noticed again */
+    map->lo = off; map->len = len; map->key = key; map->delta = s->off - off; map->unbind = 0;
+    return 0;
+}
+/* Blocks moved or were freed behind the draw path's back: the next draw binds again. */
+void mach64_tex_evicted_hint(void) { g_moved++; }
 /* bind_texture stamps the slots it binds with the batch generation, but mach64_hw_tri may flush (buffer full, or the sampler setup changed) between the bind and the draw, which moves the generation on:
  * the draw then lands in a batch whose generation the slot does not carry, and a reclaim of that slot would not be recorded for replay.  hw_tri restamps after such a flush. */
 void mach64_tex_restamp(void) { int b; for (b = 0; b < 2; b++) if (g_bound_slot[b] && g_bound_slot[b]->key) slot_stamp(g_bound_slot[b]); if (g_cpu_slot) slot_stamp(g_cpu_slot); if (g_cpu_slot2) slot_stamp(g_cpu_slot2); }

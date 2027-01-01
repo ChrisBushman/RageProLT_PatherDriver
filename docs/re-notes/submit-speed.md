@@ -30,6 +30,14 @@ Letting textures of any format share a batch exposed two faults in the texture b
 - "Is this texture named by an unsent batch?" was one counter for the whole process, so another context's submit made a pending batch look sent: its textures were rewritten or
   freed under it. Each context now has its own batch number (`rgb_t.bgen`), and a release flushes the context that owns the block.
 - A reclaim replay recognised a texture lost twice by its VRAM offset; a re-upload can land in another lost texture's old block. It now goes by texture.
+- A batch can name more textures than fit at once after another context takes video memory (a game starting its surface while the desktop's batch is queued). The replay then
+  left some quads without their texture: white tiles on the desktop that stayed until something repainted them, and those textures stayed on the CPU path afterwards. Such a batch
+  is now submitted one texture's stretch at a time, each behind the render state it started with (`flush_split`), so no submit needs more than one texture resident.
+  Test: `tools/ragegl/tex_split_test.c` (4 of 96 quads wrong before, none after).
+- With video memory full, a refusal can also hit when nothing of ours is left to evict: the desktop's textures are inside the kernel's grace window (8 submits, or 8 x 33 ms
+  idle), and joining means we submit far less often than before. `flush_split` therefore waits 40 ms and asks again (up to 8 times), and it takes one-texture batches too.
+  Outside a replay the texture goes to the CPU path as before, but is retried at the next bind, doubling up to 200: at CPU speed 200 binds never went by, and Sonic R stayed
+  in software drawing (the screen captured mostly black, mid-frame).
 
 ## Private triangle path
 Not OpenGL, and only for an application that asks for it. The bundle puts the address of `rage_priv_fan` (decimal) in the environment variable `RAGE_PRIV` when a context

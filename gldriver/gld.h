@@ -90,10 +90,16 @@ typedef char _gld_ctx_size_check[(sizeof(gld_context)==0x200)?1:-1];
 #define GLD_BATCH_LIMIT      (GLD_BATCH_DWORDS - 512u)
 #define GLD_BATCH_CI_LIMIT   (8000u - 512u)     /* CI8 batches: under the 8000-pair kernel chunk (rgb_flush_ex), see mach64_hw_tri */
 
+/* A stretch of the pending batch that samples one texture: its first word, the render state it started with, and the block it was built against. */
+#define GLD_SEG_MAX 64
+typedef struct { uint32_t at, key, off, len; m64_state st; } gld_seg;
+
 typedef struct {
     rgb_t      rb;                 /* the kernel GL client (target, Z, scissor, textures, submit, present) */
     m64_state  hw;                 /* shadow of the engine's raster state  */
     uint32_t   dirty;              /* MACH64_DIRTY_* flags                 */
+    gld_seg    seg[GLD_SEG_MAX];   /* where the batch changes texture (mach64_flush_split) */
+    int        nseg, seg_unknown;  /* seg_unknown: some draw's texture block was not identified, the batch cannot be split */
     m64_cmdbuf batch;              /* persistent packet buffer over batchbuf */
     uint32_t   batchbuf[GLD_BATCH_DWORDS];
     unsigned char *gc;             /* GLEngine's gc for this context (pixel-store state) */
@@ -258,6 +264,9 @@ extern int mach64_black_rgb;   /* draw the textured fragment with vertex RGB 0 (
 extern float mach64_tex_mscale2[2], mach64_tex_mbias2[2];   /* the same coordinate map for the secondary map */
 extern int mach64_tex_noinset;
 extern int mach64_tex_cube;
+int mach64_tex_at(const rgb_t *rb, uint32_t off, uint32_t *key, uint32_t *start, uint32_t *len);
+int mach64_tex_seg_restore(gld_context *ctx, rgb_t *rb, uint32_t key, uint32_t off, uint32_t len, rgb_remap *map);
+void mach64_tex_evicted_hint(void);
 extern int mach64_tex_cpu2d;      /* the 2D texture bound for this draw has no VRAM: the CPU rasteriser shades it */
 int mach64_zs_cpu_tex_draw(gld_context *ctx, const m64_vertex *va, const m64_vertex *vb, const m64_vertex *vc);
 extern int mach64_fog_cpu, mach64_fog_on, mach64_spec_mode, mach64_flat_on, mach64_env_add;

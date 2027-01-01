@@ -316,6 +316,43 @@ static int mode_check_impl(gld_context *ctx)
 
 /* ---- batching -------------------------------------------------------- */
 uint32_t mach64_nreplay, mach64_nreplay_dropped;   /* statistics: batches replayed after a reclaim, batches given up on */
+/* The batch names several textures and some were taken by another context.  Submitted whole they would all have to be resident at once, and under VRAM pressure they cannot be
+ * (the quads of those that did not fit were drawn without their texture: white tiles on the Quartz Extreme desktop).  Submit one texture's stretch at a time instead, each behind
+ * the state it started with, so a submit never needs more than one texture -- what an unjoined batch needs. */
+static void flush_split(gld_context *ctx)
+{
+    mach64_priv *p = MACH64_PRIV(ctx);
+    size_t n = p->batch.n, cap = n + 512u;
+    uint32_t *words = (uint32_t *)malloc(n * 4u), *out = (uint32_t *)malloc(cap * 4u);
+    int k, tries;
+    if (!words || !out) { free(words); free(out); mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); return; }
+    memcpy(words, p->batch.buf, n * 4u);
+    p->in_replay = 1;                               /* the uploads below must not flush this batch again */
+    for (k = 0; k < p->nseg; k++) {
+        const gld_seg *g = &p->seg[k];
+        size_t a = k ? g->at : 0, b = k + 1 < p->nseg ? p->seg[k + 1].at : n;
+        m64_cmdbuf t; uint32_t st = 1;
+        m64_cb_init(&t, out, cap); t.direct = p->batch.direct; t.tfmt = t.tfmt2 = t.have = 0;
+        m64_emit_state(&t, &g->st);
+        memcpy(t.buf + t.n, words + a, (b - a) * 4u); t.n += b - a;
+        p->rb.bgen = ++mach64_gen_next;             /* only this stretch's texture is pending from here on: every other block may be evicted to make room */
+        for (tries = 0; tries < 8 && st; tries++) {
+            rgb_remap map;
+            mach64_tex_replay_drop(&p->rb);
+            /* No room usually means other clients' textures are still inside the kernel's grace window (8 submits, or 8 x 33 ms idle): wait and ask again. */
+            if (mach64_tex_seg_restore(ctx, &p->rb, g->key, g->off, g->len, &map)) { usleep(40000); continue; }
+            rgb_set_remap(&p->rb, &map, 1); st = 0;
+            rgb_flush_ex(&p->rb, &t, &st);
+            if (st) mach64_tex_note_batch_refs(&p->rb);
+        }
+        if (st) mach64_nreplay_dropped++;           /* this texture alone does not fit: leave its stretch undrawn, counted */
+    }
+    rgb_set_remap(&p->rb, 0, 0);
+    mach64_tex_replay_drop(&p->rb);
+    p->in_replay = 0;
+    mach64_tex_evicted_hint();
+    free(words); free(out);
+}
 void mach64_flush_batch(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
@@ -329,6 +366,7 @@ void mach64_flush_batch(gld_context *ctx)
      * given to a new block of ours, which the kernel would accept silently. */
     {   rgb_remap map[RGB_REMAP_MAX]; uint32_t nmap = 0;
         for (tries = 0; ; tries++) {
+            if (mach64_tex_replay_pending(&p->rb) && p->nseg >= 1 && !p->seg_unknown && (p->nseg > 1 || !p->seg[0].st.multitex)) { mach64_nreplay++; flush_split(ctx); break; }
             if (mach64_tex_replay_pending(&p->rb)) { p->in_replay = 1; nmap = mach64_tex_replay_prepare(ctx, &p->rb, map, RGB_REMAP_MAX, nmap); p->in_replay = 0; mach64_nreplay++; }
             rgb_set_remap(&p->rb, map, nmap);                   /* the remap always applies to the ORIGINAL offsets in the buffer; tries compose it */
             st = 0;
@@ -520,7 +558,7 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
          * batch makes them sample the NEW texture (Chess board: every dark square drawn light).  Start a new submit whenever the sampler setup changes. */
         uint32_t sig[10]; const m64_state *s = &p->hw; int i;
         M64_TSIG(sig, s, i);
-        if (p->batch.n && p->tsig_valid && __builtin_memcmp(sig, p->tsig, sizeof sig) && !((p->rb.features & RAGE_FBIT_TEXSTREAM) && !s->multitex && m64_tsig_joins(p->tsig, sig))) {
+        if (p->batch.n && p->tsig_valid && __builtin_memcmp(sig, p->tsig, sizeof sig) && !((p->rb.features & RAGE_FBIT_TEXSTREAM) && !s->multitex && p->nseg < GLD_SEG_MAX && m64_tsig_joins(p->tsig, sig))) {
             mach64_flush_batch(ctx); mach64_tex_restamp();
             if (p->moved_seen != mach64_tex_moved()) {           /* the flush replayed lost textures and this draw's own texture moved: its state still names the old block.  Bind again. */
                 (void)mach64_bind_texture(ctx); mach64_tex_restamp(); M64_TSIG(sig, s, i);
@@ -532,6 +570,7 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
     if (p->batch.n == 0) {
         uint32_t *sh;
         p->emitted_valid = 0; p->batch.tfmt = p->batch.tfmt2 = p->batch.have = 0;
+        p->nseg = 0; p->seg_unknown = 0;
         p->batch.direct = (p->rb.features & RAGE_FBIT_PACKETS) && m64_on(M64_SW_PACKETS);
         p->batch.buf = p->batchbuf; p->batch.cap = GLD_BATCH_DWORDS;
         if (p->batch.direct) {
@@ -542,6 +581,11 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
     if (p->dirty & MACH64_DIRTY_STATE) {
         /* Only the texture's address differs from the block this batch already carries: write the address and flush the texture cache, not the whole block. */
         m64_state was;
+        if (p->hw.textured && (!p->nseg || p->hw.tex_0_off < p->seg[p->nseg - 1].off || p->hw.tex_0_off - p->seg[p->nseg - 1].off >= p->seg[p->nseg - 1].len)) {
+            gld_seg g;                              /* another texture from here on */
+            g.at = (uint32_t)p->batch.n; g.st = p->hw;
+            if (p->nseg < GLD_SEG_MAX && mach64_tex_at(&p->rb, p->hw.tex_0_off, &g.key, &g.off, &g.len)) p->seg[p->nseg++] = g; else p->seg_unknown = 1;
+        }
         /* A new texture address reaches the triangles still being drawn: their last pixels sample the NEXT texture (tools/ragegl/tex_edge_test.c).  One register write ahead of it
          * stops that (measured; most registers work, SETUP_CNTL does not; the chip's rule is not documented).  RAGE_SYNC=0 leaves it out, for the test. */
         if (p->batch.n && p->emitted_valid && p->hw.textured && (p->hw.tex_0_off != p->emitted.tex_0_off || p->hw.tex_size_pitch != p->emitted.tex_size_pitch)) {
