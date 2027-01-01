@@ -151,14 +151,16 @@ void mach64_tex_ctx_gone(rgb_t *rb)
     if (g_cur == rb) g_cur = 0;
 }
 
-/* A display mode change dropped the kernel's allocations: every resident texture is evicted (key + texobj kept) and re-uploads on its next bind. */
+/* A context has noticed a display mode change: ITS resident textures are evicted (key + texobj kept) and re-upload on their next bind.  Only its own: every context notices at
+ * its own next draw, and one that notices late must not free blocks another has just uploaded and named in an unsent batch (the kernel keeps texture blocks across a mode
+ * change; one it does revoke is reported through the reclaim epoch). */
 static uint32_t g_tex_epoch;      /* bumped by everything that changes a slot, an upload or the pending queue: the bind memo (mach64_bind_texture) is valid only for one epoch */
-void mach64_tex_invalidate_all(void)
+void mach64_tex_invalidate(const rgb_t *rb)
 {
     g_tex_epoch++;
     int i;
     for (i = 0; i < MACH64_TEX_SLOTS; i++)
-        if (g_slots[i].key) { heap_free(g_slots[i].owner, g_slots[i].off); g_slots[i].off = 0; g_slots[i].rsize = 0; g_slots[i].owner = 0; g_slots[i].h1 = g_slots[i].h2 = g_slots[i].hlen = 0; }
+        if (g_slots[i].key && g_slots[i].owner == rb) { heap_free(g_slots[i].owner, g_slots[i].off); g_slots[i].off = 0; g_slots[i].rsize = 0; g_slots[i].owner = 0; g_slots[i].h1 = g_slots[i].h2 = g_slots[i].hlen = 0; }
 }
 
 #define M64_PENDING_MAX 1024   /* Quartz Extreme dirties dozens of layer textures between two draws (22 sub-image updates on one texture, 67 live textures in a dock hover): a 16-entry queue silently dropped the rest and their VRAM copies stayed stale */

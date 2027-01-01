@@ -18,7 +18,7 @@
 
 #define GLI_CLEAR_COLOR 0x6320
 extern uint32_t mach64_gen_next;
-extern void mach64_tex_invalidate_all(void);
+extern void mach64_tex_invalidate(const rgb_t *rb);
 extern void mach64_tex_ctx_gone(rgb_t *rb);
 
 /* ---- geometry -------------------------------------------------------- */
@@ -308,7 +308,7 @@ static int mode_check_impl(gld_context *ctx)
         p->batch.n = 0;                         /* anything queued targeted the old surface */
         p->rb.ovl_on = 0;                       /* the overlay was disabled by the kernel's will-change hook */
         rgb_release(&p->rb);                    /* the kernel does NOT drop our colour/Z blocks on a mode change (it only clears its cached target state): give them back, or every mode change leaks a display-sized target + Z until VRAM is full and the next compose target is refused */
-        mach64_tex_invalidate_all();
+        mach64_tex_invalidate(&p->rb);
         if (mach64_build_surface(ctx)) return 0;
     }
     return 1;

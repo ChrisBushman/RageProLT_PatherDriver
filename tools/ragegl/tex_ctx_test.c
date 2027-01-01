@@ -1,9 +1,10 @@
 /* tools/ragegl/tex_ctx_test.c - textures of a batch that is still unsent while (a) another context of the process submits, (b) VRAM runs out, (c) the application rewrites them.
  * Every quad must show the colour its texture had when it was drawn.  Run with RAGE_AB=1; draws the same sequence with RAGE_JOIN=0 and 1.  Arguments: other (0/1) update (0/1)
- * pressure (number of 256x256 textures the second context uploads per round).  exit 0 = no wrong quad */
+ * pressure (number of 256x256 textures the second context uploads per round) mode (1: the display depth changes before every round).  exit 0 = no wrong quad */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <ApplicationServices/ApplicationServices.h>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
@@ -23,7 +24,7 @@ static void quad(GLuint t, int cell)
 static void setup(void) { glViewport(0, 0, W, H); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, W, H, 0, -1, 1); glMatrixMode(GL_MODELVIEW); glLoadIdentity(); glDisable(GL_DITHER); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE); glEnable(GL_TEXTURE_2D); glColor3f(1, 1, 1); }
 int main(int argc, char **argv)
 {
-    int other = argc > 1 ? atoi(argv[1]) : 1, update = argc > 2 ? atoi(argv[2]) : 1, press = argc > 3 ? atoi(argv[3]) : 40;
+    int other = argc > 1 ? atoi(argv[1]) : 1, update = argc > 2 ? atoi(argv[2]) : 1, press = argc > 3 ? atoi(argv[3]) : 40, mode = argc > 4 ? atoi(argv[4]) : 0;
     CGDirectDisplayID ids[8]; CGDisplayCount nd = 0, di; CGLPixelFormatObj pf = 0; CGLContextObj A = 0, B = 0; long npix = 0;
     unsigned char *ma = calloc((size_t)W * H, 4), *mb = calloc((size_t)W * H, 4), *rb = malloc((size_t)W * H * 4); int join, total = 0;
     setvbuf(stdout, 0, _IONBF, 0);
@@ -46,6 +47,7 @@ int main(int argc, char **argv)
         CGLSetCurrentContext(B); setup(); glGenTextures(press, tb);
         for (round = 0; round < 8; round++) {
             int cell = 0, k;
+            if (mode) { boolean_t exact; CGDisplaySwitchToMode(ids[0], CGDisplayBestModeForParameters(ids[0], (round & 1) ? 32 : 16, CGDisplayPixelsWide(ids[0]), CGDisplayPixelsHigh(ids[0]), &exact)); sleep(3); }
             CGLSetCurrentContext(A); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
             for (k = 0; k < NT; k++, cell++) { quad(ta[k], cell); colour(ver[k], want[cell]); }      /* left unsent */
             if (other) {
@@ -53,6 +55,7 @@ int main(int argc, char **argv)
                 for (i = 0; i < press; i++) { fill(255, 255, 255); glBindTexture(GL_TEXTURE_2D, tb[i]); params(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB5, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, px); quad(tb[i], i % 70); }
                 glFlush(); CGLSetCurrentContext(A);
             }
+            if (mode) { CGLSetCurrentContext(B); quad(tb[0], 0); glFlush(); CGLSetCurrentContext(A); }      /* B draws for the first time since the switch */
             if (update) for (k = 0; k < NT; k += 2) { int c[3]; ver[k] += 7; colour(ver[k], c); fill(c[0], c[1], c[2]); glBindTexture(GL_TEXTURE_2D, ta[k]); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, px); }
             for (k = 0; k < NT; k++, cell++) { quad(ta[k], cell); colour(ver[k], want[cell]); }
             glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rb);
@@ -62,7 +65,7 @@ int main(int argc, char **argv)
                 if (bad) { wrong++; if (p[0] > 240 && p[1] > 240 && p[2] > 240) white++; }
             }
         }
-        printf("  RAGE_JOIN=%d other=%d update=%d pressure=%d: %d of 320 quads wrong (%d white)\n", join, other, update, press, wrong, white); total += wrong;
+        printf("  RAGE_JOIN=%d other=%d update=%d pressure=%d mode=%d: %d of 320 quads wrong (%d white)\n", join, other, update, press, mode, wrong, white); total += wrong;
         CGLSetCurrentContext(A); glDeleteTextures(NT, ta); glFinish(); CGLSetCurrentContext(B); glDeleteTextures(press, tb); glFinish();
     }
     return total ? 1 : 0;
