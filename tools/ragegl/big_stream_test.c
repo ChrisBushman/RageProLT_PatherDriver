@@ -63,8 +63,8 @@ int main(void)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
     ctab(GL_SHARED_TEXTURE_PALETTE_EXT, GL_RGBA8, 256, GL_RGBA, GL_UNSIGNED_BYTE, pal); glEnable(GL_SHARED_TEXTURE_PALETTE_EXT);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, P, P, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, pix); glEnable(GL_TEXTURE_2D);
-    {   static const int Ms[10][2] = { {4,1}, {24,1}, {60,1}, {300,1}, {2000,1}, {7000,1}, {13000,1}, {19200,1}, {19200,2}, {19200,3} };
-        for (mi = 0; mi < 10; mi++) {
+    {   static const int Ms[11][2] = { {4,1}, {24,1}, {60,1}, {300,1}, {2000,1}, {7000,1}, {13000,1}, {19200,1}, {19200,2}, {19200,3}, {19200,8} };
+        for (mi = 0; mi < 11; mi++) {
             int first, bad; printf("M=%d x%d ... ", Ms[mi][0], Ms[mi][1]); fflush(stdout); sync();
             bad = batch(Ms[mi][0], Ms[mi][1], &first); cases++;
             if (bad) { fail++; printf("FAIL: %d wrong, first %d\n", bad, first); } else printf("ok\n");

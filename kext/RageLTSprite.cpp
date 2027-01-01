@@ -27,7 +27,7 @@ IOReturn RageLTDevice::spriteKick(uint32_t b, uint32_t ndw)
     uint32_t bytes = 4u * ndw, nd, ringBus = fDmaRingBus + b * 0x4000u; IOReturn rc;
     volatile uint8_t *tab = fDmaRingKva + b * 0x4000u, *w = b ? fDmaCmdKva2 : fDmaCmdKva;
     nd = cmdTable(tab, b, bytes);
-    spr_flush(w, bytes);
+    spr_flush(w, CMD_AT(ndw));
     spr_flush(tab, 16u * nd);
     rc = dmaWait(); if (rc) return rc;
     if (eng_wait_idle(fRegs)) return kIOReturnTimeout;
@@ -42,7 +42,7 @@ IOReturn RageLTDevice::spriteKick(uint32_t b, uint32_t ndw)
     return kIOReturnSuccess;
 }
 
-#define SW(v)      do { OSWriteLittleInt32((void *)w, 4u * n, (v)); n++; } while (0)
+#define SW(v)      do { OSWriteLittleInt32((void *)w, CMD_AT(n), (v)); n++; } while (0)
 #define SPUT(r, v) do { SW(MACH64_ADRINDEX(r)); SW(v); } while (0)
 /* one vertex: the 7-register burst {S,T,W,SPEC,Z,ARGB,X_Y}; X_Y last latches the slot */
 #define SVTX(slot, s, t, xy) do { SW(MACH64_ADRINDEX(0x0240u + (slot) * 0x20u) | (6u << 16)); SW(s); SW(t); SW(0x3f800000u); SW(0u); SW(0u); SW(0xffffffffu); SW(xy); } while (0)
