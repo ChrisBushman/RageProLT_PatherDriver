@@ -168,6 +168,10 @@ IOReturn RageLTDevice::vramAlloc(uint32_t owner, uint32_t length, uint32_t align
     nv = 0;
     if (rc && rage_vram_plan_reclaim_ex(&fVram, length, align, owner, reclaimClock(), RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0) != 0) nv = 0;
     if (rc && !nv && flags == 0 && rage_vram_plan_reclaim_ex3(&fVram, length, align, owner, reclaimClock(), RAGE_RECLAIM_GRACE, vic, RAGE_RECLAIM_MAXV, &nv, 1, 0) != 0) nv = 0;     /* second pass for a target: own textures of any age */
+    /* Last resort: refusing is worse than taking a texture another client bound a moment ago.  The grace window only limits thrash; safety comes from the drain below and from the
+     * epoch protocol (the victim's next batch is refused and replayed).  The window counts submits, so a client that batches more keeps its textures 'fresh' longer
+     * (measured: Sonic R refused 512 KB with 1.2-1.7 MB of the compositor's textures inside the window). */
+    if (rc && !nv && rage_vram_plan_reclaim_ex3(&fVram, length, align, owner, reclaimClock(), 0u, vic, RAGE_RECLAIM_MAXV, &nv, flags == 0, 0) != 0) nv = 0;
     if (rc && nv) {      /* a non-texture block (compose target, Z) may also displace the owner's own cold textures */
         /* Take cold texture blocks from other contexts (docs/re-notes/qe-vram-reclaim-design.md 3.2).  Drain the engine first, exactly as vramFree does: a queued
          * batch may still read a victim.  Each victim owner's epoch moves and its bindings into the span are cleared, so nothing it submits later reads freed VRAM. */

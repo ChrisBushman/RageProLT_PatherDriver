@@ -35,6 +35,8 @@ New `rage_vram_alloc_reclaim(v, len, align, owner, now, out, victims[], &nvictim
 1. Try the normal best-fit. If it succeeds, done.
 2. Otherwise slide a window over the **sorted** extent table: a candidate span is a maximal run of gaps and `RAGE_VX_TEXTURE` extents **owned by other owners**, long enough for `len` at `align`, and containing no pinned extent. Cost of a candidate = sum over its textures of (age weight), so it prefers cold blocks and few victims. Pick the cheapest. O(n), n <= 192.
 3. Refuse any victim whose `stamp` is within the last `RAGE_RECLAIM_GRACE` binds (default: the 16 most recent), so a frame being drawn right now is never torn up.
+   Since 0.16 a request that fits no other way takes recently bound blocks too (a last pass with no grace): the drain and the epoch replay keep that correct, and refusing
+   left a client with no textures at all.
 4. Free the victims, then allocate in the freed span.
 
 Contiguity is why a window scan is used instead of "free the oldest until it fits" (which can free many blocks and still not produce one big enough gap).
