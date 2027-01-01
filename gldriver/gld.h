@@ -264,6 +264,8 @@ extern int mach64_black_rgb;   /* draw the textured fragment with vertex RGB 0 (
 extern float mach64_tex_mscale2[2], mach64_tex_mbias2[2];   /* the same coordinate map for the secondary map */
 extern int mach64_tex_noinset;
 extern int mach64_tex_cube;
+void mach64_hw_begin(gld_context *ctx, size_t room);
+int mach64_tex_lod_fixed(gld_context *ctx);
 int mach64_tex_at(const rgb_t *rb, uint32_t off, uint32_t *key, uint32_t *start, uint32_t *len);
 int mach64_tex_seg_restore(gld_context *ctx, rgb_t *rb, uint32_t key, uint32_t off, uint32_t len, rgb_remap *map);
 void mach64_tex_evicted_hint(void);

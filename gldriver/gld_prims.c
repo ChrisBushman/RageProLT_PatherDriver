@@ -773,14 +773,112 @@ static inline void pv_convert(m64_vertex *o, const pv_t *p, m64_org fb_h)
     mach64_pack_vertex(o, p->x + fb_h.ox, fb_h.fh - p->y, p->z, p->w, mach64_black_rgb ? p->argb & 0xff000000u : p->argb);
     __builtin_memcpy(&o->s, &s, 4); __builtin_memcpy(&o->t, &t, 4);
 }
+/* One fan written as chip words straight into the batch: each vertex converted once, the setup done once per fan.  The words are exactly what the triangle-at-a-time path
+ * (emit_tri_rv ... m64_emit_triangle) writes: the same conversion, edge inset, W scaling, winding swap and dropping of empty triangles (RAGE_AB=1 RAGE_PRIVCHECK=1 compares).
+ * Returns 0, nothing written, for state that needs that path. */
+typedef struct { uint32_t s, t, si, ti, w, z, argb, xy; float fw; int in; } pv_w;
+static uint32_t pv_tris_direct, pv_fans_slow, pv_checked, pv_differ;
+static size_t pv_start;                 /* where in the batch the last direct fan begins (for the check) */
+static void pv_report(void) { fprintf(stderr, "PRIVCHECK: fans compared %u, different %u; triangles direct %u, fans by the old path %u\n", pv_checked, pv_differ, pv_tris_direct, pv_fans_slow); }
+static inline uint32_t pv_bits(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4); return u; }
+static int pv_emit_direct(gld_context *ctx, const pv_t *p, int n)
+{
+    mach64_priv *pr = MACH64_PRIV(ctx); pv_w w[PV_MAX]; m64_org fb_h = FBH_OF(ctx); int i, textured, inset; uint32_t pm, *d;
+    float ss = 1.0f, bs = 0.0f, ts = 1.0f, bt = 0.0f;
+    static int dbg = -1;
+    if (dbg < 0) dbg = getenv("RAGE_DRAWLOG") != 0 || getenv("RAGE_TRILOG") != 0;
+    pm = mach64_gli_u32(ctx, GLI_POLYMODE);
+    if (dbg || !pr->attached || mach64_fog_pre || (pm != 0x1b021b02u && pm != 0) || (mach64_gli_u32(ctx, GLI_OFFSET_EN) & 0x00010000u) || !mach64_tex_lod_fixed(ctx)) return 0;
+    if (pr->hw.textured && pr->tex_slot) mach64_tex_select_lod(ctx, 1.0f, 1.0f);   /* the areas do not matter for such a texture */
+    pv_start = pr->batch.n;
+    pr->qe_dirty = 1;
+    mach64_frame_start(ctx);
+    if (!pr->attached) return 1;
+    if (mach64_tex_cpu2d && pr->zs_mode != 2) return 0;
+    mach64_zs_prepare(ctx);
+    if (pr->zs_mode == 2 || pr->hw.multitex) return 0;
+    mach64_zs_note_hw(ctx);
+    mach64_hw_begin(ctx, (size_t)(n - 2) * 26u + 64u);
+    if (pr->batch.n + (size_t)(n - 2) * 26u > pr->batch.cap) return 0;
+    textured = pr->hw.textured;
+    inset = textured && pr->tex_w > 0 && pr->tex_h > 0 && !mach64_tex_noinset;
+    if (inset) { m64_inset(pr->tex_w, &ss, &bs); m64_inset(pr->tex_h, &ts, &bt); }
+    for (i = 0; i < n; i++) {
+        pv_w *o = &w[i];
+        const float bias = 1.0f / 256.0f;
+        float x = p[i].x + fb_h.ox, y = fb_h.fh - p[i].y, s = p[i].u * mach64_tex_mscale[0] + mach64_tex_mbias[0], t = p[i].v * mach64_tex_mscale[1] + mach64_tex_mbias[1];
+        int32_t xi = rage_f2q(gld_bits(x + bias)), yi = rage_f2q(gld_bits(y + bias)), zi = rage_f2q(gld_bits((p[i].z * 65535.0f + 0.5f) * 0.25f));
+        if (zi < 0) zi = 0; else if (zi > 0xffff) zi = 0xffff;
+        o->xy = (((uint32_t)xi & 0xffffu) << 16) | ((uint32_t)yi & 0xffffu);
+        o->z = (uint32_t)zi << 15;
+        o->w = p[i].w != 0.0f ? pv_bits(p[i].w) : pv_bits(1.0f); o->fw = gld_flt(o->w);
+        o->argb = mach64_black_rgb ? p[i].argb & 0xff000000u : p[i].argb;
+        o->s = pv_bits(s); o->t = pv_bits(t);
+        o->in = inset && m64_bits_in_range((int32_t)o->s) && m64_bits_in_range((int32_t)o->t);
+        if (o->in) { o->si = pv_bits(gld_flt(o->s) * ss + bs); o->ti = pv_bits(gld_flt(o->t) * ts + bt); }
+    }
+    pv_start = pr->batch.n;
+    d = pr->batch.buf + pr->batch.n;
+    for (i = 2; i < n; i++) {
+        const pv_w *a = &w[0], *b = &w[i - 1], *c = &w[i];
+        int x0 = (int16_t)(a->xy >> 16), y0 = (int16_t)a->xy, x1 = (int16_t)(b->xy >> 16), y1 = (int16_t)b->xy, x2 = (int16_t)(c->xy >> 16), y2 = (int16_t)c->xy;
+        int dxa = x0 - x2, dyb = y1 - y2, dya = y0 - y2, dxb = x1 - x2, in, k, swap = 0; float ooa, scale = 0.0f; const pv_w *q[3];
+        if ((unsigned)(dxa + 32767) <= 65534u && (unsigned)(dyb + 32767) <= 65534u && (unsigned)(dya + 32767) <= 65534u && (unsigned)(dxb + 32767) <= 65534u) {
+            int cross = dxa * dyb - dya * dxb;
+            if (cross == 0) continue;
+            if (cross < 0) { swap = 1; cross = -cross; }
+            ooa = 16.0f / (float)cross;
+        } else {
+            long long cross = (long long)dxa * dyb - (long long)dya * dxb;
+            if (cross == 0) continue;
+            if (cross < 0) { swap = 1; cross = -cross; }
+            ooa = 16.0f / (float)cross;
+        }
+        in = a->in & b->in & c->in;
+        if (textured) {
+            float mx = a->fw > b->fw ? a->fw : b->fw;
+            if (c->fw > mx) mx = c->fw;
+            if (mx > 0.0f && mx < 0.5f) scale = 1.0f / mx;
+        }
+        q[0] = a; q[1] = swap ? c : b; q[2] = swap ? b : c;
+        for (k = 0; k < 3; k++) {
+            const pv_w *v = q[k];
+            d[0] = MACH64_ADRINDEX(MACH64_VERTEX_SLOT(k)) | (6u << 16);
+            d[1] = in ? v->si : v->s; d[2] = in ? v->ti : v->t;
+            d[3] = scale != 0.0f ? pv_bits(v->fw * scale) : v->w;
+            d[4] = 0; d[5] = v->z; d[6] = v->argb; d[7] = v->xy;
+            d += 8;
+        }
+        d[0] = MACH64_ADRINDEX(MACH64_ONE_OVER_AREA_UC); d[1] = pv_bits(ooa); d += 2;
+        pr->triangles++; pv_tris_direct++;
+    }
+    pr->batch.n = (size_t)(d - pr->batch.buf);
+    return 1;
+}
+
 /* The polygon p[0..n) as a fan. */
 static void pv_draw(gld_context *ctx, const pv_t *p, int n)
 {
     m64_vertex mv[PV_MAX]; m64_org fb_h; int i;
+    static int direct = -1, check; size_t end = 0; static uint32_t mine[PV_MAX * 26]; int compare = 0;
+    if (direct < 0) { const char *ab = getenv("RAGE_AB"), *e = ab ? getenv("RAGE_PRIVDIRECT") : 0; direct = !e || e[0] != '0'; check = ab && getenv("RAGE_PRIVCHECK"); if (check) atexit(pv_report); }
+    if (direct) {
+        if (!pv_emit_direct(ctx, p, n)) pv_fans_slow++;
+        else if (!check) return;
+        else {                                                /* write the fan again the old way behind the direct words and compare the two */
+            mach64_priv *pr = MACH64_PRIV(ctx);
+            end = pr->batch.n; memcpy(mine, pr->batch.buf + pv_start, (end - pv_start) * 4u); pr->batch.n = pv_start; compare = 1;
+        }
+    }
     fb_h = FBH_OF(ctx);
     for (i = 0; i < n; i++) pv_convert(&mv[i], &p[i], fb_h);
     /* &p[i] stands in for the GLEngine vertex: emit_tri_rv reads only x, y from it (offsets 0 and 4) */
     for (i = 2; i < n; i++) emit_tri_rv(ctx, &mv[0], &mv[i - 1], &mv[i], &p[0], &p[i - 1], &p[i]);
+    if (compare) {
+        mach64_priv *pr = MACH64_PRIV(ctx);
+        pv_checked++;
+        if (pr->batch.n != end || memcmp(mine, pr->batch.buf + pv_start, (end - pv_start) * 4u)) pv_differ++;
+    }
 }
 
 static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, const int *clip)

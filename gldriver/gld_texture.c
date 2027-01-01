@@ -1977,6 +1977,15 @@ static mach64_tex_slot *tex_variant(gld_context *ctx, mach64_tex_slot *base, uin
     return v;
 }
 
+/* Does mach64_tex_select_lod give the same answer for every triangle with the bound texture (no mip levels, one filter, no upsampled variant)? */
+int mach64_tex_lod_fixed(gld_context *ctx)
+{
+    mach64_priv *p = MACH64_PRIV(ctx);
+    const mach64_tex_slot *sl = (const mach64_tex_slot *)p->tex_slot;
+    if (!sl || !p->hw.textured || sl->nlevels < 1) return 1;
+    if (sl->mipmapped || (sl->bilinear_min != 0) != (sl->bilinear_mag != 0)) return 0;
+    return !(p->var_ok && sl->soft_alpha && !sl->var_fail && sl->bilinear_mag && sl->nlevels == 1 && sl->texobj);
+}
 void mach64_tex_select_lod(gld_context *ctx, float pix_area, float uv_area)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
