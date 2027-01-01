@@ -11,6 +11,7 @@
 #define MACH64_CAP_FLAGS    (0x00002540 | 0x00001000)
 #define MACH64_RENDERER_ID  0x00001100   /* +0x04; Apple: Rage128 0x1000, Radeon 0x1200, unused 0x1100 */
 extern void mach64_tex_ctx_gone(rgb_t *rb);
+extern uint32_t mach64_gen_next;
 
 int gldGetRendererInfo(gld_renderer_info *out, uint32_t renderer_mask)
 {
@@ -44,6 +45,7 @@ int gldCreateContext(gld_context **outp, void *pixfmt, void *shared, void *share
     if (!p) { free(ctx); return 0x2720; }
     ctx->backend = p;
     if (rgb_open(&p->rb)) { free(p); free(ctx); return 0x2719; }
+    p->rb.ctx = ctx; p->rb.bgen = ++mach64_gen_next;
     mach64_init_state(p);
     m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     if (pixfmt) {

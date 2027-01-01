@@ -25,6 +25,12 @@ The bundle uses the packet and shared submits only when the loaded kext reports 
 The chip applies a new texture address to triangles it is still drawing: their last pixels sample the next texture. One register write (`SCALE_3D_CNTL`) ahead of the address
 stops it (`SETUP_CNTL` does not; the rule is not documented). 0.15 has this fault for colour-index textures. Test: `tools/ragegl/tex_edge_test.c`.
 
+## A batch that names many textures
+Letting textures of any format share a batch exposed two faults in the texture bookkeeping (Quartz Extreme drew white blocks on the desktop). Test: `tools/ragegl/tex_ctx_test.c`.
+- "Is this texture named by an unsent batch?" was one counter for the whole process, so another context's submit made a pending batch look sent: its textures were rewritten or
+  freed under it. Each context now has its own batch number (`rgb_t.bgen`), and a release flushes the context that owns the block.
+- A reclaim replay recognised a texture lost twice by its VRAM offset; a re-upload can land in another lost texture's old block. It now goes by texture.
+
 ## Private triangle path
 Not OpenGL, and only for an application that asks for it. The bundle puts the address of `rage_priv_fan` (decimal) in the environment variable `RAGE_PRIV` when a context
 installs its dispatch table; the signature and vertex layout are at the function in `gldriver/gld_prims.c`. It returns 0 when the state needs something it does not do

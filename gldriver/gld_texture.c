@@ -45,7 +45,7 @@ typedef struct {
     uint32_t *cpu;                         /* lazily decoded ARGB8888 copy of level 0 for the CPU rasteriser (mach64_cpu_env); freed on re-upload/delete */
     uint32_t h1, h2, hlen;                 /* content hash of the source image(s) at the last upload: an unchanged re-upload is skipped */
     uint32_t soft_alpha, var_fail;         /* soft (not 0/255) 8-bit alpha in a small ARGB8888 texture -> eligible for the software-upsampled variant; var_fail: the variant could not be built (until the next upload) */
-    uint32_t gen;                          /* mach64_batch_gen when last bound: still referenced by the pending (unsubmitted) batch if == current */
+    uint32_t gen;                          /* owner->bgen when last bound: still referenced by that context's pending (unsubmitted) batch if equal (slot_pending) */
     void    *texobj;                       /* GLEngine texobj, for re-upload after eviction */
     rgb_t   *owner;                        /* the context connection that owns the kernel allocation (0 = none) */
     uint32_t cpu_only;                     /* no VRAM could be had: the levels live in cpu/cpul as ARGB8888 and the draw takes the CPU rasteriser (docs/re-notes/qe-vram-reclaim-design.md 3.4) */
@@ -60,7 +60,10 @@ typedef struct {
 } mach64_tex_slot;
 static mach64_tex_slot g_slots[MACH64_TEX_SLOTS];
 static mach64_tex_slot *g_bound_slot[2];
-uint32_t mach64_batch_gen = 1;   /* bumped by every real submit; slots stamp the generation they were last bound in */
+uint32_t mach64_gen_next = 1;    /* source of rgb_t.bgen values: one per context and batch, never reused (one counter for the whole process let another context's submit make a pending batch look sent) */
+/* A slot is stamped with its OWNER's batch; it is pending while that context has not submitted the batch. */
+static void slot_stamp(mach64_tex_slot *s) { s->gen = s->owner ? s->owner->bgen : 0u; }
+static int slot_pending(const mach64_tex_slot *s) { return s->rsize && s->owner && s->gen == s->owner->bgen; }
 static int             g_evict_used = 0;
 static uint32_t        g_tick = 0;
 static uint32_t        g_protect[2] = { 0, 0 };
@@ -106,7 +109,7 @@ static void tex_refresh(rgb_t *rb, uint32_t just_allocated)
         mach64_tex_slot *c = &g_slots[i];
         if (!c->key || c->owner != rb || !c->rsize) continue;
         if (blk_has(c->off) && !(just_allocated && c->off == just_allocated)) continue;                /* still ours */
-        if (c->gen == mach64_batch_gen && g_replay_n < REPLAY_MAX) {                                    /* the pending batch refers to it */
+        if (c->gen == rb->bgen && g_replay_n < REPLAY_MAX) {                                    /* the pending batch refers to it */
             replay_ent *e = &g_replay[g_replay_n++]; e->rb = rb; e->key = c->key; e->off = c->off; e->len = c->rsize; e->hwfmt = c->hwfmt; e->w = c->w; e->h = c->h;
         }
         c->off = 0; c->rsize = 0; c->owner = 0; c->h1 = c->h2 = c->hlen = 0; g_moved++;
@@ -120,10 +123,17 @@ static uint32_t heap_alloc(uint32_t size)
     if (g_cur->epoch_seen != g_cur->epoch) tex_refresh(g_cur, off);          /* blocks of ours were reclaimed: `off` may be an offset one of our stale slots still claims */
     return off;
 }
-/* The context whose batch is flushed before a block it names is returned to the kernel (a batch may name several textures: RAGE_FBIT_TEXSTREAM).  Freed first, the kernel would
- * refuse the whole batch for naming a block that is not ours.  Set on every bind and upload. */
-static gld_context *g_flush_ctx;
-static void release_vram(const mach64_tex_slot *v) { if (v->rsize && v->gen == mach64_batch_gen && g_flush_ctx) mach64_flush_batch(g_flush_ctx); }
+static gld_context *g_flush_ctx;        /* the context of the latest bind or upload */
+/* A block a pending batch names (a batch may name several textures: RAGE_FBIT_TEXSTREAM) is about to be freed or rewritten: submit THAT batch first, whichever context it
+ * belongs to.  Freed first, the kernel would refuse the whole batch; rewritten first, its triangles would sample the new image.  The flush may upload (a replay) for the other
+ * context, so the current connection is put back afterwards. */
+static void release_vram(const mach64_tex_slot *v)
+{
+    rgb_t *cur = g_cur; gld_context *fc = g_flush_ctx;
+    if (!slot_pending(v) || !v->owner->ctx) return;
+    mach64_flush_batch((gld_context *)v->owner->ctx);
+    g_cur = cur; g_flush_ctx = fc;
+}
 static void heap_free(rgb_t *owner, uint32_t off)
 {
     if (off && owner && rgb_tex_free(owner, off) == RGB_STALE) {
@@ -177,7 +187,7 @@ static mach64_tex_slot *slot_reclaim(void)
             if (!v || c->tick < v->tick) v = c;
         }
     if (!v) return 0;
-    if (v->rsize && v->gen == mach64_batch_gen) g_evict_used = 1;       /* the pending batch may still read its VRAM: the caller flushes it before the upload */
+    if (slot_pending(v)) g_evict_used = 1;       /* the pending batch may still read its VRAM: the caller flushes it before the upload */
     release_vram(v); heap_free(v->owner, v->off); v->off = 0; v->rsize = 0; v->owner = 0; v->key = 0; v->texobj = 0; v->h1 = v->h2 = v->hlen = 0;
     cpu_free(v); g_nslotevict++;
     return v;
@@ -225,7 +235,7 @@ static mach64_tex_slot *slot_alloc_locked(uint32_t key, uint32_t w, uint32_t h, 
             if (!v || c->tick < v->tick) v = c;
         }
         if (!v) break;
-        if (v->gen == mach64_batch_gen) g_evict_used = 1;
+        if (slot_pending(v)) g_evict_used = 1;
         release_vram(v); heap_free(v->owner, v->off); v->off = 0; v->rsize = 0; v->owner = 0; g_nevict++;
         off = heap_alloc(sz);
     }
@@ -299,11 +309,11 @@ void mach64_texture_deleted(gld_context *ctx, void *texobj)
 {
     pending_purge(texobj);
     g_tex_epoch++;
-    mach64_tex_slot *s; int used;
+    mach64_tex_slot *s;
+    (void)ctx;
     /* A draw that sampled this texture may still sit in the unsubmitted batch: submit it before the VRAM is returned (the kernel validates texture offsets against the
      * owner's live allocations, so a batch naming a freed block samples garbage -- found with probes that delete the texture before reading the frame back). */
-    TEX_LOCK(); s = slot_find(tex_key(texobj)); used = s && s->rsize && s->gen == mach64_batch_gen; TEX_UNLOCK();
-    if (used && ctx) mach64_flush_batch(ctx);
+    TEX_LOCK(); s = slot_find(tex_key(texobj)); if (s) release_vram(s); TEX_UNLOCK();
     TEX_LOCK();
     s = slot_find(tex_key(texobj));
     cube_cache_drop(tex_key(texobj)); vol_cache_drop(tex_key(texobj));
@@ -634,7 +644,7 @@ static uint32_t ci_pool_put(const unsigned char *pl, uint32_t be, const uint16_t
     }
     TEX_UNLOCK();
     if (!pool) return 0;
-    pool->tick = ++g_tick; pool->gen = mach64_batch_gen;
+    pool->tick = ++g_tick; slot_stamp(pool);
     base = (pool->off + CI_SEED_BYTES - 1u) & ~(CI_SEED_BYTES - 1u);
     for (i = 0; i < CI_POOL_N; i++) if (g_cip[i].tick && g_cip[i].h1 == a1 && g_cip[i].h2 == a2) { g_cip[i].tick = ++g_tick; return base + i * CI_SEED_BYTES; }
     for (i = 1; i < CI_POOL_N; i++) if (g_cip[i].tick < g_cip[v].tick) v = i;
@@ -763,7 +773,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
                 if (pal_same) { TEX_UNLOCK(); return 1; }
                 if (ex->hwfmt == 2u && ex->seed_off && ex->rsize && ex->owner == g_cur) {      /* the image is unchanged, only the palette: rewrite the seed texture, not the indices */
                     TEX_UNLOCK();
-                    if (ex->gen == mach64_batch_gen) mach64_flush_batch(ctx);                  /* the pending batch samples the old palette */
+                    release_vram(ex);                                                          /* a pending batch samples the old palette */
                     ci_build_pal(ci_pl, ci_be, ex->pal);
                     if (ci_seed_write(ex)) { ex->seed_cur = ex->seed_off; ex->seed_pgen = 0; ex->ph1 = ci_ph1; ex->ph2 = ci_ph2; ex->ckey = ci_ck; p->dirty |= MACH64_DIRTY_STATE; return 1; }
                     TEX_LOCK();                                                               /* the write failed: fall through to a full re-upload */
@@ -925,7 +935,7 @@ static int mach64_upload_core(gld_context *ctx, void *texobj)
         if ((f0 == 0x80E1u || f0 == 0x1908u) && *(const uint16_t *)(s + 2) == 0x1907u) alpha0 = 0;
         int attempt;
         hwfmt = 6u; bpt = 4u; slot = 0;
-        { mach64_tex_slot *pre; TEX_LOCK(); pre = slot_find(tex_key(texobj)); pre_used = (pre && pre->rsize && pre->owner == g_cur && pre->gen == mach64_batch_gen); TEX_UNLOCK(); }
+        { mach64_tex_slot *pre; TEX_LOCK(); pre = slot_find(tex_key(texobj)); pre_used = (pre && pre->rsize && pre->owner == g_cur && slot_pending(pre)); TEX_UNLOCK(); }
         if (lvl[0].w >= 1) {
             if (ci_native) { hwfmt = 2u; bpt = 1u; }                  /* colour index: 1 byte per texel, palette through the seed texture */
             else if (t0 == 0x8363u) { hwfmt = 4u; bpt = 2u; }
@@ -1512,7 +1522,7 @@ static int bind_texture_full(gld_context *ctx)
                     TEX_LOCK(); ub[u] = slot_find(key); TEX_UNLOCK();
                 }
                 if (ub[u] && !ub[u]->cpu_only && (!ub[u]->rsize || ub[u]->owner != g_cur)) ub[u] = 0;                   /* could not be made resident even host-side (video frame, no memory): draw untextured */
-                if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; } g_bound_slot[u] = ub[u];
+                if (ub[u]) { ub[u]->tick = ++g_tick; slot_stamp(ub[u]); } g_bound_slot[u] = ub[u];
                 if (ub[u] && ub[u]->ci_exp && ub[u]->texobj && UPTR_OK(key)) {          /* colour index stored expanded: a changed table (partial alpha, intensity, two units) needs a new image */
                     unsigned char pl[1024]; const unsigned char *raw = 0; uint32_t raw_n = 0, be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, pl, &raw, &raw_n), a1, a2;
                     if (be) {
@@ -1524,7 +1534,7 @@ static int bind_texture_full(gld_context *ctx)
                             mach64_flush_batch(ctx);                          /* the pending batch samples the old image */
                             mach64_upload(ctx, to);
                             TEX_LOCK(); ub[u] = slot_find(key); TEX_UNLOCK();
-                            if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; } g_bound_slot[u] = ub[u];
+                            if (ub[u]) { ub[u]->tick = ++g_tick; slot_stamp(ub[u]); } g_bound_slot[u] = ub[u];
                         }
                     }
                 }
@@ -1552,7 +1562,7 @@ static int bind_texture_full(gld_context *ctx)
                 noci_add(key2); ub[u2]->hlen = 0;
                 mach64_upload(ctx, to);
                 TEX_LOCK(); ub[u2] = slot_find(key2); TEX_UNLOCK();
-                if (ub[u2]) { ub[u2]->tick = ++g_tick; ub[u2]->gen = mach64_batch_gen; } g_bound_slot[u2] = ub[u2];
+                if (ub[u2]) { ub[u2]->tick = ++g_tick; slot_stamp(ub[u2]); } g_bound_slot[u2] = ub[u2];
             }
         }
         bound = 0; bound2 = 0; punit = 0;
@@ -1871,7 +1881,7 @@ int mach64_bind_texture(gld_context *ctx)
     if (!memo_mode) return bind_texture_full(ctx);
     (void)mach64_gli_u32(ctx, 0);
     g = g_gli_g;
-    if (g && g_gli_ctx == ctx && g_memo.valid && g_memo.ctx == ctx && g_memo.rb == (void *)&p->rb && g_memo.epoch == g_tex_epoch && g_memo.bgen == mach64_batch_gen && !*(volatile int *)&g_npending
+    if (g && g_gli_ctx == ctx && g_memo.valid && g_memo.ctx == ctx && g_memo.rb == (void *)&p->rb && g_memo.epoch == g_tex_epoch && g_memo.bgen == p->rb.bgen && !*(volatile int *)&g_npending
         && memo_a_same(g) && !__builtin_memcmp(g_memo.b, (const void *)(uintptr_t)(g + MEMO_B_LO), sizeof g_memo.b)
         && (!g_ciw_ptr || !__builtin_memcmp(g_ciw_ptr, g_ciw_copy, g_ciw_n))) {
         g_memo_hits++;
@@ -1895,7 +1905,7 @@ int mach64_bind_texture(gld_context *ctx)
     ret = bind_texture_full(ctx);
     g = g_gli_g;
     if (g && g_gli_ctx == ctx && !*(volatile int *)&g_npending && !g_ciw_many) {
-        g_memo.ctx = ctx; g_memo.rb = (void *)&p->rb; g_memo.epoch = g_tex_epoch; g_memo.bgen = mach64_batch_gen; g_memo.ret = ret; g_memo.valid = 1;
+        g_memo.ctx = ctx; g_memo.rb = (void *)&p->rb; g_memo.epoch = g_tex_epoch; g_memo.bgen = p->rb.bgen; g_memo.ret = ret; g_memo.valid = 1;
         memo_a_save(g); __builtin_memcpy(g_memo.b, (const void *)(uintptr_t)(g + MEMO_B_LO), sizeof g_memo.b);
     } else g_memo.valid = 0;
     if (memo_mode == 2 && ((g_memo_hits + g_memo_miss) & 0xfffu) == 0) fprintf(stderr, "RAGE memo: %u hits, %u misses, %u mismatches\n", g_memo_hits, g_memo_miss, g_memo_bad);
@@ -1950,7 +1960,7 @@ static mach64_tex_slot *tex_variant(gld_context *ctx, mach64_tex_slot *base, uin
     if (!v) { free(dst); base->var_fail = 1; return 0; }
     if (g_evict_used) mach64_flush_batch(ctx);
     cpu_free(v);
-    v->hwfmt = 6u; v->bpt = 4u; v->texobj = 0; v->tick = ++g_tick; v->gen = mach64_batch_gen; v->has_alpha = 1u; v->nlevels = 1; v->clamp_s = base->clamp_s; v->clamp_t = base->clamp_t;
+    v->hwfmt = 6u; v->bpt = 4u; v->texobj = 0; v->tick = ++g_tick; slot_stamp(v); v->has_alpha = 1u; v->nlevels = 1; v->clamp_s = base->clamp_s; v->clamp_t = base->clamp_t;
     v->noinset = base->noinset; v->bilinear_mag = base->bilinear_mag; v->bilinear_min = base->bilinear_min; v->min_filter = base->min_filter; v->mipmapped = 0u; v->soft_alpha = 0u; v->var_fail = 1u;
     v->wscale[0] = base->wscale[0]; v->wscale[1] = base->wscale[1]; v->wbias[0] = base->wbias[0]; v->wbias[1] = base->wbias[1];
     v->lvl_off[0] = v->off; v->lvl_w[0] = vw; v->lvl_h[0] = vh;
@@ -1983,7 +1993,7 @@ void mach64_tex_select_lod(gld_context *ctx, float pix_area, float uv_area)
                     mach64_tex_slot *vs = tex_variant(ctx, (mach64_tex_slot *)sl, F);
                     if (vs && vs->lvl_off[0]) {
                         uint32_t vw = vs->lvl_w[0], vh = vs->lvl_h[0], vl = ilog2u(vw), vhl = ilog2u(vh);
-                        vs->tick = ++g_tick; vs->gen = mach64_batch_gen;
+                        vs->tick = ++g_tick; slot_stamp(vs);
                         if (p->tex_lvl != 100 || st->tex_0_off != vs->lvl_off[0]) {
                             p->tex_lvl = 100; p->tex_off = vs->lvl_off[0]; p->tex_w = vw; p->tex_h = vh;
                             st->tex_0_off = vs->lvl_off[0]; st->tex_size_pitch = (vl << 0) | ((vl > vhl ? vl : vhl) << 4) | (vhl << 8); st->tex_maxlog2 = (int)(vl > vhl ? vl : vhl);
@@ -2291,14 +2301,14 @@ void mach64_tex_replay_drop(const rgb_t *rb)
 void mach64_tex_note_batch_refs(rgb_t *rb) { tex_refresh(rb, 0); }
 /* bind_texture stamps the slots it binds with the batch generation, but mach64_hw_tri may flush (buffer full, or the sampler setup changed) between the bind and the draw, which moves the generation on:
  * the draw then lands in a batch whose generation the slot does not carry, and a reclaim of that slot would not be recorded for replay.  hw_tri restamps after such a flush. */
-void mach64_tex_restamp(void) { int b; for (b = 0; b < 2; b++) if (g_bound_slot[b] && g_bound_slot[b]->key) g_bound_slot[b]->gen = mach64_batch_gen; if (g_cpu_slot) g_cpu_slot->gen = mach64_batch_gen; if (g_cpu_slot2) g_cpu_slot2->gen = mach64_batch_gen; }
+void mach64_tex_restamp(void) { int b; for (b = 0; b < 2; b++) if (g_bound_slot[b] && g_bound_slot[b]->key) slot_stamp(g_bound_slot[b]); if (g_cpu_slot) slot_stamp(g_cpu_slot); if (g_cpu_slot2) slot_stamp(g_cpu_slot2); }
 /* Re-upload every texture the pending batch lost to a reclaim and describe where it went.  Slots the batch refers to are pinned for the duration: the batch is not flushed while we
  * upload (mach64_flush_batch is a no-op during a replay), so no eviction may touch a block it still reads.  A texture that cannot come back in the same hardware format and size
  * (heap full, compact retry) is unbound instead: the batch's state words describe the old layout. */
 uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, uint32_t maxmap, uint32_t nprev)
 {
     uint32_t n = nprev, guard = 0, j2; int i;
-    for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].key && g_slots[i].gen == mach64_batch_gen) g_slots[i].pinned = 1;
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].key && g_slots[i].owner == rb && g_slots[i].gen == rb->bgen && !g_slots[i].pinned) g_slots[i].pinned = rb->bgen;
     for (;;) {
         replay_ent e; uint32_t j; mach64_tex_slot *s;
         for (j = 0; j < g_replay_n; j++) if (g_replay[j].rb == rb) break;
@@ -2306,11 +2316,11 @@ uint32_t mach64_tex_replay_prepare(gld_context *ctx, rgb_t *rb, rgb_remap *map, 
         e = g_replay[j]; g_replay[j] = g_replay[--g_replay_n];
         s = slot_find(e.key);
         if (s && (!s->rsize || s->owner != rb) && s->texobj) { mach64_upload_core(ctx, s->texobj); s = slot_find(e.key); }
-        for (j2 = 0; j2 < n; j2++) if (!map[j2].unbind && map[j2].len == e.len && map[j2].lo + map[j2].delta == e.off) break;      /* lost AGAIN after an earlier replay: e.off is where an earlier try put it; keep the ORIGINAL offset as the key */
-        if (j2 == n) { if (n >= maxmap) { g_nreplay_lost++; continue; } map[n].lo = e.off; map[n].len = e.len; n++; }
-        if (s && s->rsize == e.len && s->owner == rb && s->hwfmt == e.hwfmt && s->w == e.w && s->h == e.h) { map[j2].delta = s->off - map[j2].lo; map[j2].unbind = 0; s->gen = mach64_batch_gen; }   /* gen: a further loss before the submit is recorded again */
+        for (j2 = 0; j2 < n; j2++) if (map[j2].key == e.key) break;      /* lost AGAIN after an earlier replay: the entry keeps the ORIGINAL offset.  By texture, not by offset: a re-upload can land in another lost texture's old block, and a batch names many blocks of one size */
+        if (j2 == n) { if (n >= maxmap) { g_nreplay_lost++; continue; } map[n].lo = e.off; map[n].len = e.len; map[n].key = e.key; n++; }
+        if (s && s->rsize == e.len && s->owner == rb && s->hwfmt == e.hwfmt && s->w == e.w && s->h == e.h) { map[j2].delta = s->off - map[j2].lo; map[j2].unbind = 0; slot_stamp(s); if (!s->pinned) s->pinned = rb->bgen; }   /* stamp: a further loss before the submit is recorded again; pin: a later re-upload of this replay must not evict it */
         else { map[j2].delta = 0; map[j2].unbind = 1; g_nreplay_lost++; }
     }
-    for (i = 0; i < MACH64_TEX_SLOTS; i++) g_slots[i].pinned = 0;
+    for (i = 0; i < MACH64_TEX_SLOTS; i++) if (g_slots[i].pinned == rb->bgen) g_slots[i].pinned = 0;      /* only this replay's pins: another context's (nested) replay and the seed pool keep theirs */
     return n;
 }

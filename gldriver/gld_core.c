@@ -17,7 +17,7 @@
 #include "rage_abi.h"
 
 #define GLI_CLEAR_COLOR 0x6320
-extern uint32_t mach64_batch_gen;
+extern uint32_t mach64_gen_next;
 extern void mach64_tex_invalidate_all(void);
 extern void mach64_tex_ctx_gone(rgb_t *rb);
 
@@ -334,12 +334,12 @@ void mach64_flush_batch(gld_context *ctx)
             st = 0;
             rgb_flush_ex(&p->rb, &p->batch, &st);
             if (!st) break;
-            if (tries >= 5) { if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: DROPPED batch: status 0x%x nmap %u epoch %u (bgen %u, batch n %u)\n", st, nmap, p->rb.epoch, mach64_batch_gen, (unsigned)p->batch.n); mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); break; }   /* six refusals in a row (other contexts reclaim continuously): give the batch up, counted */
+            if (tries >= 5) { if (getenv("RAGE_RECLAIM_STATS")) fprintf(stderr, "reclaim: DROPPED batch: status 0x%x nmap %u epoch %u (bgen %u, batch n %u)\n", st, nmap, p->rb.epoch, p->rb.bgen, (unsigned)p->batch.n); mach64_nreplay_dropped++; mach64_tex_replay_drop(&p->rb); break; }   /* six refusals in a row (other contexts reclaim continuously): give the batch up, counted */
             mach64_tex_note_batch_refs(&p->rb);                 /* refresh residency + epoch; records the batch textures that were lost */
         }
         rgb_set_remap(&p->rb, 0, 0);
     }
-    mach64_batch_gen++;
+    p->rb.bgen = ++mach64_gen_next;
     m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     p->dirty |= MACH64_DIRTY_STATE;          /* the next batch re-emits the render state */
 }

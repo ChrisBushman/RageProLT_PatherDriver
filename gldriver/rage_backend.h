@@ -29,7 +29,9 @@ typedef struct {
     uint32_t epoch;               /* the kernel reclaim epoch this client last validated its texture slots against (rgb_tex_blocks sets it) */
     int      tex_reclaim;         /* the kext has texture reclaim: RAGE_GL_TEX_BLOCKS, 2-input FREE, SUBMIT_EX status */
     uint32_t *shared; uint32_t shared_dw, shared_failed;   /* the kernel-mapped packet buffer (rgb_shared) */
-    uint32_t nremap; struct rgb_remap_s { uint32_t lo, len, delta; int unbind; } remap[512];   /* replay remap (rgb_set_remap) */
+    uint32_t nremap; struct rgb_remap_s { uint32_t lo, len, delta; int unbind; uint32_t key; } remap[512];   /* replay remap (rgb_set_remap) */
+    uint32_t bgen;                /* the batch this connection's context is building: a value no other context or earlier batch has had.  Texture slots are stamped with it */
+    void    *ctx;                 /* that context (gld_context *): whose batch to submit before a block it names goes away */
     int      direct;              /* the colour target is the LIVE DISPLAY BLOCK (rgb_surface_scanout): col_off is the scanout base, NOT an allocation, and is never freed */
     uint32_t col_real, z_real;    /* band target (rgb_surface_band): the REAL blocks; col_off/z_off are then the virtual bases (real - band_y0 rows) the engine and the CPU row arithmetic use.  0 = not a band */
     uint32_t band_y0, band_y1;    /* band target: rows [y0, y1) have memory; 0/0 otherwise */
