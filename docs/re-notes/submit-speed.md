@@ -49,3 +49,6 @@ Limits:
 - Vertices are not transformed by GLEngine, so edges and texels can fall a pixel differently from the same draw through OpenGL (GLEngine's own float transform is off by up to
   a few hundredths of a pixel).
 - Clipped triangles differ from GLEngine's clipping by texel shifts and colour steps; the clipper has not been checked against an exact reference.
+Clipping matches GLEngine's so that the chip samples the same texels: each triangle of the fan is clipped on its own, and a new vertex on the right or bottom edge sits a
+quarter pixel inside. Clipping the fan as one polygon put checker edges up to 3 pixels off in quads crossing the bottom edge. Test: `tools/ragegl/priv_test.c`, 0 of 18
+cases differ from GL.

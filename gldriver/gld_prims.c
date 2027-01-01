@@ -757,7 +757,8 @@ static int pv_clip(const pv_t *in, int n, pv_t *out, int axis, float limit, floa
         if ((da >= 0.0f) != (db >= 0.0f)) {
             float t = da / (da - db), wa = a->w * (1.0f - t), wb = b->w * t, w = wa + wb, r = 1.0f / w; int k; pv_t *o = &out[m++];
             o->x = a->x + (b->x - a->x) * t; o->y = a->y + (b->y - a->y) * t; o->z = a->z + (b->z - a->z) * t; o->w = w;
-            if (axis) o->y = limit; else o->x = limit;
+            /* A new vertex on the right or bottom edge sits a quarter pixel inside, as GLEngine's clipper leaves it (the hair inside the limit truncates down; tools/ragegl/priv_test.c). */
+            if (axis) o->y = sign > 0.0f ? limit + 1.0f / 128.0f : limit; else o->x = sign < 0.0f ? limit - 1.0f / 128.0f : limit;
             o->u = (a->u * wa + b->u * wb) * r; o->v = (a->v * wa + b->v * wb) * r;
             for (k = 0; k < 4; k++) o->c[k] = (a->c[k] * wa + b->c[k] * wb) * r;
             o->argb = ((uint32_t)(o->c[0] + 0.5f) << 24) | ((uint32_t)(o->c[1] + 0.5f) << 16) | ((uint32_t)(o->c[2] + 0.5f) << 8) | (uint32_t)(o->c[3] + 0.5f);
@@ -766,10 +767,26 @@ static int pv_clip(const pv_t *in, int n, pv_t *out, int axis, float limit, floa
     return m;
 }
 
+static inline void pv_convert(m64_vertex *o, const pv_t *p, m64_org fb_h)
+{
+    float s = p->u * mach64_tex_mscale[0] + mach64_tex_mbias[0], t = p->v * mach64_tex_mscale[1] + mach64_tex_mbias[1];
+    mach64_pack_vertex(o, p->x + fb_h.ox, fb_h.fh - p->y, p->z, p->w, mach64_black_rgb ? p->argb & 0xff000000u : p->argb);
+    __builtin_memcpy(&o->s, &s, 4); __builtin_memcpy(&o->t, &t, 4);
+}
+/* The polygon p[0..n) as a fan. */
+static void pv_draw(gld_context *ctx, const pv_t *p, int n)
+{
+    m64_vertex mv[PV_MAX]; m64_org fb_h; int i;
+    fb_h = FBH_OF(ctx);
+    for (i = 0; i < n; i++) pv_convert(&mv[i], &p[i], fb_h);
+    /* &p[i] stands in for the GLEngine vertex: emit_tri_rv reads only x, y from it (offsets 0 and 4) */
+    for (i = 2; i < n; i++) emit_tri_rv(ctx, &mv[0], &mv[i - 1], &mv[i], &p[0], &p[i - 1], &p[i]);
+}
+
 static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, const int *clip)
 {
     gld_context *ctx = g_priv_ctx;
-    pv_t a[PV_MAX], b[PV_MAX], *p = a; m64_vertex mv[PV_MAX]; m64_org fb_h; int i, out = 0; float x0, y0, x1, y1;
+    pv_t a[PV_MAX]; unsigned char code[PV_MAXIN]; int i, out = 0; float x0, y0, x1, y1;
     if (!ctx || n < 3 || n > PV_MAXIN) return 0;
     mach64_sync_depth_from_gli(ctx);
     mach64_bind_texture(ctx);
@@ -778,25 +795,27 @@ static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, cons
     for (i = 0; i < n; i++) {
         pv_t *o = &a[i];
         o->x = xf[0] * v[i].x + xf[1]; o->y = xf[2] * v[i].y + xf[3]; o->z = v[i].z; o->w = v[i].rhw > 0.0f ? v[i].rhw : 1.0f; o->u = v[i].u; o->v = v[i].v; o->argb = v[i].argb;
-        out |= (o->x < x0) | (o->x > x1) << 1 | (o->y < y0) << 2 | (o->y > y1) << 3;
+        code[i] = (unsigned char)((o->x < x0) | (o->x > x1) << 1 | (o->y < y0) << 2 | (o->y > y1) << 3); out |= code[i];
     }
-    if (out) {
-        for (i = 0; i < n; i++) { a[i].c[0] = (float)(a[i].argb >> 24); a[i].c[1] = (float)((a[i].argb >> 16) & 255u); a[i].c[2] = (float)((a[i].argb >> 8) & 255u); a[i].c[3] = (float)(a[i].argb & 255u); }
-        if (out & 1) { n = pv_clip(p, n, p == a ? b : a, 0, x0, 1.0f); p = p == a ? b : a; }
-        if (out & 2) { n = pv_clip(p, n, p == a ? b : a, 0, x1, -1.0f); p = p == a ? b : a; }
-        if (out & 4) { n = pv_clip(p, n, p == a ? b : a, 1, y0, 1.0f); p = p == a ? b : a; }
-        if (out & 8) { n = pv_clip(p, n, p == a ? b : a, 1, y1, -1.0f); p = p == a ? b : a; }
-        if (n < 3) return 1;                                  /* wholly outside: drawn, as nothing */
+    if (!out) { pv_draw(ctx, a, n); return 1; }
+    for (i = 0; i < n; i++) { a[i].c[0] = (float)(a[i].argb >> 24); a[i].c[1] = (float)((a[i].argb >> 16) & 255u); a[i].c[2] = (float)((a[i].argb >> 8) & 255u); a[i].c[3] = (float)(a[i].argb & 255u); }
+    /* Each triangle of the fan is clipped on its own, as GLEngine does: the same vertices, so the chip samples the same texels.  Most triangles of such a fan are wholly
+     * inside (drawn from the once-converted vertices) or wholly beyond one edge (nothing). */
+    {   m64_vertex mv[PV_MAXIN]; m64_org fb_h = FBH_OF(ctx);
+        for (i = 0; i < n; i++) if (!code[i]) pv_convert(&mv[i], &a[i], fb_h);
+        for (i = 2; i < n; i++) {
+            pv_t t[PV_MAX], u[PV_MAX], *p = t; int m = 3, o = code[0] | code[i - 1] | code[i];
+            if (code[0] & code[i - 1] & code[i]) continue;
+            if (!o) { emit_tri_rv(ctx, &mv[0], &mv[i - 1], &mv[i], &a[0], &a[i - 1], &a[i]); continue; }
+            t[0] = a[0]; t[1] = a[i - 1]; t[2] = a[i];
+            if (o & 1) { m = pv_clip(p, m, p == t ? u : t, 0, x0, 1.0f); p = p == t ? u : t; }
+            if (o & 2) { m = pv_clip(p, m, p == t ? u : t, 0, x1, -1.0f); p = p == t ? u : t; }
+            if (o & 4) { m = pv_clip(p, m, p == t ? u : t, 1, y0, 1.0f); p = p == t ? u : t; }
+            if (o & 8) { m = pv_clip(p, m, p == t ? u : t, 1, y1, -1.0f); p = p == t ? u : t; }
+            if (m >= 3) pv_draw(ctx, p, m);
+        }
     }
-    fb_h = FBH_OF(ctx);
-    for (i = 0; i < n; i++) {
-        m64_vertex *o = &mv[i]; float s = p[i].u * mach64_tex_mscale[0] + mach64_tex_mbias[0], t = p[i].v * mach64_tex_mscale[1] + mach64_tex_mbias[1];
-        mach64_pack_vertex(o, p[i].x + fb_h.ox, fb_h.fh - p[i].y, p[i].z, p[i].w, mach64_black_rgb ? p[i].argb & 0xff000000u : p[i].argb);
-        __builtin_memcpy(&o->s, &s, 4); __builtin_memcpy(&o->t, &t, 4);
-    }
-    /* &p[i] stands in for the GLEngine vertex: emit_tri_rv reads only x, y from it (offsets 0 and 4) */
-    for (i = 2; i < n; i++) emit_tri_rv(ctx, &mv[0], &mv[i - 1], &mv[i], &p[0], &p[i - 1], &p[i]);
-    return 1;
+    return 1;                                                 /* wholly outside: drawn, as nothing */
 }
 void mach64_priv_publish(gld_context *ctx)
 {

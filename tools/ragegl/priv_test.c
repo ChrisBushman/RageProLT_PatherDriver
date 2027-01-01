@@ -12,16 +12,19 @@ typedef int (*fan_fn)(const V *, int, const float *, const int *);
 static const float XF[4] = { 1, 0, 1, 0 }; static int CLIP[4] = { 0, 0, 640, 480 }; static float OFF_X, OFF_Y;
 static int fell; static fan_fn fan; static GLuint T1, T2, T3; static unsigned char img[64 * 64 * 4];
 static void image(int k, int n) { int x, y; for (y = 0; y < n; y++) for (x = 0; x < n; x++) { unsigned char *p = img + 4 * (y * n + x); int c = ((x / 8) ^ (y / 8)) & 1; p[0] = k == 0 ? 255 : (k == 1 ? 40 : x * 4); p[1] = c ? 220 : 30; p[2] = k == 1 ? 255 : y * 4; p[3] = c ? 255 : 60; } }
+static int ONLY = -1;
 static void quads(int gl, float dz)
 {
     int q, i;
     for (q = 0; q < 24; q++) {
-        V v[4]; float x = 20.125f + (q % 6) * 100, y = 20.125f + (q / 6) * 110   /* off the quarter-pixel boundaries: GLEngine's float transform returns 520 as 519.99 */, w = 90, h = 100;
+        V v[4];
+        if (ONLY >= 0 && q != ONLY) continue;
+        float x = 20.125f + (q % 6) * 100, y = 20.125f + (q / 6) * 110   /* off the quarter-pixel boundaries: GLEngine's float transform returns 520 as 519.99 */, w = 90, h = 100;
         x += OFF_X; y += OFF_Y; w += 0; 
         for (i = 0; i < 4; i++) { int r = i == 1 || i == 2, t = i >= 2; v[i].x = x + r * w; v[i].y = y + t * h; v[i].z = 0.2f + 0.02f * q + dz; v[i].rhw = 1.0f / (1.0f + 0.3f * t);
             v[i].argb = 0xc0000000u | ((r ? 255u : 90u) << 16) | ((t ? 255u : 90u) << 8) | (q * 10u); v[i].pad = 0; v[i].u = r * 1.6f; v[i].v = t * 1.6f; }
         if (gl) { glBegin(GL_TRIANGLE_FAN); for (i = 0; i < 4; i++) { float wc = 1.0f / v[i].rhw; glColor4ub((v[i].argb >> 16) & 255, (v[i].argb >> 8) & 255, v[i].argb & 255, v[i].argb >> 24); glTexCoord2f(v[i].u, v[i].v); glVertex4f(v[i].x * wc, v[i].y * wc, v[i].z * wc, wc); } glEnd(); }
-        else if (!fan(v, 4, XF, CLIP)) fell++;
+        else if (!fan(v, 4, XF, CLIP)) { fell++; ONLY = q; quads(1, dz); ONLY = -1; }      /* handed back: the caller draws it with GL, as an application would */
     }
 }
 static void base_state(void)
