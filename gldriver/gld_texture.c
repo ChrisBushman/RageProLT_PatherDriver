@@ -417,6 +417,10 @@ static int tex_upload_image(uint32_t dst_off, uint32_t w, uint32_t h, const unsi
         while (done < bytes && !rc) { uint32_t c = bytes - done; if (c > 0x80000u) c = 0x80000u; rc = rgb_upload2(g_cur, dst_off + done, src + done, c, 0); done += c; }
         return !rc;
     }
+    if (bpt == 1u && !(n & 3u)) {     /* 8-bit texels go to VRAM as they are: send the source, no staging copy */
+        while (done < bytes && !rc) { uint32_t c = bytes - done; if (c > 0x80000u) c = 0x80000u; rc = rgb_upload2(g_cur, dst_off + done, src + done, c, 0); done += c; }
+        return !rc;
+    }
     buf = (unsigned char *)calloc(1, bytes);
     if (!buf) return 0;
     if (bpt == 4u) { uint32_t *d = (uint32_t *)buf; for (i = 0; i < n; i++) d[i] = tex_texel_argb(src, i, fmt, type); flags = 2; }
@@ -558,6 +562,63 @@ static uint32_t pal_info(gld_context *ctx, const unsigned char *s, unsigned char
     st = *(const uint32_t *)(uintptr_t)(to + 0x30u);
     if (!UPTR_OK(st)) return 0;
     return pal_of_state((const unsigned char *)(uintptr_t)st, conv, raw, raw_n);
+}
+/* Selecting a texture rechecks its palette: convert to 256 entries, scan for transparency, hash.  The game selects textures about a thousand times a frame and
+ * changes the palette about a hundred times, so the last result is kept with the bytes it came from and returned again while the format fields and every byte of the
+ * table are the same.  RAGE_VERIFY_PAL=1 recomputes on every reuse and reports any difference. */
+static struct {
+    uint32_t valid, ifmt, n, fmt, type, raw_n, be, a1, a2; int32_t keyok, key;
+    const unsigned char *raw; uint32_t copy[1024 / 4 * 4]; unsigned char conv[1024];      /* copy: room for 256 entries of the widest layout */
+} g_palc;
+static unsigned g_palc_hits, g_palc_miss, g_palc_bad;
+static int palc_verify = -1;
+static void palc_report(void) { fprintf(stderr, "RAGE palette cache: %u reused, %u computed, %u mismatches\n", g_palc_hits, g_palc_miss, g_palc_bad); }
+static int ci_keyinfo(const unsigned char *pl, int32_t *key);
+static int palc_same(const unsigned char *a, const uint32_t *w, uint32_t n)
+{
+    const unsigned char *b = (const unsigned char *)w; uint32_t i = 0;
+    if (!((uintptr_t)a & 3u)) { const uint32_t *p = (const uint32_t *)(const void *)a; for (; i < n / 4u; i++) if (p[i] != w[i]) return 0; i *= 4u; }
+    for (; i < n; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+/* 0 = no table.  Otherwise g_palc describes the table that state s resolves to. */
+static uint32_t pal_cached(gld_context *ctx, const unsigned char *s)
+{
+    uint32_t pp = *(const uint32_t *)(s + 0x98), n = *(const uint16_t *)(s + 0x90), ifmt, fmt, type, be, raw_n = 0; const unsigned char *raw = 0;
+    if (palc_verify < 0) { const char *e = getenv("RAGE_VERIFY_PAL"); palc_verify = e && e[0] == '1'; if (palc_verify) atexit(palc_report); }
+    if (!UPTR_OK(pp) || !n) {                       /* no table of its own: the shared one, as pal_info does */
+        uint32_t sh = mach64_gli_u32(ctx, 0x789cu), to, st;
+        if (!UPTR_OK(sh)) return 0;
+        to = *(const uint32_t *)(uintptr_t)(sh + 0x25cu);
+        if (!UPTR_OK(to)) return 0;
+        st = *(const uint32_t *)(uintptr_t)(to + 0x30u);
+        if (!UPTR_OK(st)) return 0;
+        s = (const unsigned char *)(uintptr_t)st;
+        pp = *(const uint32_t *)(s + 0x98); n = *(const uint16_t *)(s + 0x90);
+        if (!UPTR_OK(pp) || !n) return 0;
+    }
+    ifmt = *(const uint16_t *)(s + 0x56); fmt = *(const uint16_t *)(s + 0x94); type = *(const uint16_t *)(s + 0x96);
+    if (g_palc.valid && g_palc.raw == (const unsigned char *)(uintptr_t)pp && g_palc.ifmt == ifmt && g_palc.n == n && g_palc.fmt == fmt && g_palc.type == type
+        && palc_same(g_palc.raw, g_palc.copy, g_palc.raw_n)) {
+        g_palc_hits++;
+        if (palc_verify) {
+            unsigned char c[1024]; const unsigned char *r = 0; uint32_t rn = 0, b2 = pal_of_state(s, c, &r, &rn), h1 = 0, h2 = 0; int32_t k = -1; int ok = 0;
+            if (b2) { tex_hash(c, 256u * b2, &h1, &h2); if (b2 != 3u) ok = ci_keyinfo(c, &k); }
+            if (b2 != g_palc.be || rn != g_palc.raw_n || h1 != g_palc.a1 || h2 != g_palc.a2 || memcmp(c, g_palc.conv, 1024u) || (b2 != 3u && (ok != g_palc.keyok || (ok && k != g_palc.key))))
+                if (g_palc_bad++ < 20) fprintf(stderr, "RAGE palette cache MISMATCH\n");
+        }
+        return g_palc.be;
+    }
+    g_palc_miss++;
+    g_palc.valid = 0;
+    be = pal_of_state(s, g_palc.conv, &raw, &raw_n);
+    if (!be || raw_n > sizeof g_palc.copy) return 0;
+    memcpy(g_palc.copy, raw, raw_n);
+    g_palc.raw = raw; g_palc.raw_n = raw_n; g_palc.be = be; g_palc.ifmt = ifmt; g_palc.n = n; g_palc.fmt = fmt; g_palc.type = type;
+    tex_hash(g_palc.conv, 256u * be, &g_palc.a1, &g_palc.a2);
+    g_palc.key = -1; g_palc.keyok = be != 3u ? ci_keyinfo(g_palc.conv, &g_palc.key) : 0;
+    g_palc.valid = 1;
+    return be;
 }
 /* Rows of a client-storage image with a row length larger than the width, packed tightly into a new buffer (caller frees). */
 static unsigned char *tex_tighten(uint32_t src, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp)
@@ -1331,7 +1392,7 @@ void mach64_dbg_scan_pal(gld_context *ctx, const char *tag);
 #endif
 /* The palette of the native colour-index texture the last full bind used (its address, size and a copy): the bind memo must not skip a bind whose palette changed (glColorTableEXT
  * rewrites the palette in place and is invisible to the gli words the memo compares). */
-static const unsigned char *g_ciw_ptr; static uint32_t g_ciw_n; static unsigned char g_ciw_copy[1024];
+static const unsigned char *g_ciw_ptr; static uint32_t g_ciw_n; static unsigned char g_ciw_copy[2048];          /* 256 entries of four 16-bit components */
 static int g_ciw_many;          /* two different tables were looked at in one bind: only one is remembered, so that bind cannot be memoised */
 static int bind_texture_full(gld_context *ctx)
 {
@@ -1515,11 +1576,11 @@ static int bind_texture_full(gld_context *ctx)
                 if (ub[u] && !ub[u]->cpu_only && (!ub[u]->rsize || ub[u]->owner != g_cur)) ub[u] = 0;                   /* could not be made resident even host-side (video frame, no memory): draw untextured */
                 if (ub[u]) { ub[u]->tick = ++g_tick; ub[u]->gen = mach64_batch_gen; } g_bound_slot[u] = ub[u];
                 if (ub[u] && ub[u]->ci_exp && ub[u]->texobj && UPTR_OK(key)) {          /* colour index stored expanded: a changed table (partial alpha, intensity, two units) needs a new image */
-                    unsigned char pl[1024]; const unsigned char *raw = 0; uint32_t raw_n = 0, be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, pl, &raw, &raw_n), a1, a2;
+                    uint32_t be = pal_cached(ctx, (const unsigned char *)(uintptr_t)key);
                     if (be) {
+                        const unsigned char *raw = g_palc.raw; uint32_t raw_n = g_palc.raw_n, a1 = g_palc.a1, a2 = g_palc.a2;
                         if (g_ciw_ptr && g_ciw_ptr != raw) g_ciw_many = 1;
                         g_ciw_ptr = raw; g_ciw_n = raw_n; memcpy(g_ciw_copy, raw, raw_n);
-                        tex_hash(pl, 256u * be, &a1, &a2);
                         if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2) {
                             void *to = ub[u]->texobj;
                             mach64_flush_batch(ctx);                          /* the pending batch samples the old image */
@@ -1530,11 +1591,10 @@ static int bind_texture_full(gld_context *ctx)
                     }
                 }
                 if (ub[u] && ub[u]->hwfmt == 2u && ub[u]->seed_off && ub[u]->rsize && ub[u]->owner == g_cur && UPTR_OK(key)) {          /* native colour index: a palette changed after the upload (glColorTableEXT, shared or own) only rewrites the 4 KB seed */
-                    unsigned char pl[1024]; const unsigned char *raw = 0; uint32_t raw_n = 0, be = pal_info(ctx, (const unsigned char *)(uintptr_t)key, pl, &raw, &raw_n), a1, a2;
-                    int32_t nk = -1;
-                    if (be) { if (g_ciw_ptr && g_ciw_ptr != raw) g_ciw_many = 1; g_ciw_ptr = raw; g_ciw_n = raw_n; memcpy(g_ciw_copy, raw, raw_n); }
-                    if (be && (be == 3u || (ci_keyinfo(pl, &nk) && nk == ub[u]->ckey))) {          /* a palette that changes which entry is transparent cannot be applied to the stored indices */
-                        tex_hash(pl, 256u * be, &a1, &a2);
+                    uint32_t be = pal_cached(ctx, (const unsigned char *)(uintptr_t)key);
+                    if (be) { const unsigned char *raw = g_palc.raw; uint32_t raw_n = g_palc.raw_n; if (g_ciw_ptr && g_ciw_ptr != raw) g_ciw_many = 1; g_ciw_ptr = raw; g_ciw_n = raw_n; memcpy(g_ciw_copy, raw, raw_n); }
+                    if (be && (be == 3u || (g_palc.keyok && g_palc.key == ub[u]->ckey))) {          /* a palette that changes which entry is transparent cannot be applied to the stored indices */
+                        const unsigned char *pl = g_palc.conv; uint32_t a1 = g_palc.a1, a2 = g_palc.a2;
                         if (a1 != ub[u]->ph1 || a2 != ub[u]->ph2 || (ub[u]->seed_pgen && !ci_pool_live(ub[u]->seed_pgen))) {
                             uint32_t so;
                             mach64_flush_pairs(ctx);                          /* the pending batch samples the old palette */
