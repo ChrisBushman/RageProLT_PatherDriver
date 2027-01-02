@@ -6,13 +6,24 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
+#include "rage_priv.h"
 static int W = 640, H = 480; static unsigned char *mem, *rb;
 typedef struct { float x, y, z, rhw; unsigned int argb, pad; float u, v; } V;
 typedef int (*fan_fn)(const V *, int, const float *, const int *);
 static const float XF[4] = { 1, 0, 1, 0 }; static int CLIP[4] = { 0, 0, 640, 480 }; static float OFF_X, OFF_Y;
 static int fell; static fan_fn fan; static GLuint T1, T2, T3; static unsigned char img[64 * 64 * 4];
 static void image(int k, int n) { int x, y; for (y = 0; y < n; y++) for (x = 0; x < n; x++) { unsigned char *p = img + 4 * (y * n + x); int c = ((x / 8) ^ (y / 8)) & 1; p[0] = k == 0 ? 255 : (k == 1 ? 40 : x * 4); p[1] = c ? 220 : 30; p[2] = k == 1 ? 255 : y * 4; p[3] = c ? 255 : 60; } }
-static int ONLY = -1;
+static int ONLY = -1; static const rage_priv2 *v2; static float UV = 1.6f;
+/* The same fan through version 2: the caller converts to the chip's formats, as an application would ahead of time.  Only for a clip rectangle that is the whole window. */
+static int fan2(const V *v, int n)
+{
+    rage_target t; float m[4], in[4]; rage_pos p[4]; const rage_pos *pp[4]; rage_st st[4]; int i, inside = 1;
+    if (!v2->target(&t) || !v2->tex_map(m, in)) return 0;
+    for (i = 0; i < n; i++) { p[i].xy = rage_pos_xy(t.ox + v[i].x, t.oy - v[i].y); p[i].z = rage_pos_z(v[i].z); p[i].argb = v[i].argb; p[i].w = v[i].rhw; pp[i] = &p[i];
+        st[i].s = v[i].u * m[0] + m[1]; st[i].t = v[i].v * m[2] + m[3]; if (st[i].s < 0.0f || st[i].s > 1.0f || st[i].t < 0.0f || st[i].t > 1.0f) inside = 0; }
+    if (inside) for (i = 0; i < n; i++) { st[i].s = st[i].s * in[0] + in[1]; st[i].t = st[i].t * in[2] + in[3]; }
+    return v2->fan(pp, st, n);
+}
 static void quads(int gl, float dz)
 {
     int q, i;
@@ -22,9 +33,9 @@ static void quads(int gl, float dz)
         float x = 20.125f + (q % 6) * 100, y = 20.125f + (q / 6) * 110   /* off the quarter-pixel boundaries: GLEngine's float transform returns 520 as 519.99 */, w = 90, h = 100;
         x += OFF_X; y += OFF_Y; w += 0; 
         for (i = 0; i < 4; i++) { int r = i == 1 || i == 2, t = i >= 2; v[i].x = x + r * w; v[i].y = y + t * h; v[i].z = 0.2f + 0.02f * q + dz; v[i].rhw = 1.0f / (1.0f + 0.3f * t);
-            v[i].argb = 0xc0000000u | ((r ? 255u : 90u) << 16) | ((t ? 255u : 90u) << 8) | (q * 10u); v[i].pad = 0; v[i].u = r * 1.6f; v[i].v = t * 1.6f; }
+            v[i].argb = 0xc0000000u | ((r ? 255u : 90u) << 16) | ((t ? 255u : 90u) << 8) | (q * 10u); v[i].pad = 0; v[i].u = r * UV; v[i].v = t * UV; }
         if (gl) { glBegin(GL_TRIANGLE_FAN); for (i = 0; i < 4; i++) { float wc = 1.0f / v[i].rhw; glColor4ub((v[i].argb >> 16) & 255, (v[i].argb >> 8) & 255, v[i].argb & 255, v[i].argb >> 24); glTexCoord2f(v[i].u, v[i].v); glVertex4f(v[i].x * wc, v[i].y * wc, v[i].z * wc, wc); } glEnd(); }
-        else if (!fan(v, 4, XF, CLIP)) { fell++; ONLY = q; quads(1, dz); ONLY = -1; }      /* handed back: the caller draws it with GL, as an application would */
+        else if (!(v2 && CLIP[0] == 0 && CLIP[1] == 0 && CLIP[2] == W && CLIP[3] == H ? fan2(v, 4) : fan(v, 4, XF, CLIP))) { fell++; ONLY = q; quads(1, dz); ONLY = -1; }      /* handed back: the caller draws it with GL, as an application would */
     }
 }
 /* Against GL (all cases but the window-edge ones): a private pixel is wrong when GL's picture has nothing within 16 levels of it within one pixel.  Exact equality is not
@@ -106,6 +117,8 @@ int main(void)
     glViewport(0, 0, W, H); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, W, 0, H, 0, -1); glMatrixMode(GL_MODELVIEW); glLoadIdentity(); glDisable(GL_DITHER);
     e = getenv("RAGE_PRIV"); if (!e) { printf("no private path offered\n"); return 2; }
     fan = (fan_fn)(unsigned long)strtoul(e, 0, 10);
+    if (getenv("PRIV_UV")) UV = (float)atof(getenv("PRIV_UV"));
+    if (getenv("PRIV_V2")) { e = getenv("RAGE_PRIV2"); if (!e) { printf("no version 2 offered\n"); return 2; } v2 = (const rage_priv2 *)(unsigned long)strtoul(e, 0, 10); if (v2->version != RAGE_PRIV2_VERSION) return 2; }
     printf("%-28s %14s %22s\n", "state change", "wrong pixels", "after empty Begin/End");
     for (c = 0; c < 18; c++) {
         int n[2], nb = 0, nf = 0, big, lost, nl = 0;

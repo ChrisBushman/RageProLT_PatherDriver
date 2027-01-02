@@ -17,6 +17,7 @@
  * (Point size / line width come from the gli -- GLI_POINT_SIZE / GLI_LINE_WIDTH.)
  */
 #include "gld.h"
+#include "rage_priv.h"
 #include <unistd.h>
 #include <stdio.h>
 
@@ -861,14 +862,21 @@ static void pv_draw(gld_context *ctx, const pv_t *p, int n)
     for (i = 2; i < n; i++) emit_tri_rv(ctx, &mv[0], &mv[i - 1], &mv[i], &p[0], &p[i - 1], &p[i]);
 }
 
+/* Brings the bound texture and depth state up to date; 0 = state the private path does not do. */
+static int pv_state_ok(gld_context *ctx)
+{
+    mach64_sync_depth_from_gli(ctx);
+    mach64_bind_texture(ctx);
+    if (mach64_fog_on || mach64_fog_cpu || mach64_spec_mode || mach64_env_add || mach64_tex_cube || mach64_flat_on || mach64_tex_vofs[0] != 0x80u || mach64_tex_vofs[1] || mach64_zforce >= 0.0f) return 0;
+    return 1;
+}
+
 static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, const int *clip)
 {
     gld_context *ctx = g_priv_ctx;
     pv_t a[PV_MAX]; unsigned char code[PV_MAXIN]; int i, out = 0, all = 15; float x0, y0, x1, y1;
     if (!ctx || n < 3 || n > PV_MAXIN) return 0;
-    mach64_sync_depth_from_gli(ctx);
-    mach64_bind_texture(ctx);
-    if (mach64_fog_on || mach64_fog_cpu || mach64_spec_mode || mach64_env_add || mach64_tex_cube || mach64_flat_on || mach64_tex_vofs[0] != 0x80u || mach64_tex_vofs[1] || mach64_zforce >= 0.0f) return 0;
+    if (!pv_state_ok(ctx)) return 0;
     x0 = (float)clip[0]; y0 = (float)clip[1]; x1 = (float)clip[2]; y1 = (float)clip[3];
     for (i = 0; i < n; i++) {
         pv_t *o = &a[i];
@@ -906,11 +914,83 @@ static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, cons
     }
     return 1;                                                 /* wholly outside: drawn, as nothing */
 }
+/* ---- version 2 (common/rage_priv.h): the application's vertices are already in the chip's formats ------------------------------------------------------------- */
+static int rage_priv2_target(rage_target *out)
+{
+    gld_context *ctx = g_priv_ctx; m64_org fb_h; const mach64_priv *pr;
+    if (!ctx) return 0;
+    pr = MACH64_PRIV(ctx); fb_h = FBH_OF(ctx);
+    out->ox = fb_h.ox; out->oy = fb_h.fh; out->width = (int)pr->fb_w; out->height = (int)pr->fb_h;
+    return 1;
+}
+
+static int rage_priv2_tex_map(float m[4], float inset[4])
+{
+    gld_context *ctx = g_priv_ctx; const mach64_priv *pr;
+    if (!ctx || !pv_state_ok(ctx)) return 0;
+    pr = MACH64_PRIV(ctx);
+    m[0] = mach64_tex_mscale[0]; m[1] = mach64_tex_mbias[0]; m[2] = mach64_tex_mscale[1]; m[3] = mach64_tex_mbias[1];
+    inset[0] = inset[2] = 1.0f; inset[1] = inset[3] = 0.0f;
+    if (pr->hw.textured && pr->tex_w > 0 && pr->tex_h > 0 && !mach64_tex_noinset) { m64_inset(pr->tex_w, &inset[0], &inset[1]); m64_inset(pr->tex_h, &inset[2], &inset[3]); }
+    return 1;
+}
+
+static int rage_priv2_fan(const rage_pos *const *p, const rage_st *st, int n)
+{
+    gld_context *ctx = g_priv_ctx; mach64_priv *pr; uint32_t pm, *d; int have[3] = { -1, -1, -1 }, i;
+    if (!ctx || n < 3 || n > PV_MAX || !pv_state_ok(ctx)) return 0;
+    pr = MACH64_PRIV(ctx);
+    pm = mach64_gli_u32(ctx, GLI_POLYMODE);
+    if (!pr->attached || mach64_black_rgb || mach64_fog_pre || (pm != 0x1b021b02u && pm != 0) || (mach64_gli_u32(ctx, GLI_OFFSET_EN) & 0x00010000u) || !mach64_tex_lod_fixed(ctx)) return 0;
+    if (pr->hw.textured && pr->tex_slot) mach64_tex_select_lod(ctx, 1.0f, 1.0f);
+    pr->qe_dirty = 1;
+    mach64_frame_start(ctx);
+    if (!pr->attached) return 1;
+    if (mach64_tex_cpu2d && pr->zs_mode != 2) return 0;
+    mach64_zs_prepare(ctx);
+    if (pr->zs_mode == 2 || pr->hw.multitex) return 0;
+    mach64_zs_note_hw(ctx);
+    mach64_hw_begin(ctx, (size_t)(n - 2) * 26u + 64u);
+    if (pr->batch.n + (size_t)(n - 2) * 26u > pr->batch.cap) return 0;
+    d = pr->batch.buf + pr->batch.n;
+    for (i = 2; i < n; i++) {
+        const int s1 = have[1] == i - 1 ? i - 1 : have[2] == i - 1 ? i : i - 1, s2 = s1 == i ? i - 1 : i;      /* the new vertex takes the slot not holding the last one */
+        const uint32_t axy = p[0]->xy, bxy = p[s1]->xy, cxy = p[s2]->xy;
+        const int dxa = (int16_t)(axy >> 16) - (int16_t)(cxy >> 16), dyb = (int16_t)bxy - (int16_t)cxy, dya = (int16_t)axy - (int16_t)cxy, dxb = (int16_t)(bxy >> 16) - (int16_t)(cxy >> 16);
+        int k, want[3]; float ooa;
+        if ((unsigned)(dxa + 32767) <= 65534u && (unsigned)(dyb + 32767) <= 65534u && (unsigned)(dya + 32767) <= 65534u && (unsigned)(dxb + 32767) <= 65534u) {
+            const int cross = dxa * dyb - dya * dxb;
+            if (cross == 0) continue;
+            ooa = 16.0f / (float)cross;
+        } else {
+            const long long cross = (long long)dxa * dyb - (long long)dya * dxb;
+            if (cross == 0) continue;
+            ooa = 16.0f / (float)cross;
+        }
+        want[0] = 0; want[1] = s1; want[2] = s2;
+        for (k = 0; k < 3; k++) if (have[k] != want[k]) {
+            const rage_pos *v = p[want[k]];
+            have[k] = want[k];
+            d[0] = MACH64_ADRINDEX(MACH64_VERTEX_SLOT(k)) | (6u << 16);
+            d[1] = pv_bits(st[want[k]].s); d[2] = pv_bits(st[want[k]].t);
+            d[3] = pv_bits(v->w); d[4] = 0; d[5] = v->z; d[6] = v->argb; d[7] = v->xy;
+            d += 8;
+        }
+        d[0] = MACH64_ADRINDEX(MACH64_ONE_OVER_AREA_UC); d[1] = pv_bits(ooa); d += 2;
+        pr->triangles++;
+    }
+    pr->batch.n = (size_t)(d - pr->batch.buf);
+    return 1;
+}
+
+static const rage_priv2 g_priv2 = { RAGE_PRIV2_VERSION, rage_priv2_target, rage_priv2_tex_map, rage_priv2_fan };
+
 void mach64_priv_publish(gld_context *ctx)
 {
     char s[24]; const char *e = getenv("RAGE_PRIVATE");
     if (e && e[0] == '0') return;
     g_priv_ctx = ctx;
     snprintf(s, sizeof s, "%lu", (unsigned long)(uintptr_t)&rage_priv_fan); setenv("RAGE_PRIV", s, 1);
+    snprintf(s, sizeof s, "%lu", (unsigned long)(uintptr_t)&g_priv2); setenv("RAGE_PRIV2", s, 1);
 }
 void mach64_priv_forget(gld_context *ctx) { if (g_priv_ctx == ctx) g_priv_ctx = 0; }
