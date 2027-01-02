@@ -357,8 +357,9 @@ void mach64_flush_batch(gld_context *ctx)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     uint32_t st = 0; int tries;
-    if (!p || !p->batch.buf) return;
-    if (p->in_replay) return;                                   /* a reclaim replay is re-uploading textures: the batch it replays must stay as it is */
+    if (!p || p->in_replay) return;                             /* a reclaim replay is re-uploading textures: the batch it replays must stay as it is */
+    if (p->spr_n) { mach64_spr_submit(ctx); p->rb.bgen = ++mach64_gen_next; p->dirty |= MACH64_DIRTY_STATE; return; }      /* then the packet batch is empty */
+    if (!p->batch.buf) return;
     if (p->batch.n == 0) { mach64_tex_replay_drop(&p->rb); return; }
     /* The kernel validates the textures and the owner's reclaim epoch, binds and submits under one lock; a refused batch (status != 0) bound and submitted NOTHING.  Another context may
      * have reclaimed texture blocks this batch refers to: refresh what we still own, re-upload what was lost, remap the old offsets in the buffered TEX_n_OFF writes, submit again
@@ -538,6 +539,8 @@ static int m64_tsig_joins(const uint32_t *a, const uint32_t *b)
     if (same && a[2] == b[2] && (a[2] == 2u || m64_on(M64_SW_JOIN))) { m64_joins++; return 1; }
     m64_splits++; return 0;
 }
+void mach64_flush_pairs(gld_context *ctx) { mach64_priv *p = MACH64_PRIV(ctx); if (p && !p->spr_n) mach64_flush_batch(ctx); }
+
 /* One triangle through the hardware (the batch, the sampler-change split, the state block). */
 int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
 {
@@ -546,6 +549,7 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
     m64_vertex pf0, pf1, pf2;
     if (mach64_fog_pre) { pf0 = *v0; pf1 = *v1; pf2 = *v2; prefog_vertex(&pf0); prefog_vertex(&pf1); prefog_vertex(&pf2); v0 = &pf0; v1 = &pf1; v2 = &pf2; }
     if (!p->batch.buf) m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
+    if (p->spr_n) { mach64_flush_batch(ctx); mach64_tex_restamp(); if (p->moved_seen != mach64_tex_moved()) { (void)mach64_bind_texture(ctx); mach64_tex_restamp(); } }      /* drawing order: the list first */
     need = ((p->dirty & MACH64_DIRTY_STATE) ? 96u : 0u) + 64u;
     /* A colour-index (CI8) batch must fit ONE kernel submit chunk (8000 register pairs, rgb_flush_ex): the kext runs the palette seed draw -- itself a textured quad that rewrites
      * TEX_SIZE_PITCH / SCALE_3D_CNTL / the texture offset -- before EVERY chunk, but only the first chunk carries the state block, so every later chunk sampled with the seed's setup

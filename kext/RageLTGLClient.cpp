@@ -15,6 +15,7 @@ OSDefineMetaClassAndStructors(RageLTGLClient, IOUserClient)
 
 bool RageLTGLClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
 {
+    fPace = fPendOn = 0;
     if (type != RAGE_CLIENT_GL) return false;
     if (!super::initWithTask(owningTask, securityID, type)) return false;
     fTask = owningTask; fDev = 0; fOwner = 0; fPackets = 0;
@@ -45,6 +46,7 @@ bool RageLTGLClient::start(IOService *provider)
     M(RAGE_GL_SET_SCISSOR, selSetScissor, kIOUCScalarIScalarO, 4, 0);
     M(RAGE_GL_SET_Z,       selSetZ,       kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_FILL,        selFill,       kIOUCScalarIScalarO, 5, 0);
+    M(RAGE_GL_SPRITES,     selSprites,    kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SUBMIT,      selSubmit,     kIOUCScalarIScalarO, 2, 0);
     M(RAGE_GL_SUBMIT_EX,   selSubmitEx,   kIOUCScalarIScalarO, 5, 1);
     M(RAGE_GL_TEX_BLOCKS,  selTexBlocks,  kIOUCScalarIScalarO, 2, 2);
@@ -133,10 +135,17 @@ IOReturn RageLTGLClient::userOut(uint32_t addr, const uint8_t *src, uint32_t len
     return rc;
 }
 
+void RageLTGLClient::runPending(void)
+{
+    if (!fPendOn) return;
+    fPendOn = 0;
+    if (fDev) (void)fDev->present(fOwner, fPend[0], fPend[1], fPend[2], fPend[3], fPend[4], fPend[5]);
+}
+
 IOReturn RageLTGLClient::selInfo(uint32_t *gen, uint32_t *features, uint32_t *usableEnd, uint32_t *flags)
 {
     if (!fDev) return kIOReturnNotAttached;
-    *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS | RAGE_FBIT_CI8 | RAGE_FBIT_CIKEY | RAGE_FBIT_TEXSTREAM | RAGE_FBIT_PACKETS | RAGE_FBIT_SHARED; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
+    *gen = fDev->modeGen(); *features = RAGE_FEATURE_BITS | RAGE_FBIT_CI8 | RAGE_FBIT_CIKEY | RAGE_FBIT_TEXSTREAM | RAGE_FBIT_PACKETS | RAGE_FBIT_SHARED | RAGE_FBIT_SPRITES; *usableEnd = RAGE_VRAM_USABLE_END; *flags = (fDev->engineLive() ? RAGE_INFO_ENGINE : 0u) | (fDev->dmaActive() ? RAGE_INFO_DMA : 0u) | (fDev->scanout555() ? RAGE_INFO_TGT555 : 0u) | (fDev->ovlActive() ? RAGE_INFO_OVL : 0u);
     return kIOReturnSuccess;
 }
 IOReturn RageLTGLClient::selAlloc(uint32_t length, uint32_t align, uint32_t *offset, uint32_t *epoch)
@@ -145,7 +154,7 @@ IOReturn RageLTGLClient::selAlloc(uint32_t length, uint32_t align, uint32_t *off
     if (fDev->modeGen() & 1u) return kIOReturnNotReady;
     return fDev->vramAlloc(fOwner, length, align, offset, epoch);
 }
-IOReturn RageLTGLClient::selFree(uint32_t offset, uint32_t epoch) { return fDev ? fDev->vramFree(fOwner, offset, epoch) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selFree(uint32_t offset, uint32_t epoch) { runPending(); return fDev ? fDev->vramFree(fOwner, offset, epoch) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *count, uint32_t *epoch)
 {
     uint32_t *buf; IOReturn rc;
@@ -159,10 +168,10 @@ IOReturn RageLTGLClient::selTexBlocks(uint32_t addr, uint32_t cap, uint32_t *cou
     return rc;
 }
 IOReturn RageLTGLClient::selSetTarget(uint32_t off, uint32_t pitch, uint32_t bpp, uint32_t w, uint32_t h)
-{ return fDev ? fDev->setRenderTarget(fOwner, off, pitch, bpp, w, h) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->setRenderTarget(fOwner, off, pitch, bpp, w, h) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSetTargetBand(uint32_t off, uint32_t pitchbpp, uint32_t wh, uint32_t y01)
-{ return fDev ? fDev->setRenderTargetBand(fOwner, off, pitchbpp & 0xffffu, pitchbpp >> 16, wh & 0xffffu, wh >> 16, y01 & 0xffffu, y01 >> 16) : kIOReturnNotAttached; }
-IOReturn RageLTGLClient::selSetTargetScanout(void) { return fDev ? fDev->setScanoutTarget(fOwner) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->setRenderTargetBand(fOwner, off, pitchbpp & 0xffffu, pitchbpp >> 16, wh & 0xffffu, wh >> 16, y01 & 0xffffu, y01 >> 16) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selSetTargetScanout(void) { runPending(); return fDev ? fDev->setScanoutTarget(fOwner) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSurfRect(uint32_t id, uint32_t idx, uint32_t *xy, uint32_t *wh, uint32_t *count)
 { return fDev ? fDev->surfRectById(id, idx, xy, wh, count) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSurfBounds(uint32_t id, uint32_t *xy, uint32_t *wh, uint32_t *gen)
@@ -171,16 +180,29 @@ IOReturn RageLTGLClient::selSetScissor(uint32_t l, uint32_t r, uint32_t t, uint3
 { return fDev ? fDev->setScissor(fOwner, (int32_t)l, (int32_t)r, (int32_t)t, (int32_t)b) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selSetZ(uint32_t off, uint32_t pitch) { return fDev ? fDev->setZBuffer(fOwner, off, pitch) : kIOReturnNotAttached; }
 IOReturn RageLTGLClient::selFill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color)
-{ return fDev ? fDev->fillRect(fOwner, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, color) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->fillRect(fOwner, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, color) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selClearZ(uint32_t value)
 { return fDev ? fDev->clearZ(fOwner, value) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selClearZRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t value)
-{ return fDev ? fDev->clearZRect(fOwner, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, value) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->clearZRect(fOwner, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h, value) : kIOReturnNotAttached; }
+
+IOReturn RageLTGLClient::selSprites(uint32_t addr, uint32_t len)
+{ runPending();
+    uint8_t *buf; IOReturn rc;
+    if (!fDev) return kIOReturnNotAttached;
+    if (len < sizeof(RageSpriteHdr) || len > RAGE_SPRITE_MAX_BYTES || (len & 3u)) return kIOReturnBadArgument;
+    buf = (uint8_t *)IOMalloc(len);
+    if (!buf) return kIOReturnNoMemory;
+    rc = userIn(addr, buf, len);
+    if (rc == kIOReturnSuccess) rc = fDev->spriteSubmit(fOwner, buf, len);
+    IOFree(buf, len);
+    return rc;
+}
 
 IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
-{
+{ runPending();
     uint32_t *buf; uint32_t bytes; IOReturn rc;
     if (!fDev) return kIOReturnNotAttached;
     if (!npairs || npairs > RAGE_BATCH_MAX_PAIRS) return kIOReturnBadArgument;
@@ -194,7 +216,7 @@ IOReturn RageLTGLClient::selSubmit(uint32_t addr, uint32_t npairs)
 }
 
 IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t fmts, uint32_t epoch, uint32_t *status)
-{
+{ runPending();
     uint32_t tex[24], t_t = tbl32(), tfmt = fmts & 0xffu, tfmt2 = (fmts >> 8) & 0xffu, ntex = (fmts >> 16) & 0xffu, *buf = 0, packets = fmts & RAGE_SUBMIT_PACKETS, shared = fmts & RAGE_SUBMIT_SHARED, bytes = npairs * (packets ? 4u : 8u); IOReturn rc = kIOReturnSuccess;   /* packets: npairs counts dwords */
     *status = 0;
     if (!fDev) return kIOReturnNotAttached;
@@ -219,7 +241,7 @@ IOReturn RageLTGLClient::selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t te
 }
 
 IOReturn RageLTGLClient::selFence(uint32_t seq, uint32_t *completed)
-{
+{ runPending();
     IOReturn rc;
     if (!fDev) return kIOReturnNotAttached;
     rc = fDev->fenceWait(seq);
@@ -228,13 +250,19 @@ IOReturn RageLTGLClient::selFence(uint32_t seq, uint32_t *completed)
 }
 
 IOReturn RageLTGLClient::selPresent(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
-{ return fDev ? fDev->present(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
+{
+    if (!fDev) return kIOReturnNotAttached;
+    runPending();
+    if (!fPace) return fDev->present(fOwner, sx, sy, w, h, dx, dy);
+    fPend[0] = sx; fPend[1] = sy; fPend[2] = w; fPend[3] = h; fPend[4] = dx; fPend[5] = dy; fPendOn = 1;
+    return fDev->chStart();
+}
 
 IOReturn RageLTGLClient::selCopyFromScanout(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
-{ return fDev ? fDev->copyFromScanout(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->copyFromScanout(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selCopyTarget(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy)
-{ return fDev ? fDev->copyTarget(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->copyTarget(fOwner, sx, sy, w, h, dx, dy) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selVramWrite(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags)
 {
@@ -300,7 +328,7 @@ IOReturn RageLTGLClient::selVramWriteRows(uint32_t off, uint32_t addr, uint32_t 
 }
 
 IOReturn RageLTGLClient::selVramRead(uint32_t off, uint32_t addr, uint32_t len, uint32_t flags)
-{
+{ runPending();
     uint8_t *buf; IOReturn rc = kIOReturnSuccess; uint32_t done = 0;
     if (!fDev) return kIOReturnNotAttached;
     if (fDev->modeGen() & 1u) return kIOReturnNotReady;
@@ -320,10 +348,10 @@ IOReturn RageLTGLClient::selVramRead(uint32_t off, uint32_t addr, uint32_t len, 
 IOReturn RageLTGLClient::selSetTexture(uint32_t index, uint32_t off, uint32_t fmt)
 { return fDev ? fDev->setTexture(fOwner, index, off, fmt) : kIOReturnNotAttached; }
 
-IOReturn RageLTGLClient::selSwapTarget(uint32_t dstOff) { return fDev ? fDev->swapTarget(fOwner, dstOff) : kIOReturnNotAttached; }
+IOReturn RageLTGLClient::selSwapTarget(uint32_t dstOff) { runPending(); return fDev ? fDev->swapTarget(fOwner, dstOff) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selPresentScaled(uint32_t s, uint32_t sz, uint32_t d, uint32_t dsz, uint32_t filter)
-{ return fDev ? fDev->presentEx(fOwner, s & 0xffffu, s >> 16, sz & 0xffffu, sz >> 16, d & 0xffffu, d >> 16, dsz & 0xffffu, dsz >> 16, filter) : kIOReturnNotAttached; }
+{ runPending(); return fDev ? fDev->presentEx(fOwner, s & 0xffffu, s >> 16, sz & 0xffffu, sz >> 16, d & 0xffffu, d >> 16, dsz & 0xffffu, dsz >> 16, filter) : kIOReturnNotAttached; }
 
 IOReturn RageLTGLClient::selConfig(uint32_t key, uint32_t value)
 {
@@ -333,6 +361,7 @@ IOReturn RageLTGLClient::selConfig(uint32_t key, uint32_t value)
     if (key >= 31 && key <= 33) { extern uint32_t g_rage_cmp_dbg[3]; g_rage_cmp_dbg[key - 31] = value; return kIOReturnSuccess; }
     if (key == 20) { fDev->simEvent(value & 0xffu, value >> 8); return kIOReturnSuccess; }          /* debug: inject a framebuffer notification (event | info << 8), e.g. 3|1<<8 = system will sleep */
 #endif
+    if (key == 40) { runPending(); fPace = value != 0; return kIOReturnSuccess; }
     if (key == 9 || key == 10) { fDev->vsyncConfig(key, value); return kIOReturnSuccess; }   /* v-sync experiment */
     if (key >= 3 && key <= 8) { fDev->quadConfig(key, value); return kIOReturnSuccess; }   /* textured-quad present biases (experiment) */
     if (key != 1 && key != 2 && key != 11 && key != 12 && key != 13) return kIOReturnBadArgument;      /* 1 = DMA batch submission, 2 = DMA texture/pixel upload, 11 = DVD MC/blit streams through the ring */
@@ -576,7 +605,7 @@ IOReturn RageLTGLClient::selApertureBench(uint32_t off, uint32_t len, uint32_t m
 }
 #if RAGE_DEBUG_ENGTEST
 IOReturn RageLTGLClient::selScanoutRead(uint32_t byteOff, uint32_t addr, uint32_t len)
-{
+{ runPending();
     uint8_t *buf; IOReturn rc = kIOReturnSuccess; uint32_t done = 0;
     if (!fDev) return kIOReturnNotAttached;
     buf = (uint8_t *)IOMalloc(XFER_CHUNK);

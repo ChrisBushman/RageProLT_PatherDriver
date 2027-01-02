@@ -640,6 +640,7 @@ void mach64_render_quads(gld_context *ctx, const void *v, uint32_t n)
         int pmode = pm_mode(ctx, VTX(v, i), VTX(v, i+1), VTX(v, i+2));
         if (pmode) { const void *g[4]; for (k = 0; k < 4; k++) g[k] = VTX(v, i + k); pm_outline(ctx, g, 4, pmode); continue; }     /* the 4 edges, no diagonal */
         for (k = 0; k < 4; k++) mach64_read_vertex(VTX(v, i + k), &q[k], fb_h);
+        if (mach64_spr_armed && n == 4 && mach64_spr_take(ctx, &q[0])) return;       /* the application's sprite list replaces this quad */
         emit_tri_rv(ctx, &q[0], &q[1], &q[2], VTX(v, i), VTX(v, i+1), VTX(v, i+2));
         emit_tri_rv(ctx, &q[0], &q[2], &q[3], VTX(v, i), VTX(v, i+2), VTX(v, i+3));
     }

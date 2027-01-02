@@ -71,6 +71,7 @@ class RageLTDevice : public ATIRagePro
     IOMemoryMap         *fWCMap;            /* RAGE_VRAM_WC (default 1, config/features.h): second, write-combined mapping of VRAM used only for vramCopyIn's data stores; registers stay in fMap */
     volatile uint8_t      *fRegs;        /* BAR0 + 0x7FF800: real register byte offsets 0..0x7FC */
     IOLock              *fLock;
+    uint32_t     fDeadN;           /* extents of fVram waiting for the chip to go idle (rage_vram_kill) */
     struct rage_vram     fVram;        /* the only VRAM allocator (design 3.1) */
     uint32_t               fNextOwner;
     bool                 fEngineLive;  /* false until a later phase turns the engine on; the validated write path is dormant until then */
@@ -221,9 +222,15 @@ public:
     bool         scatterOK(void) const { return fScatterUp && fXferOk && fEngineLive; }
     IOReturn     dmaWait(void);                      /* caller holds fLock */
     IOReturn     dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs);
-    uint32_t    *dmaBegin(const struct rage_ctx *c, uint32_t *used);
+    uint32_t    *dmaBegin(const struct rage_ctx *c, uint32_t ndw, uint32_t *used);
     IOReturn     dmaFinish(uint32_t ndwords, uint32_t t_start, uint32_t npairs);
     IOReturn     submitPackets(uint32_t owner, const uint32_t *words, uint32_t ndw, const uint32_t *tex, uint32_t ntex, uint32_t tfmt, uint32_t tfmt2, uint32_t epoch, uint32_t *status);
+    IOReturn     spriteSubmit(uint32_t owner, const uint8_t *blob, uint32_t len);   /* sprite-list experiment (RageLTSprite.cpp) */
+    IOReturn     spriteKick(uint32_t b, uint32_t ndw);
+    IOReturn     chKick(void);
+    uint32_t     cmdTable(volatile uint8_t *tab, uint32_t b, uint32_t bytes);
+    IOReturn     chStart(void);                 /* start a held chain now, without waiting for it */
+    uint32_t     chCap(void);
     IOReturn     setTextures(uint32_t owner, const uint32_t *rec, uint32_t n, uint32_t tfmt, uint32_t tfmt2);   /* n {index,offset} records + the two texel formats under one lock (SUBMIT_EX) */
     IOReturn     idleWait(void);                     /* drain DMA, then engine idle: before any CPU/PIO use of the engine or the aperture */
     uint32_t       dmaMinimalTest(uint32_t variant);   /* DEBUG ONLY */

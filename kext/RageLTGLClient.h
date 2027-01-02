@@ -15,6 +15,8 @@ class RageLTGLClient : public IOUserClient
     RageLTDevice    *fDev;
     task_t           fTask;
     uint32_t         fOwner;
+    uint32_t         fPace, fPendOn, fPend[6];   /* frame pacing (config key 40): a present is held until the client next draws, so the CPU does not wait for the chip at the swap */
+    void             runPending(void);
     IOExternalMethod fMethods[RAGE_GL_SEL_COUNT];
     IOBufferMemoryDescriptor *fPackets;      /* the client-mapped packet buffer (RAGE_FBIT_SHARED), made on first map */
 
@@ -42,6 +44,7 @@ public:
     IOReturn selSetZ(uint32_t off, uint32_t pitch);
     IOReturn selFill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
     IOReturn selSubmit(uint32_t addr, uint32_t npairs);
+    IOReturn selSprites(uint32_t addr, uint32_t len);
     IOReturn selSubmitEx(uint32_t addr, uint32_t npairs, uint32_t texAddr, uint32_t fmts, uint32_t epoch, uint32_t *status);
     IOReturn selFence(uint32_t seq, uint32_t *completed);
     IOReturn selCopyTarget(uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t dx, uint32_t dy);

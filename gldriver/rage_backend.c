@@ -219,6 +219,33 @@ static int submit_ex(rgb_t *b, uint32_t addr, uint32_t n, uint32_t *tex, uint32_
     (void)ntex; *st = 0;
     return (int)CALL(RAGE_GL_SUBMIT_EX, 5, 1, addr, n, (uint32_t)(uintptr_t)tex, fm, b->epoch, st);
 }
+int rgb_sprites(rgb_t *b, const void *blob, uint32_t len)
+{
+    int rc = (int)CALL(RAGE_GL_SPRITES, 2, 0, (uint32_t)(uintptr_t)blob, len);
+    if (!rc) b->fence++; else b->last_err = rc;
+    return rc;
+}
+uint32_t rgb_remapped(const rgb_t *b, uint32_t off) { return b->nremap ? remap_off(b, off) : off; }
+int rgb_state_pairs(rgb_t *b, const m64_cmdbuf *cb, uint32_t *pairs, uint32_t cap, uint32_t *npairs, uint32_t *seed)
+{
+    size_t i = 0; uint32_t np = 0;
+    (void)b; if (!rt_ready) rt_build();
+    *seed = 0;
+    while (i < cb->n) {
+        uint32_t h = cb->buf[i++], idx = h & 0x1ffu, cnt = ((h >> 16) & 0x3ffu) + 1u, k;
+        uint32_t reg = (idx & 0x100u) ? ((idx & 0xffu) << 2) : (0x400u + (idx << 2));
+        for (k = 0; k < cnt && i < cb->n; k++, reg += 4u) {
+            uint32_t v = cb->buf[i++];
+            unsigned cls = (reg >> 2) < RT_N ? rt_class[reg >> 2] : 0u;
+            if (cls == 5u) { if (v) *seed = v; continue; }
+            if (cls && cls != 2u) continue;                    /* DP_PIX_WIDTH, target, scissor: the kernel's */
+            if (np >= cap) return 0;
+            pairs[2u * np] = reg; pairs[2u * np + 1u] = v; np++;
+        }
+    }
+    *npairs = np;
+    return 1;
+}
 int rgb_flush_ex(rgb_t *b, const m64_cmdbuf *cb, uint32_t *status)
 {
     static uint32_t *stage; static size_t stage_cap;                                    /* one growing staging buffer: no malloc/free per flush */
@@ -316,7 +343,8 @@ int rgb_clear_z(rgb_t *b, uint32_t v) { uint64_t t0 = STAT_ON() ? st_now() : 0; 
 int rgb_fence(rgb_t *b) { uint32_t done; return (int)CALL(RAGE_GL_FENCE, 1, 1, b->fence, &done); }
 int rgb_present_scaled(rgb_t *b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int bilinear)
 { return (int)CALL(RAGE_GL_PRESENT_SCALED, 5, 0, (uint32_t)sx | ((uint32_t)sy << 16), (uint32_t)sw | ((uint32_t)sh << 16), (uint32_t)dx | ((uint32_t)dy << 16), (uint32_t)dw | ((uint32_t)dh << 16), (uint32_t)bilinear); }
-int rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { uint64_t t0 = STAT_ON() ? st_now() : 0; g_st_frames++; return st_other((int)CALL(RAGE_GL_PRESENT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy), t0, 2); }
+extern int mach64_frame_pace;
+int rgb_present(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { static int pace; if (pace != mach64_frame_pace) { pace = mach64_frame_pace; (void)CALL(RAGE_GL_CONFIG, 2, 0, 40u, (uint32_t)pace); } uint64_t t0 = STAT_ON() ? st_now() : 0; g_st_frames++; return st_other((int)CALL(RAGE_GL_PRESENT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy), t0, 2); }
 int rgb_copy_target(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { return (int)CALL(RAGE_GL_COPY_TARGET, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy); }
 int rgb_copy_from_scanout(rgb_t *b, int sx, int sy, int w, int h, int dx, int dy) { return (int)CALL(RAGE_GL_COPY_FROM_SCANOUT, 6, 0, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h, (uint32_t)dx, (uint32_t)dy); }
 int rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off) { return rgb_alloc_raw(b, bytes, b->tex_reclaim ? RAGE_ALLOC_TEXTURE : 0u, off); }   /* b->epoch_seen != b->epoch afterwards: refresh (rgb_tex_blocks) before trusting any slot */

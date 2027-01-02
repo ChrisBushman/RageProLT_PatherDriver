@@ -14,6 +14,7 @@
 #define RAGE_VRAM_MAX_EXTENTS 1024u       /* a compositor may hold 512 texture slots (MACH64_TEX_SLOTS) plus surfaces; 20 KB */
 #define RAGE_OWNER_RESERVED   0u          /* never freed by a client */
 
+#define RAGE_OWNER_DEAD       0xffffffffu /* freed by its client while the chip may still be using it: nobody owns it, not reusable until rage_vram_reap() */
 #define RAGE_VX_TEXTURE       1u          /* extent flag: a texture block, reclaimable (docs/re-notes/qe-vram-reclaim-design.md 3.1); surfaces, Z, overlay, staging and reservations never carry it */
 #define RAGE_RECLAIM_AGE_SCALE 1024u      /* recency weight range for the reclaim cost (no division: the kernel has no 64-bit divide) */
 
@@ -188,6 +189,28 @@ static inline int rage_vram_free(struct rage_vram *v, uint32_t off, uint32_t own
         return 0;
     }
     return -1;
+}
+
+/* A free that does not release yet: same ownership rules as rage_vram_free() (exact offset, only the owner, exactly once), but the extent stays
+ * occupied, unowned and not reclaimable until rage_vram_reap(). */
+static inline int rage_vram_kill(struct rage_vram *v, uint32_t off, uint32_t owner)
+{
+    uint32_t i;
+    if (owner == RAGE_OWNER_RESERVED || owner == RAGE_OWNER_DEAD) return -1;
+    for (i = 0; i < v->n; i++) if (v->e[i].off == off) {
+        if (v->e[i].owner != owner) return -1;
+        v->e[i].owner = RAGE_OWNER_DEAD; v->e[i].flags = 0;
+        return 0;
+    }
+    return -1;
+}
+/* Release every dead extent.  The caller knows the chip is idle and holds no unstarted command stream. */
+static inline uint32_t rage_vram_reap(struct rage_vram *v)
+{
+    uint32_t i, w = 0, freed = 0;
+    for (i = 0; i < v->n; i++) { if (v->e[i].owner == RAGE_OWNER_DEAD) freed++; else v->e[w++] = v->e[i]; }
+    v->n = w;
+    return freed;
 }
 
 /* Release everything a client owned (close, crash, process exit).  Returns the number of extents freed. */

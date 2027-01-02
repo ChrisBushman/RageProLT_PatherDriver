@@ -74,6 +74,10 @@ void rgb_overlay_off(rgb_t *b);                                            /* hi
 int  rgb_tex_alloc(rgb_t *b, uint32_t bytes, uint32_t *off);
 int  rgb_tex_free(rgb_t *b, uint32_t off);                           /* RGB_STALE when the epoch moved */
 int  rgb_tex_blocks(rgb_t *b, uint32_t *list, uint32_t cap, uint32_t *count);   /* texture blocks still owned, ascending; refreshes b->epoch */
+int  rgb_sprites(rgb_t *b, const void *blob, uint32_t len);          /* RAGE_GL_SPRITES; 0 = submitted */
+/* A state packet stream as {reg,val} pairs for a sprite state: kernel-owned registers left out, the palette seed returned separately.  0 = does not fit. */
+int  rgb_state_pairs(rgb_t *b, const m64_cmdbuf *cb, uint32_t *pairs, uint32_t cap, uint32_t *npairs, uint32_t *seed);
+uint32_t rgb_remapped(const rgb_t *b, uint32_t off);                  /* off under the current rgb_set_remap */
 void rgb_set_remap(rgb_t *b, const rgb_remap *r, uint32_t n);        /* TEX_n_OFF remap for the next rgb_flush_ex calls (replay); n = 0 clears */
 int  rgb_upload(rgb_t *b, uint32_t off, const void *data, uint32_t len, int swap16);   /* copies through the kernel (validated span, drains the engine first) */
 int  rgb_upload2(rgb_t *b, uint32_t off, const void *data, uint32_t len, uint32_t xfer_flags);   /* RAGE_XFER_* flags: 1 swap16, 2 swap32 */

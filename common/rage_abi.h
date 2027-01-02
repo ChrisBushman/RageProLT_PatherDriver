@@ -85,8 +85,17 @@ enum {
     RAGE_GL_COPY_TARGET = 45,  /* in 6 {sx, sy, w, h, dx, dy}: copy a rectangle of this context's render target onto another rectangle of the same target (2D engine blit inside one surface, walking in the direction that keeps overlapping
                                 * rectangles correct; rows y down as in the target).  Both rectangles must lie inside the target: a partly outside rectangle is refused (bad argument), nothing is clipped.  Refused (unsupported) for a band or scanout
                                 * target.  Used for glCopyPixels and so for scrolling.  Absent on older kexts (the call fails; the bundle then copies through memory) */
-    RAGE_GL_SEL_COUNT = 46
+    RAGE_GL_SPRITES = 46,      /* experiment (sprite-list): in 2 {user address, byte length} of a RageSpriteHdr, then nstate RageSpriteState, then nsprite RageSprite.  Colour-index sprites only; the kernel builds the
+                                * chip's command stream from the records in one pass, loading palettes inside the stream. */
+    RAGE_GL_SEL_COUNT = 47
 };
+#define RAGE_SPRITE_PAIRS    24u
+#define RAGE_SPRITE_SHARED   1u          /* RageSpriteHdr.flags: the second triangle reuses two vertices of the first (one vertex written, negated 1/area) */
+#define RAGE_SPRITE_MAX_STATES 512u
+#define RAGE_SPRITE_MAX_BYTES  0x100000u
+typedef struct { uint32_t nstate, nsprite, flags, pad; } RageSpriteHdr;
+typedef struct { uint32_t seed_off, npairs; uint32_t pairs[2u * RAGE_SPRITE_PAIRS]; } RageSpriteState;   /* seed_off: the palette seed texture; pairs: {reg,val}, checked like a batch */
+typedef struct { uint32_t xy0, xy1, s0, t0, s1, t1, ooa, state; } RageSprite;   /* xy = x*4 << 16 | y*4 & 0xffff (top-left, bottom-right); s,t = float bits; ooa = float bits of 1/(w*h) */
 #define RAGE_ALLOC_TEXTURE   0x80000000u  /* RAGE_GL_ALLOC: OR into the align argument: the block is a texture, so another context may reclaim it when VRAM is short */
 #define RAGE_EPOCH_ANY       0xffffffffu  /* FREE / SUBMIT_EX epoch argument: skip the staleness check */
 #define RAGE_SUBMIT_STALE    0x80000000u  /* RAGE_GL_SUBMIT_EX status bit: the owner's epoch moved (a block of its was reclaimed) since the epoch it passed; nothing was submitted. Low 12 bits: mask of texture indices whose offset is no longer owned (also nothing submitted) */
@@ -165,6 +174,7 @@ struct rage_log_read_out {                       /* exactly 1024 bytes */
 #define RAGE_FBIT_SHARED    0x1000u        /* the connection has a packet buffer the client maps (IOConnectMapMemory type RAGE_MEM_PACKETS); RAGE_SUBMIT_SHARED submits from it without a copy-in */
 #define RAGE_SUBMIT_SHARED  (1u << 25)     /* in SUBMIT_EX's fmts word, with RAGE_SUBMIT_PACKETS; the address argument is ignored */
 #define RAGE_MEM_PACKETS    1u
+#define RAGE_FBIT_SPRITES   0x2000u   /* RAGE_GL_SPRITES is there */
 #define RAGE_FBIT_CIKEY     0x200u   /* the batch guard accepts CLR_CMP_CLR/MASK/CNTL: a colour-index texture's one transparent palette entry is removed by the chip's texel-source compare */
 
 /* RAGE_GL_OVL_ON_YUV argument (48 bytes).  Chroma planes are half the width and height of luma with a chroma pitch of exactly pitchY / 2 (what the scaler assumes: Win98 layout). */

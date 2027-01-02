@@ -5,6 +5,7 @@
 #include <IOKit/IOLib.h>
 #include "rage_guard.h"
 #include "RageLTEngine.h"
+#include "RageLTChain.h"
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -284,6 +285,7 @@ IOReturn RageLTDevice::fenceWait(uint32_t seq)
 
 IOReturn RageLTDevice::waitFence(uint32_t seq)
 {
+    if ((g_ch_dw || fGuiPending) && chipLive() && dmaWait()) return kIOReturnTimeout;   /* a held or running chain may carry work already counted as done */
     if ((int32_t)(fFenceCompleted - seq) >= 0) return kIOReturnSuccess;
     if (!chipLive()) return kIOReturnNotReady;
     if (fDmaPending && dmaWait()) return kIOReturnTimeout;
@@ -393,13 +395,13 @@ IOReturn RageLTDevice::submitBatchEx(uint32_t owner, const uint32_t *pairs, uint
             np2 = prologuePairs(&c, sb + 2u * ns);
             ns += np2;
             for (k = 0; k < npairs; k++) { sb[2u * (ns + k)] = pairs[2u * k]; sb[2u * (ns + k) + 1u] = (pairs[2u * k] == MACH64_Z_CNTL && !c.z_set) ? 0u : pairs[2u * k + 1u]; }
-            rc = dmaSubmit(0, sb, ns + npairs);
+            g_ch_allow = 1; rc = dmaSubmit(0, sb, ns + npairs); g_ch_allow = 0;
             if (rc == kIOReturnSuccess) { g_rage_pal_at = c.ci_seed; ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }
             rage_pal_invalidate(); IOLockUnlock(fLock); return rc;
         }
     }
     if (!seed && dmaActive() && npairs + 8u <= 8192u + 8u) {       /* everything that needs no palette load, including colour-index batches whose palette is still in the cache */
-        rc = dmaSubmit(&c, pairs, npairs);
+        g_ch_allow = 1; rc = dmaSubmit(&c, pairs, npairs); g_ch_allow = 0;
         if (rc == kIOReturnSuccess) { ++fFenceSubmitted; IOLockUnlock(fLock); return rc; }   /* returns without waiting: the next engine operation drains */
         IOLockUnlock(fLock); return rc;
     }
@@ -463,14 +465,16 @@ IOReturn RageLTDevice::submitPackets(uint32_t owner, const uint32_t *words, uint
         if (!dmaActive() || (n.tex_fmt == 2u && n.ci_seed)) pairsPath = true;
         else {
             t_a = tbl32();
-            if (!(w = dmaBegin(&n, &used))) { IOLockUnlock(fLock); return kIOReturnTimeout; }
-            if (!rage_packets_build(words, ndw, w + used, n.z_set, &use)) {     /* nothing kicked, nothing committed */
+            g_ch_allow = 1;
+            if (!(w = dmaBegin(&n, ndw, &used))) { g_ch_allow = 0; IOLockUnlock(fLock); return kIOReturnTimeout; }
+            if (!rage_packets_build_at(words, ndw, w, used, 1, n.z_set, &use)) {     /* nothing committed: the held chain does not advance */
+                g_ch_allow = 0;
                 fRefused++; logEvent(RAGE_EV_BATCH_REFUSED, owner, ndw, words[0], words[1], fRefused, 0); IOLockUnlock(fLock); return kIOReturnBadArgument;
             }
-            if (use.overflow) pairsPath = true;
+            if (use.overflow) { pairsPath = true; g_ch_allow = 0; }
             else {
                 for (k = 0; k < use.n; k++) if ((use.off[k] & 7u) || !rage_vram_owns(&fVram, use.off[k], 8u, owner)) bad |= 1u << use.idx[k];
-                if (stale || bad) { *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
+                if (stale || bad) { g_ch_allow = 0; *status = (stale ? RAGE_SUBMIT_STALE : 0u) | bad; fDiagStale++; IOLockUnlock(fLock); publishDiag(0, 0, 0); return kIOReturnSuccess; }
                 ++fBindClock; { AbsoluteTime bt; clock_get_uptime(&bt); absolutetime_to_nanoseconds(bt, &fLastBindNs); }
                 for (k = 0; k < ntex; k++) if (tex[2 * k] <= 12u && tex[2 * k + 1] != 0xffffffffu && tex[2 * k + 1] != 0xfffffffeu) (void)rage_vram_touch(&fVram, tex[2 * k + 1], owner, fBindClock);
                 for (k = 0; k < use.n; k++) (void)rage_vram_touch(&fVram, use.off[k], owner, fBindClock);
@@ -478,6 +482,7 @@ IOReturn RageLTDevice::submitPackets(uint32_t owner, const uint32_t *words, uint
                 *p = n;
                 rage_pal_invalidate();
                 rc = dmaFinish(used + ndw, t_a, ndw / 2u);
+                g_ch_allow = 0;
                 if (rc == kIOReturnSuccess) ++fFenceSubmitted;
                 IOLockUnlock(fLock);
                 return rc;

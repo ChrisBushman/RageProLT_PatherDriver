@@ -12,6 +12,8 @@
 #include "rage_guard.h"
 #include "RageLTEngine.h"
 #include "RageLTPhase.h"
+#include "RageLTChain.h"
+uint32_t g_ch_dw, g_ch_allow, g_ch_starting;
 
 #define LOG(...) IOLog("RageLT: " __VA_ARGS__)
 
@@ -20,6 +22,9 @@
 #define PEND_PAIRS_BIG      40000u       /* one whole P/B picture's MC + blit stream (about 3000-4000 blocks x 7 pairs + blits), so a picture is ONE ring stream and the CPU never waits between its parts */
 #define DMA_CMD_BYTES_BIG   0x50000u     /* 40000 pairs * 8 + prologue + terminator, rounded up to pages (each of the two buffers) */
 static uint32_t dmaCmdBytes = DMA_CMD_BYTES_SMALL, pendCap = PEND_PAIRS_SMALL, pendAlloc = 0;    /* the size actually obtained: big streams when two contiguous 320 KB blocks exist, else the old small ones */
+#define DMA_CMD_BYTES_PAGED 0x3c0000u    /* 960 pages per buffer, wired but NOT contiguous: one table entry per page, 960 of the table's 1024 */
+#define DMA_PAGES_MAX       (DMA_CMD_BYTES_PAGED >> 12)
+static uint32_t cmdPages[2][DMA_PAGES_MAX], cmdPaged;                                            /* bus address of every page of the paged buffers */
 #define DMA_RING_BYTES  0xc000u          /* two 16 KB-aligned tables picked inside (physical alignment of the request is not honoured, measured earlier: up to 16 KB lost to alignment) */
 #define DMA_TABLE_STRIDE 0x4000u         /* table b = ring base + b * stride */
 #define DMA_CHUNK       4092u
@@ -42,6 +47,42 @@ static bool cmdPair(IOOptionBits o, uint32_t bytes, IOBufferMemoryDescriptor **p
     return false;
 }
 
+/* two wired, pageable-nowhere command buffers of `bytes` each, any physical layout (all or nothing) */
+static bool cmdPagedPair(uint32_t bytes, IOBufferMemoryDescriptor **pa, IOBufferMemoryDescriptor **pb)
+{
+    IOBufferMemoryDescriptor *m[2] = { 0, 0 }; bool ok = true; uint32_t k, off; int prepared = 0;
+    for (k = 0; k < 2u && ok; k++) {
+        m[k] = IOBufferMemoryDescriptor::withOptions(kIODirectionOutIn, bytes, PAGE_SIZE);
+        ok = m[k] && m[k]->prepare(kIODirectionOutIn) == kIOReturnSuccess;
+        if (ok) prepared++;
+        for (off = 0; ok && off < bytes; off += 4096u) {
+            IOByteCount seg = 0; IOPhysicalAddress p = m[k]->getPhysicalSegment(off, &seg);
+            ok = p && !(p & 4095u) && p < 0x80000000u && seg >= 4096u;
+            cmdPages[k][off >> 12] = (uint32_t)p;
+        }
+        ok = ok && m[k]->getBytesNoCopy();
+    }
+    if (ok) { *pa = m[0]; *pb = m[1]; return true; }
+    for (k = 0; k < 2u; k++) if (m[k]) { if ((int)k < prepared) m[k]->complete(kIODirectionOutIn); m[k]->release(); }
+    return false;
+}
+
+/* The descriptor table of the stream of `bytes` in command buffer b.  No descriptor crosses a page of a paged buffer.  Returns the number of entries. */
+uint32_t RageLTDevice::cmdTable(volatile uint8_t *tab, uint32_t b, uint32_t bytes)
+{
+    uint32_t off = 0, nd = 0, bus = b ? fDmaCmdBus2 : fDmaCmdBus;
+    while (off < bytes) {                          /* bytes: stream length, unused words not counted */
+        uint32_t len = bytes - off > DMA_CHUNK ? DMA_CHUNK : bytes - off, addr = cmdPaged ? cmdPages[b][nd] : bus + 4096u * nd;
+        volatile uint8_t *d = tab + 16u * nd++;
+        OSWriteLittleInt32((void *)d, 0, MACH64_APERTURE_OFFSET + MACH64_BM_ADDR);
+        OSWriteLittleInt32((void *)d, 4, addr);
+        off += len;
+        OSWriteLittleInt32((void *)d, 8, len | MACH64_DMA_HOLD_OFFSET | ((off >= bytes) ? MACH64_DMA_EOL : 0));
+        OSWriteLittleInt32((void *)d, 12, 0);
+    }
+    return nd;
+}
+
 /* write back + invalidate every cache line of [p, p+len), then order it before the register writes that start the engine */
 static void dmaFlush(volatile uint8_t *p, uint32_t len)
 {
@@ -58,7 +99,9 @@ bool RageLTDevice::dmaInit(void)
     fXferOk = false; fXferUse = false; fXferPending = false; fXferStage = 0; fXferTab = 0; fStageLock = 0;
     bool cmdsReady = false;
     fDmaCmd = fDmaCmd2 = 0; dmaCmdBytes = DMA_CMD_BYTES_SMALL; pendCap = PEND_PAIRS_SMALL;
-    if (cmdPair(o, DMA_CMD_BYTES_BIG, &fDmaCmd, &fDmaCmd2)) { dmaCmdBytes = DMA_CMD_BYTES_BIG; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("big DMA streams: 2 x %u KB, %u pairs\n", (unsigned)(dmaCmdBytes >> 10), (unsigned)pendCap); }
+    cmdPaged = 0;
+    if (cmdPagedPair(DMA_CMD_BYTES_PAGED, &fDmaCmd, &fDmaCmd2)) { cmdPaged = 1; dmaCmdBytes = DMA_CMD_BYTES_PAGED; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("paged DMA streams: 2 x %u KB\n", (unsigned)(dmaCmdBytes >> 10)); }
+    else if (cmdPair(o, DMA_CMD_BYTES_BIG, &fDmaCmd, &fDmaCmd2)) { dmaCmdBytes = DMA_CMD_BYTES_BIG; pendCap = PEND_PAIRS_BIG; cmdsReady = true; LOG("big DMA streams: 2 x %u KB, %u pairs\n", (unsigned)(dmaCmdBytes >> 10), (unsigned)pendCap); }
     else {
         LOG("big DMA streams not available: small streams (%u pairs)\n", (unsigned)pendCap);
         fDmaCmd = IOBufferMemoryDescriptor::withOptions(o, dmaCmdBytes, PAGE_SIZE);
@@ -69,7 +112,7 @@ bool RageLTDevice::dmaInit(void)
     if (!cmdsReady && fDmaCmd2 && fDmaCmd2->prepare(kIODirectionOutIn) != kIOReturnSuccess) { fDmaCmd2->release(); fDmaCmd2 = 0; }
     if ((!cmdsReady && fDmaCmd->prepare(kIODirectionOutIn) != kIOReturnSuccess) || fDmaRing->prepare(kIODirectionOutIn) != kIOReturnSuccess) { dmaFree(); return false; }
     pc = fDmaCmd->getPhysicalSegment(0, &seg);
-    if (seg < dmaCmdBytes) { LOG("command buffer not contiguous\n"); dmaFree(); return false; }
+    if (!cmdPaged && seg < dmaCmdBytes) { LOG("command buffer not contiguous\n"); dmaFree(); return false; }
     pr = fDmaRing->getPhysicalSegment(0, &seg);
     if (seg < DMA_RING_BYTES) { LOG("ring not contiguous\n"); dmaFree(); return false; }
     if (!pc || !pr || pc >= 0x80000000u || pr >= 0x80000000u) { LOG("implausible bus addresses 0x%x 0x%x\n", (unsigned)pc, (unsigned)pr); dmaFree(); return false; }
@@ -81,7 +124,7 @@ bool RageLTDevice::dmaInit(void)
     if (fDmaCmd2) {
         IOPhysicalAddress p2 = fDmaCmd2->getPhysicalSegment(0, &seg);
         fDmaCmdKva2 = (volatile uint8_t *)fDmaCmd2->getBytesNoCopy();
-        if (seg < dmaCmdBytes || !p2 || p2 >= 0x80000000u || !fDmaCmdKva2) { fDmaCmd2->complete(kIODirectionOutIn); fDmaCmd2->release(); fDmaCmd2 = 0; }
+        if ((!cmdPaged && seg < dmaCmdBytes) || !p2 || p2 >= 0x80000000u || !fDmaCmdKva2) { fDmaCmd2->complete(kIODirectionOutIn); fDmaCmd2->release(); fDmaCmd2 = 0; }
         else fDmaCmdBus2 = (uint32_t)p2;
     }
     fDmaCmdBus = (uint32_t)pc;
@@ -293,8 +336,12 @@ IOReturn RageLTDevice::pendPush(const uint32_t *pr, uint32_t np, bool hold)
 IOReturn RageLTDevice::guiWait(bool restore)
 {
     RAGE_PHASE(3); uint32_t spins, idle = 0, end = fDmaEnd;                           /* table end of the stream in flight (set at its kick) */
-    for (spins = 0; spins < RAGE_WAIT_SPINS; spins++) {
+    /* The bound is on time WITHOUT PROGRESS (the engine's table pointer not moving): a long stream of large draws may take longer than RAGE_WAIT_SPINS as a whole (a
+     * full repaint in one chained stream did, and was reset mid-frame).  `total` still bounds a pointer that keeps moving without ever ending. */
+    uint32_t last = 0xffffffffu, total = 0;
+    for (spins = 0; spins < RAGE_WAIT_SPINS && total < 20u * RAGE_WAIT_SPINS; spins++, total++) {
         uint32_t tbl = eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu;
+        if (tbl != last) { last = tbl; spins = 0; }
         if (tbl == end && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) { if (++idle >= 8) break; } else idle = 0;
     }
     fGuiPending = false; fDmaPending = fXferPending;
@@ -317,6 +364,7 @@ IOReturn RageLTDevice::guiWait(bool restore)
 IOReturn RageLTDevice::dmaWait(void)
 {
     if (fPendN) { IOReturn pr_ = pendKick(); if (pr_) return pr_; }      /* a held MC / blit stream goes out before anything waits for the engine */
+    if (g_ch_dw) { IOReturn cr = chKick(); if (cr) return cr; }
     if (!fDmaPending) return kIOReturnSuccess;
     if (!chipLive()) return kIOReturnNotReady;
     if (fGuiPending) { IOReturn gr = guiWait(!fXferPending); if (gr) return gr; }       /* the GUI stream first: the transfer's read-back below must never touch the aperture under a running engine */
@@ -327,25 +375,34 @@ IOReturn RageLTDevice::dmaWait(void)
 
 /* pairs already validated by the caller; c = the owner's context (copied under fLock).
  * Order (the established double-buffer engine): build into the buffer the engine is NOT reading -> wait for the stream in flight -> engine idle -> kick. */
-/* The second half of a submit: terminate the stream of n dwords in the free command buffer, wait for the one in flight and kick.  Caller holds fLock. */
+uint32_t RageLTDevice::chCap(void) { return (fDmaCmd2 && dmaCmdBytes >= DMA_CMD_BYTES_BIG) ? (dmaCmdBytes >> 12) * DMA_CHUNK : 0u; }
+
+IOReturn RageLTDevice::chStart(void) { IOReturn rc; IOLockLock(fLock); rc = chKick(); IOLockUnlock(fLock); return rc; }
+
+IOReturn RageLTDevice::chKick(void)
+{
+    uint32_t n = g_ch_dw, b = fDmaCur; volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva);
+    if (!n) return kIOReturnSuccess;
+    g_ch_dw = 0;                                                       /* before spriteKick: it calls dmaWait */
+    OSWriteLittleInt32((void *)w, CMD_AT(n), MACH64_ADRINDEX(MACH64_SRC_CNTL)); OSWriteLittleInt32((void *)w, CMD_AT(n + 1u), 0u);
+    g_ch_starting = 1;
+    { IOReturn rc_ = spriteKick(b, n + 2u); g_ch_starting = 0; return rc_; }
+}
+
+/* The second half of a submit: the stream of n dwords in the free command buffer is either held (a GL client batch, chained to the next one) or terminated and kicked
+ * once the stream in flight is done.  Caller holds fLock. */
 IOReturn RageLTDevice::dmaFinish(uint32_t n, uint32_t t_a, uint32_t npairs)
 {
-    uint32_t bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_b, t_c; IOReturn rc;
+    uint32_t bytes, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, ringBus, t_b, t_c; IOReturn rc;
     volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
-    cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
-#define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
+    if (g_ch_allow && chCap()) { g_ch_dw = n; return kIOReturnSuccess; }
+    ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
+#define PUT(reg, val) do { OSWriteLittleInt32((void *)w, CMD_AT(n), MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, CMD_AT(n + 1u), (val)); n += 2; } while (0)
     PUT(MACH64_SRC_CNTL, 0);                                           /* terminator: leaves SRC_CNTL as the PIO path expects */
 #undef PUT
     bytes = 4u * n;
-    for (off = 0; off < bytes; off += DMA_CHUNK, nd++) {
-        uint32_t len = bytes - off > DMA_CHUNK ? DMA_CHUNK : bytes - off;
-        volatile uint8_t *d = tab + 16u * nd;
-        OSWriteLittleInt32((void *)d, 0, MACH64_APERTURE_OFFSET + MACH64_BM_ADDR);
-        OSWriteLittleInt32((void *)d, 4, cmdBus + off);
-        OSWriteLittleInt32((void *)d, 8, len | MACH64_DMA_HOLD_OFFSET | ((off + len >= bytes) ? MACH64_DMA_EOL : 0));
-        OSWriteLittleInt32((void *)d, 12, 0);
-    }
-    dmaFlush((volatile uint8_t *)w, bytes);
+    nd = cmdTable(tab, b, bytes);
+    dmaFlush((volatile uint8_t *)w, CMD_AT(n));
     dmaFlush(tab, 16u * nd);
     t_b = tbl32();
     if (fGuiPending) { pf_have++; if ((eng_rd(fRegs, MACH64_BM_GUI_TABLE) & ~0xfu) == fDmaEnd && !(eng_rd(fRegs, MACH64_GUI_STAT) & MACH64_GUI_ACTIVE)) pf_starved++; }   /* PROFILE: was the previous stream already finished (chip starved by the CPU)? */
@@ -366,35 +423,42 @@ IOReturn RageLTDevice::dmaFinish(uint32_t n, uint32_t t_a, uint32_t npairs)
     logEvent(RAGE_EV_MARK, 0, 0xd0030000u, bytes, nd, npairs, b);
     return kIOReturnSuccess;
 }
-/* A submit whose body the caller writes itself (packet streams): the kernel's state goes in first; returns the buffer and the dwords used.  Caller holds fLock and calls dmaFinish. */
-uint32_t *RageLTDevice::dmaBegin(const struct rage_ctx *c, uint32_t *used)
+/* A submit whose body the caller writes itself (packet streams of at most ndw dwords): the kernel's state goes in first; returns the command buffer and in *used the dword
+ * the body starts at (dword k of the stream lives at byte CMD_AT(k)).  Caller holds fLock and calls dmaFinish. */
+uint32_t *RageLTDevice::dmaBegin(const struct rage_ctx *c, uint32_t ndw, uint32_t *used)
 {
-    uint32_t b = fDmaCmd2 ? fDmaCur : 0u, n = 0, pp[64], np, k; uint32_t *w = (uint32_t *)(uintptr_t)(b ? fDmaCmdKva2 : fDmaCmdKva);
-    if (!chipOK() || (!fDmaCmd2 && dmaWait())) return 0;
+    uint32_t b, n = 0, pp[64], np, k; uint32_t *w;
+    if (!chipOK()) return 0;
+    if (!(g_ch_allow && chCap()) || 4u * (g_ch_dw + ndw + 64u) + 4096u > chCap()) { if (chKick()) return 0; }
+    b = fDmaCmd2 ? fDmaCur : 0u; w = (uint32_t *)(uintptr_t)(b ? fDmaCmdKva2 : fDmaCmdKva);
+    if (g_ch_dw) n = g_ch_dw; else if (!fDmaCmd2 && dmaWait()) return 0;
     np = prologuePairs(c, pp);
-    for (k = 0; k < np; k++) { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(pp[2 * k])); OSWriteLittleInt32((void *)w, 4u * n + 4u, pp[2 * k + 1]); n += 2; }
+    for (k = 0; k < np; k++) { OSWriteLittleInt32((void *)w, CMD_AT(n), MACH64_ADRINDEX(pp[2 * k])); OSWriteLittleInt32((void *)w, CMD_AT(n + 1u), pp[2 * k + 1]); n += 2; }
     *used = n;
     return w;
 }
 IOReturn RageLTDevice::dmaSubmit(const struct rage_ctx *c, const uint32_t *pairs, uint32_t npairs)
 {
-    RAGE_PHASE(9); uint32_t n = 0, i, bytes, off, nd = 0, b = fDmaCmd2 ? fDmaCur : 0u, cmdBus, ringBus, t_a = tbl32(), t_b, t_c; IOReturn rc;
-    volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva); volatile uint8_t *tab = fDmaRingKva + b * DMA_TABLE_STRIDE;
+    RAGE_PHASE(9); uint32_t n = 0, i, b = fDmaCmd2 ? fDmaCur : 0u, t_a = tbl32(); IOReturn rc;
+    volatile uint32_t *w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva);
     if (!chipOK()) return kIOReturnNotReady;
-    cmdBus = b ? fDmaCmdBus2 : fDmaCmdBus; ringBus = fDmaRingBus + b * DMA_TABLE_STRIDE;
+    const bool chain = g_ch_allow && chCap();
+    if (!chain || 4u * g_ch_dw + 8u * npairs + 4096u > chCap()) { rc = chKick(); if (rc) return rc; }
+    b = fDmaCmd2 ? fDmaCur : 0u; w = (volatile uint32_t *)(b ? fDmaCmdKva2 : fDmaCmdKva);
+    if (chain) n = g_ch_dw;
     if (!fDmaCmd2) { rc = dmaWait(); if (rc) return rc; }              /* single buffer: the previous stream must be finished before its memory is rewritten */
-#define PUT(reg, val) do { OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, 4u * n + 4u, (val)); n += 2; } while (0)
+#define PUT(reg, val) do { OSWriteLittleInt32((void *)w, CMD_AT(n), MACH64_ADRINDEX(reg)); OSWriteLittleInt32((void *)w, CMD_AT(n + 1u), (val)); n += 2; } while (0)
     if (c) { uint32_t pp[64], np = prologuePairs(c, pp), k; for (k = 0; k < np; k++) PUT(pp[2 * k], pp[2 * k + 1]); }      /* c == 0: a kernel-built stream (MC / blit) that carries its own state */
     /* Consecutive registers (reg, reg+4, ...) leave as ONE packet: the burst form is what latches per-vertex colour into the interpolator (a vertex
      * written as individual register packets gives flat colour, docs/re-notes/bus-master-ring.md), so a client's {S,T,W,SPEC,Z,ARGB,X_Y} run must stay a run. */
     for (i = 0; i < npairs; ) {
         uint32_t reg = pairs[2 * i], run = 1, k;
         while (i + run < npairs && run < 32u && pairs[2 * (i + run)] == reg + 4u * run && (reg < 0x400u) == (reg + 4u * run < 0x400u)) run++;
-        OSWriteLittleInt32((void *)w, 4u * n, MACH64_ADRINDEX(reg) | ((run - 1u) << 16)); n++;
+        OSWriteLittleInt32((void *)w, CMD_AT(n), MACH64_ADRINDEX(reg) | ((run - 1u) << 16)); n++;
         for (k = 0; k < run; k++) {
             uint32_t val = pairs[2 * (i + k) + 1];
             if (c && pairs[2 * (i + k)] == MACH64_Z_CNTL && !c->z_set) val = 0;
-            OSWriteLittleInt32((void *)w, 4u * n, val); n++;
+            OSWriteLittleInt32((void *)w, CMD_AT(n), val); n++;
         }
         i += run;
     }
@@ -467,6 +531,7 @@ IOReturn RageLTDevice::idleWait(void)
     if (rc) return rc;
     { RAGE_PHASE(2); rc = eng_wait_idle(fRegs) ? kIOReturnTimeout : kIOReturnSuccess; }
     pf_oth_idle += (tbl32() - t1) >> 2;
+    if (!rc && fDeadN && !g_ch_dw && !g_ch_starting) { (void)rage_vram_reap(&fVram); fDeadN = 0; }     /* everything queued has finished */
     return rc;
 }
 
