@@ -21,7 +21,7 @@ typedef struct {
 
 static const RageGLSprite *g_list; static uint32_t g_n; static pthread_t g_thread; static int g_result;
 int mach64_spr_armed;
-int mach64_frame_pace;
+extern int mach64_frame_pace;   /* rage_backend.c */
 void rageFramePace(int on) { mach64_frame_pace = on != 0; }
 
 void rageSpritesArm(const RageGLSprite *list, uint32_t n) { g_list = list; g_n = n; g_thread = pthread_self(); g_result = RAGE_SPRITES_UNSEEN; mach64_spr_armed = list && n; }
