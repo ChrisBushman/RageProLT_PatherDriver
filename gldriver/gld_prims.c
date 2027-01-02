@@ -877,18 +877,10 @@ static int rage_priv_fan(const rage_priv_vertex *v, int n, const float *xf, cons
         code[i] = (unsigned char)((o->x < x0) | (o->x > x1) << 1 | (o->y < y0) << 2 | (o->y > y1) << 3); out |= code[i]; all &= code[i];
     }
     if (all) return 1;                                        /* wholly beyond one edge: drawn, as nothing */
-    if (out) {
-        /* An edge of clip[] at or beyond the drawable's own edge is left to the chip (the kernel's scissor is the window), while the fan stays within a guard band.
-         * An edge inside the drawable is clipped here: the chip knows nothing of it. */
-        const mach64_priv *pr = MACH64_PRIV(ctx);
-        const int chip = (x0 <= 0.0f) | (x1 >= (float)pr->fb_w) << 1 | (y0 <= 0.0f) << 2 | (y1 >= (float)pr->fb_h) << 3;
-        if (chip) {
-            for (i = 0; i < n; i++) if (!(a[i].x > -1024.0f && a[i].x < 2048.0f && a[i].y > -1024.0f && a[i].y < 1792.0f)) break;
-            if (i == n) { out &= ~chip; for (i = 0; i < n; i++) code[i] &= (unsigned char)~chip; }
-        }
-    }
     if (!out) { pv_draw(ctx, a, n); return 1; }
     for (i = 0; i < n; i++) { a[i].c[0] = (float)(a[i].argb >> 24); a[i].c[1] = (float)((a[i].argb >> 16) & 255u); a[i].c[2] = (float)((a[i].argb >> 8) & 255u); a[i].c[3] = (float)(a[i].argb & 255u); }
+    /* The window's own edges are clipped here too, not left to the chip's scissor: triangles handed to it with vertices off the drawable can leave single pixels
+     * uncovered along an edge two of them share (seen as a dotted line in Sonic R's iris wipe). */
     /* Each triangle of the fan is clipped on its own, as GLEngine does: the same vertices, so the chip samples the same texels.  Most triangles of such a fan are wholly
      * inside (drawn from the once-converted vertices) or wholly beyond one edge (nothing). */
     {   m64_vertex mv[PV_MAXIN]; m64_org fb_h = FBH_OF(ctx);
