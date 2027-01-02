@@ -52,3 +52,9 @@ Limits:
 Clipping matches GLEngine's so that the chip samples the same texels: each triangle of the fan is clipped on its own, and a new vertex on the right or bottom edge sits a
 quarter pixel inside. Clipping the fan as one polygon put checker edges up to 3 pixels off in quads crossing the bottom edge. Test: `tools/ragegl/priv_test.c`, 0 of 18
 cases differ from GL.
+
+**Direct words (later).**  A fan is written into the batch as chip words, each vertex converted once.  Slot 0 keeps the apex and each later triangle writes only its new
+vertex; the chip takes the sign of the area from the slot order.  W is passed as given: drawing does not depend on a common scale of W (checked 2^-24..2^24, and large
+quads down to rhw 1e-5).  At an edge of the clip rectangle that coincides with the window's edge the chip's scissor does the clipping (guard band -1024..2048 x
+-1024..1792); an edge inside the window is clipped in software, because the chip knows nothing of it (GL_SCISSOR_TEST is not in the hardware either).  The chip's clipping
+is not exact but is closer to the unclipped picture than GL's software clipping.  `RAGE_AB=1 RAGE_PRIVDIRECT=0` goes back to the triangle-at-a-time path.

@@ -27,6 +27,21 @@ static void quads(int gl, float dz)
         else if (!fan(v, 4, XF, CLIP)) { fell++; ONLY = q; quads(1, dz); ONLY = -1; }      /* handed back: the caller draws it with GL, as an application would */
     }
 }
+/* Against GL (all cases but the window-edge ones): a private pixel is wrong when GL's picture has nothing within 16 levels of it within one pixel.  Exact equality is not
+ * expected there: fans reuse vertex slots (at most one colour step). */
+static int stray(const unsigned char *p, const unsigned char *gl, int px, int W_, int H_)
+{
+    int x = px % W_, y = px / W_, dx, dy, k;
+    for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) {
+        const unsigned char *q;
+        if (x + dx < 0 || x + dx >= W_ || y + dy < 0 || y + dy >= H_) continue;
+        q = gl + 4 * (px + dy * W_ + dx);
+        for (k = 0; k < 3; k++) if (abs((int)p[4 * px + k] - (int)q[k]) > 16) break;
+        if (k == 3) return 0;
+    }
+    return 1;
+}
+static int unclipped(const unsigned char *a, int sx, int sy);
 static void base_state(void)
 {
     glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, T1); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE); glDisable(GL_BLEND); glDisable(GL_ALPHA_TEST); glDisable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
@@ -60,6 +75,20 @@ static void textures(void)
     for (k = 0; k < 2; k++) { glGenTextures(1, t[k]); glBindTexture(GL_TEXTURE_2D, *t[k]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); image(k, 64); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, img); }
     glGenTextures(1, &T3); glBindTexture(GL_TEXTURE_2D, T3); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 }
+/* The window-edge cases have their own reference: the same fans drawn a whole number of pixels further in, where nothing clips them (unclipped drawing is identical at any
+ * position).  Counts here are for one pass; nl adds both.  The chip's scissor clipping is not exact (its interpolators start out of sight): 5165 and 2554 pixels differ by 1-2 levels, and 387 and 1047 by more, of about
+ * 200000 drawn.  GL's software clipping is further from the same reference (16797 and 23242 pixels off by over 2 levels).  So: wrong = more than 16 levels off, and the case fails
+ * above 1000 such pixels over the two passes, about 0.25% (measured 774 and 58; released 0.16, textures 3 pixels off at the bottom edge, gave 49700 and 13548). */
+static int unclipped(const unsigned char *a, int sx, int sy)
+{
+    unsigned char *r = malloc((size_t)W * H * 4); int x, y, k, bad = 0;
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); OFF_X += sx; OFF_Y += sy; quads(0, 0); OFF_X -= sx; OFF_Y -= sy; glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, r);
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+        if (x + sx < 0 || x + sx >= W || y + sy < 0 || y + sy >= H) continue;
+        for (k = 0; k < 3; k++) if (abs((int)a[4 * (y * W + x) + k] - (int)r[4 * ((y + sy) * W + x + sx) + k]) > 16) { bad++; break; }
+    }
+    free(r); return bad;
+}
 int main(void)
 {
     CGDirectDisplayID ids[8]; CGDisplayCount nd = 0, di; CGLPixelFormatObj pf = 0; CGLContextObj ctx = 0; long npix = 0; int found = 0, i, c, poke, fails = 0; unsigned char *a; const char *e;
@@ -79,23 +108,26 @@ int main(void)
     fan = (fan_fn)(unsigned long)strtoul(e, 0, 10);
     printf("%-28s %14s %22s\n", "state change", "wrong pixels", "after empty Begin/End");
     for (c = 0; c < 18; c++) {
-        int n[2], nb = 0, nf = 0, big;
+        int n[2], nb = 0, nf = 0, big, lost, nl = 0;
         for (poke = 0; poke < 2; poke++) {
-            int px, bad = 0; big = 0; fell = 0;
+            int px, bad = 0; big = 0; lost = 0; fell = 0;
             textures(); base_state(); glClearColor(0, 0, 0, 1); glClearDepth(0.5); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             quads(1, 0); if (c == 3 || c == 4) glBindTexture(GL_TEXTURE_2D, T1); glFinish();
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             CLIP[0] = CLIP[1] = 0; CLIP[2] = W; CLIP[3] = H; OFF_X = OFF_Y = 0; change(c < 16 ? c : 0);
             if (c == 12) { CLIP[0] = 50; CLIP[1] = 40; CLIP[2] = 350; CLIP[3] = 290; }
             if (c == 16) { OFF_X = -37; OFF_Y = -31; } if (c == 17) { OFF_X = 61; OFF_Y = 57; }        /* quads crossing the left/bottom and right/top edges */
+            if (c == 12) glDisable(GL_SCISSOR_TEST);      /* the private path must keep to clip[] by itself, and the clears must reach the whole target or a spill hides in both pictures */
             if (poke) { glBegin(GL_TRIANGLES); glEnd(); }
             quads(0, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, a);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); quads(1, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rb);
-            for (px = 0; px < W * H; px++) if (memcmp(a + 4 * px, rb + 4 * px, 3)) { int k, m = 0; bad++; for (k = 0; k < 3; k++) { int d = abs((int)a[4*px+k] - (int)rb[4*px+k]); if (d > m) m = d; } if (m > 9) big++; }
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); if (c == 12) glEnable(GL_SCISSOR_TEST); quads(1, 0); glFinish(); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rb);
+            for (px = 0; px < W * H; px++) if (memcmp(a + 4 * px, rb + 4 * px, 3)) { int k, m = 0; bad++; for (k = 0; k < 3; k++) { int d = abs((int)a[4*px+k] - (int)rb[4*px+k]); if (d > m) m = d; } if (m > 9) { big++; if (c < 16) lost += stray(a, rb, px, W, H); } }
+            if (c >= 16) lost = unclipped(a, c == 16 ? 40 : -64, c == 16 ? 32 : -64);
+            if (!poke && c == 17) { FILE *f = fopen("c.rgba", "wb"); fwrite(a, 4, (size_t)W * H, f); fclose(f); f = fopen("d.rgba", "wb"); fwrite(rb, 4, (size_t)W * H, f); fclose(f); }
             if (!poke && c == 16) { FILE *f = fopen("a.rgba", "wb"); fwrite(a, 4, (size_t)W * H, f); fclose(f); f = fopen("b.rgba", "wb"); fwrite(rb, 4, (size_t)W * H, f); fclose(f); }
-            n[poke] = bad; nb = big; nf = fell; glDeleteTextures(1, &T1); glDeleteTextures(1, &T2); glDeleteTextures(1, &T3);
+            n[poke] = bad; nb = big; nl += lost; nf = fell; glDeleteTextures(1, &T1); glDeleteTextures(1, &T2); glDeleteTextures(1, &T3);
         }
-        printf("%-28s %14d %22d   (beyond one colour step %d, fans handed back %d)\n", NAME[c], n[0], n[1], nb, nf); fails += n[0] != 0;
+        printf("%-28s %14d %22d   (beyond one colour step %d, wrong %d, fans handed back %d)\n", NAME[c], n[0], n[1], nb, nl, nf); fails += c < 16 ? nl != 0 : nl > 1000;
     }
     printf("priv_test: %d of 18 cases differ, glError 0x%x\n", fails, glGetError());
     return fails != 0;

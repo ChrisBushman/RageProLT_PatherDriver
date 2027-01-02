@@ -541,16 +541,14 @@ static int m64_tsig_joins(const uint32_t *a, const uint32_t *b)
 }
 void mach64_flush_pairs(gld_context *ctx) { mach64_priv *p = MACH64_PRIV(ctx); if (p && !p->spr_n) mach64_flush_batch(ctx); }
 
-/* One triangle through the hardware (the batch, the sampler-change split, the state block). */
-int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
+/* The batch ready to take `room` dwords of triangles: flushed if full or the sampler setup changed, and the state block written if anything changed. */
+void mach64_hw_begin(gld_context *ctx, size_t room)
 {
     mach64_priv *p = MACH64_PRIV(ctx);
     size_t need, limit;
-    m64_vertex pf0, pf1, pf2;
-    if (mach64_fog_pre) { pf0 = *v0; pf1 = *v1; pf2 = *v2; prefog_vertex(&pf0); prefog_vertex(&pf1); prefog_vertex(&pf2); v0 = &pf0; v1 = &pf1; v2 = &pf2; }
     if (!p->batch.buf) m64_cb_init(&p->batch, p->batchbuf, GLD_BATCH_DWORDS);
     if (p->spr_n) { mach64_flush_batch(ctx); mach64_tex_restamp(); if (p->moved_seen != mach64_tex_moved()) { (void)mach64_bind_texture(ctx); mach64_tex_restamp(); } }      /* drawing order: the list first */
-    need = ((p->dirty & MACH64_DIRTY_STATE) ? 96u : 0u) + 64u;
+    need = ((p->dirty & MACH64_DIRTY_STATE) ? 96u : 0u) + room;
     /* A colour-index (CI8) batch must fit ONE kernel submit chunk (8000 register pairs, rgb_flush_ex): the kext runs the palette seed draw -- itself a textured quad that rewrites
      * TEX_SIZE_PITCH / SCALE_3D_CNTL / the texture offset -- before EVERY chunk, but only the first chunk carries the state block, so every later chunk sampled with the seed's setup
      * (quad 182 of a run onward came out black: proved with ci8_batch, RGBA and flat quads of the same pair count are fine).  Pairs <= dwords, so a dword limit under the chunk size is safe. */
@@ -604,6 +602,14 @@ int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, 
         p->dirty &= ~MACH64_DIRTY_STATE;
     }
     p->batch.multitex = p->hw.textured && p->hw.multitex;
+}
+/* One triangle through the hardware. */
+int mach64_hw_tri(gld_context *ctx, const m64_vertex *v0, const m64_vertex *v1, const m64_vertex *v2)
+{
+    mach64_priv *p = MACH64_PRIV(ctx);
+    m64_vertex pf0, pf1, pf2;
+    if (mach64_fog_pre) { pf0 = *v0; pf1 = *v1; pf2 = *v2; prefog_vertex(&pf0); prefog_vertex(&pf1); prefog_vertex(&pf2); v0 = &pf0; v1 = &pf1; v2 = &pf2; }
+    mach64_hw_begin(ctx, 64u);
     /* Normalise the perspective W so the triangle's largest is 1.0: S,T are raw and the engine computes interp(S*W)/interp(W), so a common scale leaves
      * the result unchanged, but a tiny W (a far-plane 2D background: W = 1/3000) underflows the setup engine's fixed-point range -> black texture. */
     if (p->hw.textured) {
